@@ -72,7 +72,10 @@
 #  probe refusal: it stays bound, latched dead, its netdev kept; the OS reloads the module, gt-be98-wifi-reprobe)
 # om-mlo-product-2026-11-26 eb7662dd (imgint17d): 9abe2dbd + MLO-REBIND-FUTILE r2 (ask the teardown's own question, not
 #  "HALTED": q478's psm-watchdog MAP death vanished bcawl2 because the r1 test covered a trapped group only)
-GT_BE98_OPEN_WIFI_VERSION = eb7662dd21402e1bf5a76bc91e1528c99c2cacd4
+# om-mlo-product-2026-11-26 91b92cb1 (imgint17e): eb7662dd + MLO-TWO-MEMBERS (the firmware MLO group = 6 GHz + 5 GHz-high;
+#  2.4 GHz boots as a plain radio) + AP-PMKSA-STALE (status 53 to a PMKID the AP cannot know) + S16-TAKEOVER +
+#  MLO-REBIND-FUTILE r3 (the kernel line mlo_recover keys on unchanged)
+GT_BE98_OPEN_WIFI_VERSION = 91b92cb170283942d24c4f536d167f3f66618655
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
