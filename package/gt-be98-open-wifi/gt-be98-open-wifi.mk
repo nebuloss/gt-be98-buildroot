@@ -59,7 +59,10 @@
 # fix-pmf-deauth-order-2026-11-25 2026-11-25 0dcc9043 (imgint16a / RC15 candidate: RC14 b3a483c1 + PMF-DEAUTH-ORDER: an AP-initiated
 #  disconnect sends the deauth while the station still holds its keys (protected on a PMF BSS), then deauthorizes; q442 K0 dropped /
 #  K1 taken; gates GREEN, no module parameter)
-GT_BE98_OPEN_WIFI_VERSION = 0dcc9043b8a141ef5ab19a73921dd7c167dfd0bb
+# rc15-1-pmksa-2026-11-28 2026-11-28 9fb39905 (RC15.1: RC15 0dcc9043 + AP-PMKSA-STALE: a WPA3-SAE client holding a
+#  cached PMKSA the AP no longer knows (any AP restart / reboot) is answered with status 53 at association, so it runs
+#  a fresh SAE instead of being deauthed in a loop (AP-PMKSA-STALE-LOCKOUT); gates G1/G4/G7/G8 PASS, no module parameter)
+GT_BE98_OPEN_WIFI_VERSION = 9fb3990542403bbcf765115f5d4b25c5c6872978
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
