@@ -920,12 +920,12 @@ check "MLO off, unchanged: no restart" "" "$(cat "$T/daemon")"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
 hap_down_all; : > "$T/iplog"
 printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; apply
-check "MLO build, no network on 6g/5gh/2g: rc 0, each member netdev set up" "0 dev bcawl2 up|dev bcawl1 up|dev bcawl3 up|" \
+check "MLO build, no network on 6g/5gh/2g: rc 0, each member netdev set up (6g, 5gh), 2g not (no member, MLO-TWO-MEMBERS)" "0 dev bcawl2 up|dev bcawl1 up|" \
 	"$rc $(grep -E '^link set dev bcawl[123] up$' "$T/iplog" | sed 's/^link set //' | tr '\n' '|')"
 # a member radio is never a monitor on the MLO build (the generator refuses it: its netdev must stay up)
 hap_down_all; : > "$T/iwlog"
-printf 'radio=2g\nmonitor=1\nchannel=6\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; apply
-check "MLO build monitor on 2g: refused (no monitor created)" "1 0" "$rc $(grep -c 'type monitor' "$T/iwlog")"
+printf 'radio=6g\nmonitor=1\nchannel=37\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; apply
+check "MLO build monitor on 6g: refused (no monitor created)" "1 0" "$rc $(grep -c 'type monitor' "$T/iwlog")"
 # a monitor on the multi-radio wiphy names its radio (radios <mask>): 5gl, not a member
 echo phy9 > "$T/net/bcawl0/phy80211/name"
 printf '\tSupported wiphy radios:\n\t\t* Idx 0:\n\t\t\tFrequency Range: 2400 MHz - 2500 MHz\n\t\t* Idx 1:\n\t\t\tFrequency Range: 5470 MHz - 5895 MHz\n\t\t* Idx 2:\n\t\t\tFrequency Range: 5925 MHz - 7125 MHz\n\t\t* Idx 3:\n\t\t\tFrequency Range: 5150 MHz - 5350 MHz\n\tSupported commands:\n' > "$T/iw-phy9"

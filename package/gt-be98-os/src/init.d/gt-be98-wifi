@@ -1345,19 +1345,21 @@ sta_mon_apply() {
 # ---- the MLO build's member radios (open-wifi MLO-MEMBER-CORE-UP, design
 # note MLO-PROD2 20) ----
 # On the MLO build of the Wi-Fi driver (the 5 GHz-high and 6 GHz radios on one
-# wiphy) the radios of the firmware MLO group, 6 GHz bcawl2, 5 GHz-high bcawl1
-# and 2.4 GHz bcawl3, answer no client until the group is ACTIVE; the driver
-# counts a member with no BSS when its netdev is up (a core-only WLC_UP), never
-# one whose netdev is down. So after every apply each member netdev is set up,
+# wiphy) the radios of the firmware MLO group, 6 GHz bcawl2 and 5 GHz-high
+# bcawl1, answer no client until the group is ACTIVE; the driver counts a
+# member with no BSS when its netdev is up (a core-only WLC_UP), never one
+# whose netdev is down. So after every apply each member netdev is set up,
 # configured or not (hostapd sets a radio's netdev down when it releases it: a
 # band disabled, or left without a network). gt-be98-wifi-gen refuses a monitor
-# on a member there (a monitor needs its radio's netdev down).
+# on a member there (a monitor needs its radio's netdev down). The 2.4 GHz
+# radio bcawl3 is no member (open-wifi MLO-TWO-MEMBERS, MLO-PROD2 23): its
+# netdev follows its config like any plain radio.
 members_up() {
 	local d p5 p6
 	p5=$(cat "$SYSNET/bcawl1/phy80211/name" 2>/dev/null)
 	p6=$(cat "$SYSNET/bcawl2/phy80211/name" 2>/dev/null)
 	[ -n "$p5" ] && [ "$p5" = "$p6" ] || return 0
-	for d in bcawl2 bcawl1 bcawl3; do
+	for d in bcawl2 bcawl1; do
 		[ -e "$SYSNET/$d" ] || continue
 		[ $(( $(cat "$SYSNET/$d/flags" 2>/dev/null || echo 0) & 1 )) = 1 ] && continue
 		ip link set dev "$d" up 2>/dev/null && einfo "$d: up (an MLO group member with no BSS, MLO-PROD2 20)" ||

@@ -1837,10 +1837,23 @@ check "MLO refuse: the single-radio build (no -M, no shared wiphy)" "1 yes" "$? 
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 6g"; } > "$T/m4"; mlo_refuse "$T/m4" "needs bands 6g and 5gh"
 { printf 'country=FR\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=auto\nwidth=80\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m5"; mlo_refuse "$T/m5" "radio 5gh channel=auto"
 { printf 'country=US\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=100\nwidth=80\nzwdfs=1\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m6"; mlo_refuse "$T/m6" "radio 5gh zwdfs=1"
-{ mlo_radios; printf 'radio=2g\nenabled=0\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m7"; mlo_refuse "$T/m7" "needs radio 2g enabled"
-# MLO-MEMBER-CORE-UP (header): a member radio may carry no network
+# the firmware MLO group = 6g + 5gh (open-wifi MLO-TWO-MEMBERS, MLO-PROD2 23): 2.4 GHz is a plain radio
+{ mlo_radios; printf 'radio=2g\nenabled=0\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m7"; rm -f "$T/slots"; gen "$T/m7" -c -M 1
+check "MLO, radio 2g enabled=0: accepted (2.4 GHz is no MLO group member), the MLD kept, no BSS on 2g" "0 1 0" \
+	"$? $(grep -c '^mld mld0 ' "$T/o/plan") $(awk '$1 == "bss" && $2 == "bcawl3"' "$T/o/plan" | wc -l | tr -d ' ')"
+{ printf 'country=FR\nradio=6g\nchannel=37\nwidth=160\n%s\nradio=5gh\nchannel=100\nwidth=80\n' 'enabled=0'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m7b"; mlo_refuse "$T/m7b" "needs radio 6g enabled"
+{ mlo_radios; printf 'enabled=0\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m7c"; mlo_refuse "$T/m7c" "needs radio 5gh enabled"
+{ mlo_radios; printf 'radio=2g\nschedule=daily@22:00-06:00\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m7d"; rm -f "$T/slots"; gen "$T/m7d" -c -M 1
+check "MLO, a schedule on radio 2g: accepted (not a member), the MLD kept" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+{ printf 'country=FR\nradio=6g\nchannel=37\nwidth=160\n%s\nradio=5gh\nchannel=100\nwidth=80\n' 'schedule=daily@22:00-06:00'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m7e"; mlo_refuse "$T/m7e" "refused with a schedule on radio 6g"
+{ mlo_radios; printf 'schedule=daily@22:00-06:00\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m7f"; mlo_refuse "$T/m7f" "refused with a schedule on radio 5gh"
+{ mlo_radios; printf 'station=2g\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m7g"; rm -f "$T/slots"; gen "$T/m7g" -c -M 1
+check "MLO, the station (Wi-Fi uplink) on radio 2g: accepted (not a member), the MLD kept" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+{ mlo_radios; printf 'station=5gh\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m7h"; mlo_refuse "$T/m7h" "station (Wi-Fi uplink) on radio 5gh"
+{ mlo_radios; printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m7i"; mlo_refuse "$T/m7i" "station (Wi-Fi uplink) on radio 6g"
+# MLO-MEMBER-CORE-UP (header): a member radio may carry no network; 2.4 GHz, a plain radio, neither
 { mlo_radios; mlo_net 1 Home sae "5gh 6g"; } > "$T/m8"; rm -f "$T/slots"; gen "$T/m8" -c -M 1
-check "MLO, no network on 2.4 GHz: accepted (the driver counts the member netdev), no BSS on 2g" "0 0" \
+check "MLO, no network on 2.4 GHz: accepted (a plain radio), no BSS on 2g" "0 0" \
 	"$? $(awk '$1 == "bss" && $2 == "bcawl3"' "$T/o/plan" | wc -l | tr -d ' ')"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g"; mlo_net 2 Two sae "5gh 6g"; } > "$T/m9"; mlo_refuse "$T/m9" "one multi-link device"
 { mlo_radios 120 20; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m10"; mlo_refuse "$T/m10" "weather-radar"
@@ -1850,7 +1863,9 @@ check "MLO: 5gh 132/80 (outside the weather block) accepted" 0 $?
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "wds=1"; } > "$T/m13"; mlo_refuse "$T/m13" "refused with wds=1"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "hidden=1"; } > "$T/m14"; mlo_refuse "$T/m14" "refused with hidden=1"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "schedule=daily@08:00-20:00"; } > "$T/m15"; mlo_refuse "$T/m15" "refused with a schedule"
-{ mlo_radios; printf 'radio=2g\nmonitor=1\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m16"; mlo_refuse "$T/m16" "radio 2g: monitor=1 refused on the MLO build"
+{ mlo_radios; printf 'radio=2g\nmonitor=1\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m16"; rm -f "$T/slots"; gen "$T/m16" -c -M 1
+check "MLO, monitor=1 on 2g: accepted (2.4 GHz is no MLO group member), the MLD kept" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+{ mlo_radios; printf 'monitor=1\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m16b"; mlo_refuse "$T/m16b" "radio 5gh: monitor=1 refused on the MLO build"
 # the MLO build without an MLO network (header): every radio free, but a member never a monitor
 { printf 'country=FR\nradio=2g\nenabled=0\n'; net 1 a sae password1 "5gl 5gh 6g" 1; } > "$T/k1"; rm -f "$T/slots"; gen "$T/k1" -c -M 1
 check "MLO build, no MLO network: 2g enabled=0 accepted, no BSS on 2g" "0 0" "$? $(awk '$1 == "bss" && $2 == "bcawl3"' "$T/o/plan" | wc -l | tr -d ' ')"
@@ -1859,6 +1874,8 @@ check "MLO build, no MLO network: 6g and 5gh without a network accepted, no BSS 
 { printf 'country=FR\nradio=6g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/k3"; mlo_refuse "$T/k3" "radio 6g: monitor=1 refused on the MLO build"
 { printf 'country=FR\nradio=5gl\nmonitor=1\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/k4"; rm -f "$T/slots"; gen "$T/k4" -c -M 1
 check "MLO build: monitor=1 on 5gl (not a member) accepted" 0 $?
+{ printf 'country=FR\nradio=2g\nmonitor=1\n'; net 1 a sae password1 "5gl 5gh" 1; } > "$T/k4b"; rm -f "$T/slots"; gen "$T/k4b" -c -M 1
+check "MLO build: monitor=1 on 2g (not a member, MLO-TWO-MEMBERS) accepted" 0 $?
 { printf 'country=FR\nradio=6g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/k5"; rm -f "$T/slots"; gen "$T/k5" -c -M 0
 check "single-radio build (-M 0): monitor=1 on 6g accepted" 0 $?
 # -S (the service): a refused MLO network is skipped, every other network and radio still rendered

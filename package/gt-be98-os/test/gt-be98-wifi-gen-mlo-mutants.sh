@@ -36,5 +36,11 @@ mutant "no mld plan line" 's/	if (mldk \&\& (MLDID in onradio)) print "mld mld0 
 mutant "the link without mld_addr" 's/print "mld_ap=1" > f; print "mld_addr=" bssid("6g", mi\["6g", id\]) > f/print "mld_ap=1" > f/'
 mutant "(b) instead of (c) (q469 r44 SS FAIL)" 's/^function mldprimary() { return "hidden" }$/function mldprimary() { return "own" }/'
 mutant "no placeholder primary" 's/				if (m) continue$/				continue/'
+# MLO-TWO-MEMBERS (MLO-PROD2 23): the group = 6g + 5gh; 2.4 GHz is a plain radio
+mutant "2.4 GHz a member again (member loop)" 's/	split("6g 5gh", li, " ")$/	split("6g 5gh 2g", li, " ")/; s/	for (n = 1; n <= 2; n++) {$/	for (n = 1; n <= 3; n++) {/'
+mutant "2.4 GHz a member again (monitor refusal)" 's/(b == "6g" || b == "5gh")) err("radio " b ": monitor=1 refused/(b == "6g" || b == "5gh" || b == "2g")) err("radio " b ": monitor=1 refused/'
+mutant "no member-enabled rule" 's/		if (renab\[b\] == "0") { nerrf(i, tag ": mld_ap=1 needs radio /		if (0) { nerrf(i, tag ": mld_ap=1 needs radio /'
+mutant "no member-schedule rule" 's/		if (rsch\[b\] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /		if (0) { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /'
+mutant "no member-station rule" 's/		if (nsta \&\& stenab \&\& stab == b) { nerrf/		if (0) { nerrf/'
 echo "gt-be98-wifi-gen MLO mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
