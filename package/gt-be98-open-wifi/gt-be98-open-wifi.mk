@@ -75,7 +75,9 @@
 # om-mlo-product-2026-11-26 91b92cb1 (imgint17e): eb7662dd + MLO-TWO-MEMBERS (the firmware MLO group = 6 GHz + 5 GHz-high;
 #  2.4 GHz boots as a plain radio) + AP-PMKSA-STALE (status 53 to a PMKID the AP cannot know) + S16-TAKEOVER +
 #  MLO-REBIND-FUTILE r3 (the kernel line mlo_recover keys on unchanged)
-GT_BE98_OPEN_WIFI_VERSION = 91b92cb170283942d24c4f536d167f3f66618655
+# om-mlo-product-2026-11-26 2ac5aefa (imgint17f): 91b92cb1 + MLO-MAP-NO-UPR 3b093eca (no unsolicited probe responses / FILS
+#  discovery on the MLO MAP radio: the driver backstop) + CYCLE-CAC-ABORT (a whole-group cycle ABORT_CAC on a member)
+GT_BE98_OPEN_WIFI_VERSION = 2ac5aefac53841dc0be52879fa7b6bc766bf993c
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
