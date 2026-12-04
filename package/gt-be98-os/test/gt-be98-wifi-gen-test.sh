@@ -18,6 +18,9 @@ WPA_CONFCHECK=${WPA_CONFCHECK:-}
 SH=${SH:-sh}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# no radio netdev: the generator reads no wiphy channel list (-A default)
+# unless a test points it at a fake one
+mkdir -p "$T/nosys"; export GT_BE98_SYSNET="$T/nosys"
 fail=0 n=0
 check() {	# name expected actual
 	n=$((n + 1))
@@ -680,13 +683,16 @@ for cc in DE US JP; do for cw in 100:20 116:20 120:20 124:20 128:20 132:20 100:4
 	{ printf 'country=%s\nradio=5gh\nchannel=%s\nwidth=%s\n' "$cc" "${cw%:*}" "${cw#*:}"; net 1 a sae password1 5gh 1; } > "$T/wx"
 	rm -f "$T/slots"; gen "$T/wx" -c; printf '%s/%s:%s:%s\n' "$cc" "$cw" "$?" "$(grep '^chanlist=' "$T/o/hdr-bcawl1" | cut -d= -f2)"
 done; done > "$T/wx.out"
-check "5gh chanlist DE: 20 drops 120-128, 40/80 drop 116-128, the configured block kept (120/20, 124/20, 128/20, 116/40, 120/40, 124/40, 128/40, 116/80, 120/80, 128/80, 160)" \
-"DE/100:20:0:$W20 DE/116:20:0:$W20 DE/120:20:0:100-120 132-144 149-177 DE/124:20:0:100-116 124 132-144 149-177 DE/128:20:0:100-116 128-144 149-177 DE/132:20:0:$W20 DE/100:40:0:$W40 DE/116:40:0:100-120 132-144 149-177 DE/120:40:0:100-120 132-144 149-177 DE/124:40:0:100-112 124-144 149-177 DE/128:40:0:100-112 124-144 149-177 DE/132:40:0:$W40 DE/100:80:0:$W40 DE/116:80:0:$FULL DE/120:80:0:$FULL DE/128:80:0:$FULL DE/132:80:0:$W40 DE/149:80:0:$W40 DE/100:160:0:$FULL DE/124:160:0:$FULL DE/auto:20:0:$W20 DE/auto:40:0:$W40 DE/auto:80:0:$W40 DE/auto:160:0:$W40" \
+check "5gh chanlist DE: 20 drops 120-128, 40/80 drop 116-128, the configured block kept (120/20, 124/20, 128/20, 116/40, 120/40, 124/40, 128/40, 116/80, 120/80, 128/80, 160); 132/80 and 149/80 refused (REGULATORY: 144, 149-161 not channels of DE)" \
+"DE/100:20:0:$W20 DE/116:20:0:$W20 DE/120:20:0:100-120 132-144 149-177 DE/124:20:0:100-116 124 132-144 149-177 DE/128:20:0:100-116 128-144 149-177 DE/132:20:0:$W20 DE/100:40:0:$W40 DE/116:40:0:100-120 132-144 149-177 DE/120:40:0:100-120 132-144 149-177 DE/124:40:0:100-112 124-144 149-177 DE/128:40:0:100-112 124-144 149-177 DE/132:40:0:$W40 DE/100:80:0:$W40 DE/116:80:0:$FULL DE/120:80:0:$FULL DE/128:80:0:$FULL DE/132:80:1: DE/149:80:1: DE/100:160:0:$FULL DE/124:160:0:$FULL DE/auto:20:0:$W20 DE/auto:40:0:$W40 DE/auto:80:0:$W40 DE/auto:160:0:$W40" \
 	"$(grep '^DE/' "$T/wx.out" | tr '\n' ' ' | sed 's/ $//')"
 for cc in US JP; do
-	check "5gh chanlist $cc (non-ETSI DFS region, same 600 s weather CAC): the DE list on every channel/width, the configured block kept" \
-		"$(grep '^DE/' "$T/wx.out" | cut -d/ -f2- | tr '\n' ' ')" "$(grep "^$cc/" "$T/wx.out" | cut -d/ -f2- | tr '\n' ' ')"
+	check "5gh chanlist $cc (non-ETSI DFS region, same 600 s weather CAC): the DE list on every channel/width but 132/80 and 149/80, the configured block kept" \
+		"$(grep '^DE/' "$T/wx.out" | grep -Ev '^DE/(132|149):80:' | cut -d/ -f2- | tr '\n' ' ')" "$(grep "^$cc/" "$T/wx.out" | grep -Ev "^$cc/(132|149):80:" | cut -d/ -f2- | tr '\n' ' ')"
 done
+check "REGULATORY in the chanlist matrix: US 132/80 and 149/80 accepted (the DE 40 MHz list), JP 132/80 accepted, JP 149/80 refused" \
+	"0:$W40|0:$W40|0:$W40|1:" \
+	"$(grep '^US/132:80:' "$T/wx.out" | cut -d: -f3-)|$(grep '^US/149:80:' "$T/wx.out" | cut -d: -f3-)|$(grep '^JP/132:80:' "$T/wx.out" | cut -d: -f3-)|$(grep '^JP/149:80:' "$T/wx.out" | cut -d: -f3-)"
 check "US: 100/80 drops 116-128; 120/20 (a user-chosen weather channel) kept" "0:$W40|0:100-120 132-144 149-177" \
 	"$(grep '^US/100:80:' "$T/wx.out" | cut -d: -f3-)|$(grep '^US/120:20:' "$T/wx.out" | cut -d: -f3-)"
 check "JP: auto 20 drops 120-128; 116/80 (a user-chosen weather block) keeps the full list" "0:$W20|0:$FULL" \
@@ -718,7 +724,7 @@ wxgeo() { while IFS=: read -r cfg w rc l; do
 		done
 	done
 done; }
-check "chanlist: no reachable dfs.c block with 120-128 outside the configured block; no clean block start lost" "" "$(grep -E '^(DE|US|JP)/[0-9]' "$T/wx.out" | sed 's,^[A-Z]*/,DE/,' | wxgeo)"
+check "chanlist: no reachable dfs.c block with 120-128 outside the configured block; no clean block start lost" "" "$(grep -E '^(DE|US|JP)/[0-9]+:[0-9]+:0:' "$T/wx.out" | sed 's,^[A-Z]*/,DE/,' | wxgeo)"
 check "control: that check flags the old full list at 100/80 (116@80, 116@40, 124@40) and a list without 132 (lost)" \
 	"100/80:116@40 100/80:124@40 100/80:116@80 100/20:lost132@20 " \
 	"$(printf 'DE/100:80:0:100-144 149-177\nDE/100:20:0:100-116 136-144 149-177\n' | wxgeo)"
@@ -1096,7 +1102,7 @@ zw80 "switch 0" "no"
 { net 1 a sae password1 "2g 5gh" 1; net 2 b sae password2 5gh 2; } > "$T/x5"
 rm -f "$T/slots"; gen "$T/x5"; check "monitor control: 5gh carries two BSSes" "bcawl1 bcawl1-1" \
 	"$(awk '$1 == "bss" && $2 == "bcawl1" { print $3 }' "$T/o/plan" | tr '\n' ' ' | sed 's/ $//')"
-{ printf 'radio=5gh\nmonitor=1\nchannel=149\nwidth=80\n'; cat "$T/x5"; } > "$T/x6"
+{ printf 'country=US\nradio=5gh\nmonitor=1\nchannel=149\nwidth=80\n'; cat "$T/x5"; } > "$T/x6"
 gen "$T/x6"; check "monitor=1 on 5gh: accepted, warned" "0 yes" "$? $(grep -q '5gh (bcawl1) is a monitor' "$T/err" && echo yes || echo no)"
 check "monitor=1: no BSS and no config on bcawl1, 2g untouched" "- none bcawl3" \
 	"-$(awk '$1 == "bss" && $2 == "bcawl1"' "$T/o/plan") $(ls "$T"/o/*bcawl1* 2>/dev/null || echo none) $(awk '$1 == "bss" { print $3 }' "$T/o/plan" | tr '\n' ' ' | sed 's/ $//')"
@@ -1297,10 +1303,15 @@ check "6g no width, DE, ch 65 / 93: centre 63 (block 33-93 ends at 6425), never 
 check "6g width=320, DE, ch 65: centre 63 (explicit width, same rule)" "137 63 -" "$(w6d 65 'width=320
 ')"
 check "6g -6 233 (US-like band), ch 65: centre 95 (the 320-1 block fits)" "137 95 -" "$(w6d 65 '' -6 233)"
-check "6g -6 61 (a band ending at ch 61), ch 65: no 320 block -> 160 (centre 79), warned" "134 79 warned" "$(w6d 65 '' -6 61)"
+check "6g -6 61 (a band ending at ch 61), ch 65 (outside the band): refused (REGULATORY)" "refused" "$(w6d 65 '' -6 61)"
+check "6g -6 109, ch 97: no 320 block, 160 (97-125) past the band: refused, the widest width is 80" "refused yes" \
+	"$(w6d 97 '' -6 109) $(grep -q 'radio 6g: channel 97 at 160 MHz needs channels 97 101 105 109 113 117 121 125, and 113 is not allowed (it is not a channel of country DE): the widest width on channel 97 is 80 MHz' "$T/err" && echo yes || echo no)"
 check "6g -6 61, ch 37: 320 still fits (centre 31)" "137 31 -" "$(w6d 37 '' -6 61)"
 check "6g country=US without -6: band 233, ch 189 -> 159" "137 159 -" "$(c=189; { printf 'country=US\nradio=6g\nchannel=189\n'; net 1 a sae password1 6g 1; } > "$T/w6d"; rm -f "$T/slots"; gen "$T/w6d"; echo "$(sed -n 's/^op_class=//p' "$T/o/hdr-bcawl2") $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$T/o/hdr-bcawl2") -")"
-check "6g DE ch 189 (outside the band) at 320: falls back to 160 (centre 175), warned" "134 175 warned" "$(w6d 189)"
+check "6g DE ch 189 (outside the band): refused, saying the channel is not one of DE" "refused yes" \
+	"$(w6d 189) $(grep -q 'radio 6g: channel 189 is not allowed: it is not a channel of country DE' "$T/err" && echo yes || echo no)"
+check "6g DE ch 189 with -S (the service): the default channel 37 at 320 (centre 31), warned" "137 31 yes" \
+	"$(w6d 189 '' -S | cut -d' ' -f1-2) $(grep -q 'warning: radio 6g: channel 189 is not allowed (it is not a channel of country DE): running on channel 37 instead' "$T/err" && echo yes || echo no)"
 check "6g width=160 kept (160 and below stay selectable): op_class 134" "134 47 -" "$(w6d 37 'width=160
 ')"
 check "6g be=0, no width: 160 (no EHT: centre line absent)" "134  -" "$(w6d 37 'be=0
@@ -1313,6 +1324,238 @@ if [ -n "$CONFCHECK" ]; then
 	check "hostapd parses the DE 320 configs (ch 1 33 61 65 93)" "5" "$("$CONFCHECK" "$T"/w6de-*.conf 2>/dev/null | grep -c '^OK ')"
 fi
 rm -f "$T"/w6de-*.conf
+
+# ---- 11b4. REGULATORY (q505: 5gh 132/80 in DE accepted, saved, and the
+# radio never came up: the 80 MHz block 132-144 needs 144, not a channel of
+# DE). Without -S (the web UI dry run) refused with the reason and the widest
+# width; with -S (the service) lowered / moved to the default channel, warned ----
+rg() {	# rg NAME WANT LIST-LINES [gen options]: "rc" + the radio lines of hdr of the band's dev
+	rgn=$1; want=$2; l=$3; shift 3
+	printf '%s' "$l" > "$T/rg"; rm -f "$T/slots"; gen "$T/rg" "$@"; rc=$?
+	check "$rgn" "$want" "$rc $(cat "$T"/o/hdr-* 2>/dev/null | grep -E '^(channel|vht_oper_chwidth|he_oper_chwidth|op_class|ht_capab)=' | tr '\n' ' ' | sed 's/ $//')"
+}
+N5="$(net 1 a sae password1 5gh 1)
+"
+rg "q505: DE 5gh 132/80: refused" "1 " "country=DE
+radio=5gh
+channel=132
+width=80
+$N5" -c
+check "q505: the refusal names the missing channel and the widest width" "yes" \
+	"$(grep -q 'gt-be98-wifi-gen: radio 5gh: channel 132 at 80 MHz needs channels 132 136 140 144, and 144 is not allowed (it is not a channel of country DE): the widest width on channel 132 is 40 MHz' "$T/err" && echo yes || echo no)"
+rg "q505 -S (the service): DE 5gh 132/80 runs at 40 MHz" "0 channel=132 ht_capab=[HT40+] vht_oper_chwidth=0 he_oper_chwidth=0" "country=DE
+radio=5gh
+channel=132
+width=80
+$N5" -c -S
+check "q505 -S: warned, running at 40 MHz" "1" "$(grep -c 'warning: radio 5gh: channel 132 at 80 MHz needs .*: running at 40 MHz' "$T/err")"
+rg "DE 5gh 136/80 (the same block): refused" "1 " "country=DE
+radio=5gh
+channel=136
+width=80
+$N5"
+rg "DE 5gh 132/40 (132-136): accepted" "0 channel=132 ht_capab=[HT40+] vht_oper_chwidth=0 he_oper_chwidth=0" "country=DE
+radio=5gh
+channel=132
+width=40
+$N5"
+rg "DE 5gh 140/40 (the pair 140-144): refused" "1 " "country=DE
+radio=5gh
+channel=140
+width=40
+$N5"
+rg "DE 5gh 144/20: refused" "1 " "country=DE
+radio=5gh
+channel=144
+width=20
+$N5"
+check "DE 5gh 144: the refusal says it is not a channel of DE" "yes" "$(grep -q 'radio 5gh: channel 144 is not allowed: it is not a channel of country DE' "$T/err" && echo yes || echo no)"
+rg "DE 5gh 144/20 -S: the default channel 100" "0 channel=100 vht_oper_chwidth=0 he_oper_chwidth=0" "country=DE
+radio=5gh
+channel=144
+width=20
+$N5" -S
+rg "FR (the default country) 5gh 149/20: refused" "1 " "radio=5gh
+channel=149
+width=20
+$N5"
+rg "DE 5gh 100/160 (100-128): accepted" "0 channel=100 ht_capab=[HT40+] vht_oper_chwidth=2 he_oper_chwidth=2" "country=DE
+radio=5gh
+channel=100
+width=160
+$N5"
+rg "DE 5gh 100/80: accepted (control)" "0 channel=100 ht_capab=[HT40+] vht_oper_chwidth=1 he_oper_chwidth=1" "country=DE
+radio=5gh
+channel=100
+width=80
+$N5"
+rg "US 5gh 132/80: accepted" "0 channel=132 ht_capab=[HT40+] vht_oper_chwidth=1 he_oper_chwidth=1" "country=US
+radio=5gh
+channel=132
+width=80
+$N5"
+rg "US 5gh 161/80 (149-161): accepted" "0 channel=161 ht_capab=[HT40-] vht_oper_chwidth=1 he_oper_chwidth=1" "country=US
+radio=5gh
+channel=161
+width=80
+$N5"
+rg "US 5gh 165/20: accepted" "0 channel=165 vht_oper_chwidth=0 he_oper_chwidth=0" "country=US
+radio=5gh
+channel=165
+width=20
+$N5"
+rg "US 5gh 169/20: refused" "1 " "country=US
+radio=5gh
+channel=169
+width=20
+$N5"
+rg "JP 5gh 144/20: accepted" "0 channel=144 vht_oper_chwidth=0 he_oper_chwidth=0" "country=JP
+radio=5gh
+channel=144
+width=20
+$N5"
+rg "JP 5gh 149/20: refused" "1 " "country=JP
+radio=5gh
+channel=149
+width=20
+$N5"
+rg "DE 5gh 132/80 on a disabled radio: accepted (warned)" "0 " "country=DE
+radio=5gh
+enabled=0
+channel=132
+width=80
+$N5"
+check "disabled radio: the warning says it is refused once enabled" "1" "$(grep -c 'warning: radio 5gh: channel 132 at 80 MHz .*(the radio is disabled: refused when it is enabled)' "$T/err")"
+rg "DE 5gh monitor 132/80: refused" "1 " "country=DE
+radio=5gh
+monitor=1
+channel=132
+width=80
+$(net 1 a sae password1 2g 1)
+"
+check "the monitor refusal names the monitor radio" "1" "$(grep -c 'monitor radio 5gh: channel 132 at 80 MHz' "$T/err")"
+rg "DE 5gh channel=auto at 80: accepted (ACS takes a block that fits)" "0 channel=acs_survey ht_capab=[HT40+] vht_oper_chwidth=1 he_oper_chwidth=1" "country=DE
+radio=5gh
+channel=auto
+width=80
+$N5" -c
+N2="$(net 1 a sae password1 2g 1)
+"
+rg "US 2g 12: refused" "1 " "country=US
+radio=2g
+channel=12
+$N2"
+rg "US 2g 11: accepted" "0 channel=11" "country=US
+radio=2g
+channel=11
+$N2"
+rg "DE 2g 13: accepted" "0 channel=13" "country=DE
+radio=2g
+channel=13
+$N2"
+check "2g 40 (HT40_2G=1), US 9/40 (5-9): accepted; US 11/40 (7-11) accepted" "0|0" \
+	"$(printf 'country=US\nradio=2g\nchannel=9\nwidth=40\n%s' "$N2" > "$T/rg"; rm -f "$T/slots"; GT_BE98_HT40_2G=1 gen "$T/rg"; echo $?)|$(printf 'country=US\nradio=2g\nchannel=11\nwidth=40\n%s' "$N2" > "$T/rg"; rm -f "$T/slots"; GT_BE98_HT40_2G=1 gen "$T/rg"; echo $?)"
+check "2g 40 (HT40_2G=1), -A without 11: 7/40 (7-11) refused, the widest width 20, naming the radio list" "1 yes" \
+	"$(printf 'country=DE\nradio=2g\nchannel=7\nwidth=40\n%s' "$N2" > "$T/rg"; rm -f "$T/slots"; GT_BE98_HT40_2G=1 gen "$T/rg" -A "2g=1,2,3,4,5,6,7,8,9,10"; echo $?) $(grep -q 'radio 2g: channel 7 at 40 MHz needs channels 7 11, and 11 is not allowed (the Wi-Fi radio does not offer it now (its channel list: 1,2,3,4,5,6,7,8,9,10)): the widest width on channel 7 is 20 MHz' "$T/err" && echo yes || echo no)"
+N6="$(net 1 a sae password1 6g 1)
+"
+rg "DE 6g 97/20: refused (DE: channels up to 93)" "1 " "country=DE
+radio=6g
+channel=97
+width=20
+$N6"
+rg "DE 6g 93/40 (the pair 89-93): accepted" "0 op_class=132 channel=93 he_oper_chwidth=0" "country=DE
+radio=6g
+channel=93
+width=40
+$N6"
+rg "DE 6g 89/40 (89-93): accepted" "0 op_class=132 channel=89 he_oper_chwidth=0" "country=DE
+radio=6g
+channel=89
+width=40
+$N6"
+rg "DE 6g 97/20 with -6 233: accepted" "0 op_class=131 channel=97" "country=DE
+radio=6g
+channel=97
+width=20
+$N6" -6 233
+rg "US 6g 233/20: accepted" "0 op_class=131 channel=233" "country=US
+radio=6g
+channel=233
+width=20
+$N6"
+# -A: the radio list on top of the country
+L5="5gh=100,104,108,112,116,120,124,128,132,136,140"
+rg "-A without 144, US 5gh 144/20: refused" "1 " "country=US
+radio=5gh
+channel=144
+width=20
+$N5" -A "$L5"
+check "-A: the refusal names the radio list" "yes" "$(grep -q 'radio 5gh: channel 144 is not allowed: the Wi-Fi radio does not offer it now (its channel list: 100,104,108,112,116,120,124,128,132,136,140)' "$T/err" && echo yes || echo no)"
+rg "-A without 144, US 5gh 132/80: refused" "1 " "country=US
+radio=5gh
+channel=132
+width=80
+$N5" -A "$L5"
+rg "-A without 132, US 5gh 136/40 (the pair 132-136): refused" "1 " "country=US
+radio=5gh
+channel=136
+width=40
+$N5" -A "5gh=100,104,108,112,116,120,124,128,136,140,144"
+check "-A without 132: 136/40 needs 132 (the lower channel of its pair)" "yes" "$(grep -q 'channel 136 at 40 MHz needs channels 132 136, and 132 is not allowed' "$T/err" && echo yes || echo no)"
+rg "-A without 132, US 5gh 140/40 (the pair 140-144): accepted" "0 channel=140 ht_capab=[HT40+] vht_oper_chwidth=0 he_oper_chwidth=0" "country=US
+radio=5gh
+channel=140
+width=40
+$N5" -A "5gh=100,104,108,112,116,120,124,128,136,140,144"
+rg "-A for 5gh only: 6g 37 judged by the country alone" "0 op_class=137 channel=37 he_oper_chwidth=2" "country=DE
+radio=6g
+channel=37
+$N6" -A "$L5"
+rg "-A -: none read (US 5gh 144/20 accepted)" "0 channel=144 vht_oper_chwidth=0 he_oper_chwidth=0" "country=US
+radio=5gh
+channel=144
+width=20
+$N5" -A -
+rg "-A malformed: refused" "1 " "$N5" -A "5gh=1x0"
+# -A default: read from the radio's wiphy (/sys + iw), a fake one here
+mkdir -p "$T/fsys/bcawl1/phy80211" "$T/fbin"; echo phy7 > "$T/fsys/bcawl1/phy80211/name"
+cat > "$T/fbin/iw" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $3" = "phy phy7 info" ] || exit 1
+cat <<'EOT'
+Wiphy phy7
+	Band 2:
+		Frequencies:
+			* 5500 MHz [100] (24.0 dBm) (radar detection)
+			* 5660 MHz [132] (24.0 dBm) (radar detection)
+			* 5680 MHz [136] (24.0 dBm) (radar detection)
+			* 5700 MHz [140] (24.0 dBm) (radar detection)
+			* 5720 MHz [144] (disabled)
+			* 5745 MHz [149] (disabled)
+	Band 4:
+		Frequencies:
+			* 6135 MHz [37] (24.0 dBm)
+			* 6695 MHz [149] (24.0 dBm)
+EOT
+EOF
+chmod +x "$T/fbin/iw"
+printf 'country=US\nradio=5gh\nchannel=132\nwidth=80\n%s' "$N5" > "$T/rg"; rm -f "$T/slots"
+check "-A default reads the radio wiphy: US 5gh 132/80 refused naming its list (100,132,136,140)" "1 yes" \
+	"$(PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg"; echo $?) $(grep -q 'its channel list: 100,132,136,140)' "$T/err" && echo yes || echo no)"
+check "-A default reads the radio wiphy: US 5gh 132/40 accepted" "0" \
+	"$(sed 's/^width=80$/width=40/' "$T/rg" > "$T/rg2"; rm -f "$T/slots"; PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg2"; echo $?)"
+check "-A - with the fake wiphy: not read, US 5gh 132/80 accepted" "0" \
+	"$(rm -f "$T/slots"; PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg" -A -; echo $?)"
+check "-A default, the 6g radio (bcawl2) has no wiphy: 6g judged by the country alone (DE 37/320 accepted)" "0" \
+	"$(printf 'country=DE\nradio=6g\nchannel=37\n%s' "$N6" > "$T/rg3"; rm -f "$T/slots"; PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg3"; echo $?)"
+# the 5gh wiphy also carries 6 GHz (the MLO build): only the band's own frequencies count
+mkdir -p "$T/fsys/bcawl2/phy80211"; echo phy7 > "$T/fsys/bcawl2/phy80211/name"
+check "-A default, one wiphy for 5gh and 6g: 6g 41/20 refused (the wiphy lists 37 only), 6g 37/20 accepted" "1|0" \
+	"$(printf 'country=US\nradio=6g\nchannel=41\nwidth=20\n%s' "$N6" > "$T/rg4"; rm -f "$T/slots"; PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg4"; echo $?)|$(sed 's/^channel=41$/channel=37/' "$T/rg4" > "$T/rg5"; rm -f "$T/slots"; PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg5"; echo $?)"
+check "-A default, one wiphy: US 5gh 149/20 refused (5745 MHz disabled; 6695 MHz, the 6 GHz channel 149, is not a 5gh channel)" "1" \
+	"$(printf 'country=US\nradio=5gh\nchannel=149\nwidth=20\n%s' "$N5" > "$T/rg6"; rm -f "$T/slots"; PATH="$T/fbin:$PATH" GT_BE98_SYSNET="$T/fsys" gen "$T/rg6"; echo $?)"
+rm -rf "$T/fsys" "$T/fbin"
 
 # ---- 11c. 5 GHz 160 MHz (open-wifi INV-160-5G, owner OD2): the blocks
 # 36-64 (centre 50) and 100-128 (centre 114) only; VHT/HE/EHT width 2 and
@@ -1371,8 +1614,11 @@ rm -f "$T/slots"; gen "$T/w5s" -U "5gh=5600"
 check "-U 5600 (ch 120) on a 5gh 160 station radio: 160 kept, centre 114" "channel=120 vht_oper_chwidth=2 vht_oper_centr_freq_seg0_idx=114" \
 	"$(grep -E '^(channel|vht_oper_chwidth|vht_oper_centr_freq_seg0_idx)=' "$T/o/hostapd-bcawl1.conf" | tr '\n' ' ' | sed 's/ $//')"
 gen "$T/w5s" -U "5gh=5660"
-check "-U 5660 (ch 132): lowered to 80 (centre 138), warned" "channel=132 vht_oper_chwidth=1 vht_oper_centr_freq_seg0_idx=138 yes" \
-	"$(grep -E '^(channel|vht_oper_chwidth|vht_oper_centr_freq_seg0_idx)=' "$T/o/hostapd-bcawl1.conf" | tr '\n' ' ')$(grep -q '80 MHz instead of 160 (no 160 MHz block holds channel 132)' "$T/err" && echo yes || echo no)"
+check "-U 5660 (ch 132), FR: lowered to 40 (the 80 MHz block 132-144 needs 144, not a channel of FR), warned" "channel=132 vht_oper_chwidth=0 yes" \
+	"$(grep -E '^(channel|vht_oper_chwidth|vht_oper_centr_freq_seg0_idx)=' "$T/o/hostapd-bcawl1.conf" | tr '\n' ' ')$(grep -q '40 MHz instead of 160 (no 160 MHz block holds channel 132)' "$T/err" && echo yes || echo no)"
+{ printf 'country=US\n'; cat "$T/w5s"; } > "$T/w5su"; rm -f "$T/slots"; gen "$T/w5su" -U "5gh=5660"
+check "-U 5660 (ch 132), US: lowered to 80 (centre 138)" "channel=132 vht_oper_chwidth=1 vht_oper_centr_freq_seg0_idx=138" \
+	"$(grep -E '^(channel|vht_oper_chwidth|vht_oper_centr_freq_seg0_idx)=' "$T/o/hostapd-bcawl1.conf" | tr '\n' ' ' | sed 's/ $//')"
 # a monitor at 160: the centre frequency of the block
 { printf 'radio=5gl\nmonitor=1\nchannel=36\nwidth=160\n'; net 1 a sae password1 2g 1; } > "$T/w5m"
 rm -f "$T/slots"; gen "$T/w5m"
@@ -1876,8 +2122,9 @@ check "MLO, no network on 2.4 GHz: accepted (a plain radio), no BSS on 2g" "0 0"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g"; mlo_net 2 Two sae "5gh 6g"; } > "$T/m9"; mlo_refuse "$T/m9" "one multi-link device"
 { mlo_radios 120 20; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m10"; mlo_refuse "$T/m10" "weather-radar"
 { mlo_radios 100 160; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m11"; mlo_refuse "$T/m11" "weather-radar"
-{ mlo_radios 132 80; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m12"; rm -f "$T/slots"; gen "$T/m12" -c -M 1
-check "MLO: 5gh 132/80 (outside the weather block) accepted" 0 $?
+{ mlo_radios 132 40; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m12"; rm -f "$T/slots"; gen "$T/m12" -c -M 1
+check "MLO: 5gh 132/40 (outside the weather block) accepted" 0 $?
+{ mlo_radios 132 80; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m12b"; mlo_refuse "$T/m12b" "channel 132 at 80 MHz needs channels 132 136 140 144, and 144 is not allowed"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "wds=1"; } > "$T/m13"; mlo_refuse "$T/m13" "refused with wds=1"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "hidden=1"; } > "$T/m14"; mlo_refuse "$T/m14" "refused with hidden=1"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "schedule=daily@08:00-20:00"; } > "$T/m15"; mlo_refuse "$T/m15" "refused with a schedule"

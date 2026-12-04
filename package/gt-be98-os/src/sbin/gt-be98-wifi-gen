@@ -16,6 +16,7 @@
 #                    [-C MAX_BSS] [-x CTRL_DIR] [-c] [-R 0|1] [-K 0|1] [-N]
 #                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
+#                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -]
 #   gt-be98-wifi-gen -F
 #
 #   -n  the network list (format below)          -o  output dir (created)
@@ -88,6 +89,15 @@
 #       5945-6425 MHz). A 320 MHz block must end inside it. Default: 233
 #       with country=US, else 93 (the 5945-6425 MHz band of the EU and
 #       most other regulators)
+#   -A  the channels each radio can use NOW, as the box applies them: the
+#       20 MHz channels its wiphy lists without "disabled" (`iw phy <phy>
+#       info`: the Wi-Fi driver stamps what its firmware locale refuses,
+#       open-wifi FW-CHANLIST, e.g. 144 and 149-165 on 5gh under the E0
+#       locale of DE/FR, and the country's regulatory rules apply on top).
+#       Default: read from the radios of -d (/sys + iw), so the web UI's dry
+#       run judges what the service will run; a band whose wiphy cannot be
+#       read, or lists none of the band's channels, is judged by the
+#       country table alone (REGULATORY below). "-A -": none read (tests)
 #   -B  the radios (bands, "2g 5gl ...") whose driver advertises AP beacon
 #       protection (nl80211 NL80211_EXT_FEATURE_BEACON_PROTECTION: `iw phy
 #       <phy> info` lists "[ BEACON_PROTECTION ]"; the service passes them).
@@ -112,6 +122,23 @@
 #       and station trunk=1: the mesh leaf; buildroot docs/MESH-BACKHAUL-
 #       DESIGN.md §3.4 C0); feature wds (the network key wds=: 4-address clients);
 #       feature shared_vlan (several SSIDs on one VLAN, one bridge: -L).
+#
+# REGULATORY (q505: 5gh 132/80 in DE was accepted, saved, and hostapd could
+# not start the radio: the 80 MHz block of 132 is 132-144, and 144 is not a
+# channel of DE): every channel of a radio's block at its width must be a
+# channel the country allows AND (-A) one the radio's wiphy lists usable.
+# The country table: 2g 1-13 (US 1-11); 5gl 36-64; 5gh 100-140 in the
+# ETSI DFS region (every country but US and JP; the firmware's E0 locale
+# keeps 100-140), 100-144 in JP, 100-144 + 149-165 in US; 6g up to the
+# top 6 GHz channel (-6, else 233 in US, 93 elsewhere). Without -S (the
+# web UI's dry run before a save) a radio that breaks it is REFUSED, saying
+# which channel is missing and the widest width its channel has (or that
+# the channel itself is not allowed); a disabled radio (enabled=0) only
+# warned. With -S (the service) it is never refused: a stored list that
+# became invalid (an older image accepted it, the country changed) must
+# not keep a radio, or the whole list, down: the width is lowered to the
+# widest block that is allowed, a channel that is not allowed at all is
+# replaced by the radio's default channel, each with a warning
 #
 # Network list (hostapd-like: key=value, the value is the rest of the line,
 # never quoted; '#' comment lines; a block starts at network= or radio=):
@@ -740,7 +767,7 @@ KV=${GT_BE98_KV:-0}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
-NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ=''
+NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 usage() { sed -n '/^#   gt-be98-wifi-gen -n/,/^#   -F  /p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 # what this generator supports (-F): keep it in line with the checks below
@@ -757,6 +784,27 @@ mlo_cap() {
 	# carries its group-order messages
 	k=$(modinfo -n bca_pcie_ipc 2>/dev/null)
 	if [ -d /sys/module/bca_pcie_ipc ] && [ -f "$k" ] && grep -q 'MLO-ORDER: SYNC' "$k" 2>/dev/null; then echo 1; else echo 0; fi
+}
+# -A default: the usable 20 MHz channels of each radio of -d, read from its
+# wiphy ("band=CH,CH,..."; a band whose wiphy is unread or lists none of the
+# band's channels is left out). On the MLO build two radios share a wiphy:
+# the band's frequency range picks its channels
+live_chans() {
+	command -v iw > /dev/null 2>&1 || return 0
+	for x in $DEVS; do
+		b=${x%%=*} d=${x#*=}
+		phy=$(cat "$SYSNET/$d/phy80211/name" 2>/dev/null) || continue
+		iw phy "$phy" info 2>/dev/null | awk -v b="$b" '
+			/ MHz \[[0-9]+\]/ && !/disabled/ {
+				f = $2 + 0; c = $4; gsub(/[^0-9]/, "", c)
+				if (b == "2g") ok = f >= 2412 && f <= 2484
+				else if (b == "5gl") ok = f >= 5170 && f <= 5330
+				else if (b == "5gh") ok = f >= 5490 && f <= 5895
+				else ok = f >= 5955 && f <= 7115
+				if (ok) l = l (l == "" ? "" : ",") c
+			}
+			END { if (l != "") printf "%s=%s ", b, l }'
+	done
 }
 features() {
 	cat <<-'EOF'
@@ -801,14 +849,14 @@ features() {
 	echo "feature kv $KV"
 	echo "feature steer $KV"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M: o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A: o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
@@ -828,6 +876,8 @@ case "$CTRL" in *[!A-Za-z0-9/_.-]*) echo "gt-be98-wifi-gen: -x $CTRL refused" >&
 case "$STACTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -X must be absolute" >&2; exit 1 ;; esac
 case "$STACTRL" in *[!A-Za-z0-9/_.-]*) echo "gt-be98-wifi-gen: -X $STACTRL refused" >&2; exit 1 ;; esac
 DEVS=${DEVS:-"2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2"}
+# -A: given ("-" = none), else read from the radios' wiphys
+if [ "$LIVESET" = 0 ]; then LIVE=$(live_chans); elif [ "$LIVE" = - ]; then LIVE=''; fi
 # default radio MACs: the radio netdevs' current addresses
 if [ -z "$MACS" ]; then
 	for p in $DEVS; do
@@ -849,7 +899,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -1080,6 +1130,42 @@ function c6(ch, w,    n, c) {
 	c = int((ch - 1) / n) * n + n / 2 - 1
 	return (c + n / 2 - 2 <= 233) ? c : 0	# its top channel exists
 }
+# ---- REGULATORY (header): the channels a block needs, and who allows them ----
+# the 20 MHz channels of the w MHz block of ch on band b ("c c c"), "" if none
+function blkchans(b, ch, w,    lo, hi, c, l) {
+	if (w == 20) return ch ""
+	if (b == "6g") { c = c6(ch, w); if (!c) return ""; lo = c - (w / 10 - 2); hi = c + (w / 10 - 2) }
+	else if (b == "2g") { lo = (ht40(b, ch) == "+") ? ch : ch - 4; hi = lo + 4 }
+	else if (w == 40) { if (ht40(b, ch) == "") return ""; lo = (ht40(b, ch) == "+") ? ch : ch - 4; hi = lo + 4 }
+	else { c = c5(ch, w); if (!c) return ""; lo = c - (w == 160 ? 14 : 6); hi = lo + (w == 160 ? 28 : 12) }
+	l = ""; for (c = lo; c <= hi; c += 4) l = l (l == "" ? "" : " ") c
+	return l
+}
+# the country table (header REGULATORY)
+function regcountry(b, c) {
+	c += 0
+	if (b == "2g") return c >= 1 && c <= (country == "US" ? 11 : 13)
+	if (b == "5gl") return c >= 36 && c <= 64
+	if (b == "5gh") return country == "US" ? ((c >= 100 && c <= 144) || (c >= 149 && c <= 165)) : country == "JP" ? (c >= 100 && c <= 144) : (c >= 100 && c <= 140)
+	return c >= 1 && c <= T6
+}
+# channel c of band b: allowed by the country and (-A) listed by the radio
+function regok(b, c) { return regcountry(b, c) && (!((b) in livebands) || ((b, c + 0) in livech)) }
+# why c is not allowed: the reason, naming who refuses it
+function regwhy(b, c) {
+	return regcountry(b, c) ? "the Wi-Fi radio does not offer it now (its channel list: " liveshow[b] ")" : "it is not a channel of country " country
+}
+# the first channel of the block (ch, w) that is not allowed, "" if none
+function regmiss(b, ch, w,    l, n, i, t) {
+	l = blkchans(b, ch, w); n = split(l, t, " ")
+	for (i = 1; i <= n; i++) if (!regok(b, t[i])) return t[i]
+	return ""
+}
+# one width narrower (320 -> 160 -> 80 -> 40 -> 20)
+function narrower(w) { return w == 320 ? 160 : w / 2 }
+# the widest width <= w whose block of ch is allowed (20 if none: a channel
+# that is not allowed itself has none at all, see regok(b, ch))
+function regwidth(b, ch, w) { while (w > 20 && (!widthok(b, ch, w) || regmiss(b, ch, w) != "")) w = narrower(w); return w }
 function opclass6(w) { return w == 20 ? 131 : w == 40 ? 132 : w == 80 ? 133 : w == 160 ? 134 : 137 }
 # the frequency (MHz) of channel ch on band b
 function freq(b, ch) { return b == "2g" ? 2407 + 5 * ch : b == "6g" ? 5950 + 5 * ch : 5000 + 5 * ch }
@@ -1223,6 +1309,15 @@ BEGIN {
 		split(t[i], kv, "=")
 		if (!validband(kv[1]) || !isnum(kv[2])) { err("-U " t[i] ": band=MHz"); continue }
 		ufreq[kv[1]] = kv[2] + 0
+	}
+	# -A: the usable channels of each radio (header REGULATORY)
+	n = split(livelist, t, " ")
+	for (i = 1; i <= n; i++) {
+		split(t[i], kv, "=")
+		if (!validband(kv[1]) || kv[2] !~ /^[0-9]+(,[0-9]+)*$/) { err("-A " t[i] ": band=CH,CH,..."); continue }
+		livebands[kv[1]] = 1; liveshow[kv[1]] = kv[2]
+		m = split(kv[2], lc, ",")
+		for (j = 1; j <= m; j++) livech[kv[1], lc[j] + 0] = 1
 	}
 	# -B: the radios whose driver advertises beacon protection
 	n = split(bpbands, t, /[ \t,]+/)
@@ -1652,6 +1747,17 @@ END {
 		if (b in rch) {
 			if (!chans(b, rch[b])) { err("radio " b ": channel " rch[b] " is not a channel of this radio"); continue }
 		} else rch[b] = (b == "2g") ? 6 : (b == "5gl") ? 36 : (b == "5gh") ? 100 : 37
+		# REGULATORY (header; q505): the channel itself, allowed in the
+		# country and usable on the radio (-A); its block at the width below
+		rt = (rmon[b] ? "monitor " : "") "radio " b
+		if (!racs[b] && !regok(b, rch[b])) {
+			dc = (b == "2g") ? 6 : (b == "5gl") ? 36 : (b == "5gh") ? 100 : 37
+			if (renab[b] == "0") warn(rt ": channel " rch[b] ": " regwhy(b, rch[b]) " (the radio is disabled: refused when it is enabled)")
+			else if (skipbad) {
+				warn(rt ": channel " rch[b] " is not allowed (" regwhy(b, rch[b]) "): running on channel " dc " instead")
+				rch[b] = dc
+			} else err(rt ": channel " rch[b] " is not allowed: " regwhy(b, rch[b]))
+		}
 		# channel=auto (ACS): the width checks below read the default
 		# channel, whose blocks hold every width the radio offers (ACS
 		# itself only takes a channel whose block fits: hostapd acs.c
@@ -1696,6 +1802,22 @@ END {
 		}
 		if ((b == "5gl" || b == "5gh") && rw[b] == 40 && ht40(b, rch[b]) == "") err("radio " b ": channel " rch[b] " has no 40 MHz pair")
 		if ((b == "5gl" || b == "5gh") && rw[b] == 80 && vht80(rch[b]) == 0) err("radio " b ": channel " rch[b] " has no 80 MHz block")
+		# REGULATORY (header; q505): every channel of the block at the width,
+		# allowed in the country and usable on the radio (-A). A block error
+		# above, or a channel not allowed itself, was already said
+		if (widthok(b, rch[b], rw[b]) && (b != "6g" || c6(rch[b], rw[b]))) {
+			if (regok(b, rch[b]) && (mc = regmiss(b, rch[b], rw[b])) != "") {
+				w = regwidth(b, rch[b], rw[b])
+				m = rt ": channel " rch[b] " at " rw[b] " MHz needs channels " blkchans(b, rch[b], rw[b]) ", and " mc " is not allowed (" regwhy(b, mc) ")"
+				if (renab[b] == "0") warn(m "; the widest width on channel " rch[b] " is " w " MHz (the radio is disabled: refused when it is enabled)")
+				else if (skipbad || racs[b]) {
+					# channel=auto: ACS takes a block that fits (acs.c chan_bw_allowed); the block of the default channel
+					# not fitting says only that this width cannot run there: lowered, said
+					warn(m ": running at " w " MHz")
+					rw[b] = w
+				} else err(m ": the widest width on channel " rch[b] " is " w " MHz")
+			}
+		}
 		# a DFS channel (5 GHz 52-144; their 40/80 MHz blocks never straddle
 		# a non-DFS one; a 160 MHz block always holds DFS channels: 36-64
 		# holds 52-64) is usable only with IEEE 802.11h, which hostapd
@@ -1908,7 +2030,7 @@ END {
 		if (ch != int(ch) || !chans(b, ch)) { warn("radio " b ": the station is on " ufreq[b] " MHz, not a channel of this radio: ignored"); continue }
 		if (ch != rch[b]) warn("radio " b ": channel " ch " (the station uplink, " ufreq[b] " MHz) instead of " rch[b])
 		rch[b] = ch; w = rw[b]
-		while (w > 20 && !widthok(b, ch, w)) w = (w == 320) ? 160 : w / 2
+		while (w > 20 && (!widthok(b, ch, w) || regmiss(b, ch, w) != "")) w = narrower(w)
 		if (w != rw[b]) warn("radio " b ": " w " MHz instead of " rw[b] " (no " rw[b] " MHz block holds channel " ch ")")
 		rw[b] = w
 	}

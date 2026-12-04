@@ -386,7 +386,7 @@ WIFI_MAX_BSS=4
 { net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
 rm -f "$T/slots" "$T/iwlog" "$T/iplog"; apply
 check "monitor control: 2g and 5gh run" "0 phy3 bcawl3 phy1 bcawl1" "$rc $(hapd | tr '\n' ' ' | sed 's/ $//')"
-{ printf 'radio=5gh\nmonitor=1\nchannel=149\nwidth=80\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
+{ printf 'country=US\nradio=5gh\nmonitor=1\nchannel=149\nwidth=80\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
 : > "$T/iplog"; apply
 check "monitor=1: bcawl1 removed from hostapd, nothing else" "0 REMOVE bcawl1 phy3 bcawl3" "$rc $cmds $(hapd)"
 check "monitor=1: primary down, then bcawl1mon created, up, tuned 5745/80/5775" \
@@ -646,12 +646,23 @@ rm -f "$T/slots" "$T"/iw-phy*
 { printf 'country=US\nradio=6g\nchannel=65\n'; net 1 a sae password1 6g 1; } > "$T/nets"
 apply
 check "no iw channel list: no -6 (country US: band 233), ch 65 at 320 -> centre 95" "0 95" "$rc $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$G/hostapd-bcawl2.conf")"
-{ printf '\tFrequencies:\n'; for c in 1 33 61 65 93; do printf '\t\t\t* %s.0 MHz [%s] (23.0 dBm)\n' $((5950 + 5 * c)) $c; done
+{ printf '\tFrequencies:\n'; c=1; while [ $c -le 93 ]; do printf '\t\t\t* %s.0 MHz [%s] (23.0 dBm)\n' $((5950 + 5 * c)) $c; c=$((c + 4)); done
   printf '\t\t\t* 6475.0 MHz [105] (disabled)\n\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n'; } > "$T/iw-phy2"
 check "six_top: the last enabled 6 GHz channel (93), not the disabled 105, not a 5 GHz one" "93" "$(six_top)"
 apply
 check "iw lists 1-93: -6 93 -> ch 65 at 320 takes centre 63 (33-93), the radio restarts" "0 63 REMOVE bcawl2" \
 	"$rc $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$G/hostapd-bcawl2.conf") $(echo "$cmds" | head -n1)"
+# REGULATORY (q505) in the service (-S): the generator reads the wiphy list
+# itself; a stored config it does not allow is lowered, never refused
+{ printf '\tFrequencies:\n'; c=1; while [ $c -le 61 ]; do printf '\t\t\t* %s.0 MHz [%s] (23.0 dBm)\n' $((5950 + 5 * c)) $c; c=$((c + 4)); done
+  printf '\t\t\t* 6275.0 MHz [65] (disabled)\n'; } > "$T/iw-phy2"
+{ printf 'country=US\nradio=6g\nchannel=37\nwidth=320\n'; net 1 a sae password1 6g 1; } > "$T/nets"
+apply
+check "REGULATORY: iw lists 1-61 (65 disabled), stored 37/320 (1-61, -6 61): runs at 320 (centre 31)" "0 31" "$rc $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$G/hostapd-bcawl2.conf")"
+{ printf 'country=US\nradio=6g\nchannel=65\nwidth=20\n'; net 1 a sae password1 6g 1; } > "$T/nets"
+apply
+check "REGULATORY: stored 6g 65 (disabled on the wiphy): the service runs the default channel 37, warned, rc 0" "0 37 yes" \
+	"$rc $(sed -n 's/^channel=//p' "$G/hostapd-bcawl2.conf") $(grep -q 'channel 65 is not allowed .*running on channel 37 instead' "$T/out" && echo yes || echo no)"
 rm -f "$T"/iw-phy*; : > "$T/nets"; apply
 
 # 23. the lifecycle under OpenRC (img40, q180: hostapd + both daemons ran
