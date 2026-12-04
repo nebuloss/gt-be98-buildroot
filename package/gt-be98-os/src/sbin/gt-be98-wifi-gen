@@ -2060,6 +2060,9 @@ END {
 		# lowest slot (a station radio: a virtual interface)
 		for (k = 0; k < cap; k++) if (used[b, k] != "") break
 		print "radio " b " " d " " out "/hostapd-" d ".conf " (k == 0 ? d : d "-" k) > plan
+		# [MLO] the AP MLD has a link on this radio (open-wifi MLO-MAP-NO-UPR)
+		mlor = 0
+		for (k = 0; k < cap; k++) if (used[b, k] != "" && mlk[used[b, k]]) mlor = 1
 		for (k = 0; k < cap; k++) {
 			i = used[b, k]; if (i == "") continue
 			id = net[i]; ifn = (k == 0) ? d : d "-" k
@@ -2127,8 +2130,13 @@ END {
 			# BSS, 1027-1506), none in 6 s on ch 1 (two BSSes, 1103-1507). So PSC:
 			# probe responses (a passive scan learns every BSS, the Multiple-BSSID
 			# secondaries included), else FILS discovery. Written on every 6 GHz BSS
-			# so a secondary asks what the anchor runs
-			if (b == "6g" && !bh[i]) {
+			# so a secondary asks what the anchor runs. NOT while the AP MLD has
+			# its link on this radio (open-wifi MLO-MAP-NO-UPR, MLO-PROD2 21/24:
+			# unsol_bcast_probe_resp_interval=20 with an AP MLD killed the MAP
+			# microcode, bench r49c/r49d A3 4/4; the driver refuses both on the
+			# MLO MAP): the 6 GHz BSSes stay discoverable through the rnr=1 of
+			# the 2.4/5 GHz BSSes
+			if (b == "6g" && !bh[i] && !mlor) {
 				if (ch % 16 == 5) print "unsol_bcast_probe_resp_interval=20" > f
 				else print "fils_discovery_max_interval=20" > f
 			}
