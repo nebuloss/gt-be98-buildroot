@@ -42,9 +42,10 @@ mutant "2.4 GHz a member again (monitor refusal)" 's/(b == "6g" || b == "5gh")) 
 mutant "no member-enabled rule" 's/		if (renab\[b\] == "0") { nerrf(i, tag ": mld_ap=1 needs radio /		if (0) { nerrf(i, tag ": mld_ap=1 needs radio /'
 mutant "no member-schedule rule" 's/		if (rsch\[b\] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /		if (0) { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /'
 mutant "no member-station rule" 's/		if (nsta \&\& stenab \&\& stab == b) { nerrf/		if (0) { nerrf/'
-# MLO-MAP-NO-UPR r2: no unsolicited probe responses / FILS discovery on 6 GHz on the MLO build (q500); the single-radio build keeps them
-mutant "6 GHz discovery on the MLO build (MLO-MAP-NO-UPR r2)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlocap) {/			if (b == "6g" \&\& !bh[i]) {/'
-mutant "6 GHz discovery on the MLO build only without an MLO network (the 17f rule, q500)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlocap) {/			if (b == "6g" \&\& !bh[i] \&\& !mldk) {/'
-mutant "no 6 GHz discovery on the single-radio build either" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlocap) {/			if (0) {/'
+# MLO-MAP-NO-UPR: no unsolicited probe responses / FILS discovery on the 6 GHz radio of the AP MLD; kept otherwise (both builds)
+mutant "unsol probe responses under MLO (MLO-MAP-NO-UPR)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (b == "6g" \&\& !bh[i]) {/'
+mutant "the MLO-radio flag never set" 's/	for (k = 0; k < cap; k++) if (used\[b, k\] != "" \&\& mlk\[used\[b, k\]\]) mlor = 1/	mlor = 0/'
+mutant "no 6 GHz discovery on the MLO build at all (the 17g rule: 6 GHz-only networks undiscoverable)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (b == "6g" \&\& !bh[i] \&\& !mlocap) {/'
+mutant "no 6 GHz discovery on any build" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (0) {/'
 echo "gt-be98-wifi-gen MLO mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
