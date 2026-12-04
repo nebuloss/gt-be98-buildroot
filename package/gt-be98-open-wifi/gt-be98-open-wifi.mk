@@ -79,7 +79,10 @@
 #  discovery on the MLO MAP radio: the driver backstop) + CYCLE-CAC-ABORT (a whole-group cycle ABORT_CAC on a member)
 # om-mlo-product-2026-11-26 d7eb8a50 (imgint17g): 2ac5aefa + LED-TEARDOWN-ORDER 2d98c087 (the LED stops first in a radio stop)
 #  + MLO-MAP-NO-UPR r2 6b06feb5 (the refusal holds once an MLD table was provisioned this load) + the AP-DISC notice log
-GT_BE98_OPEN_WIFI_VERSION = d7eb8a50644cdc6b5d35802ea0aef927bb1a6442
+# om-mlo-product-2026-11-26 c204efd1 (int lane 17h): d7eb8a50 + WLC-GET-UP-162 66e9ed93 (WLC_GET_UP is ioctl 162, not 57)
+#  + CYCLE-IDLE-MEMBER 048acd7c (an idle member is not re-inited; per-member restart-first latch); c204efd1 adds gate
+#  declarations only (driver/ identical to 048acd7c)
+GT_BE98_OPEN_WIFI_VERSION = c204efd1c1122775ccdea8794fd0fe0b44fa1979
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
