@@ -82,7 +82,10 @@
 # om-mlo-product-2026-11-26 c204efd1 (int lane 17h): d7eb8a50 + WLC-GET-UP-162 66e9ed93 (WLC_GET_UP is ioctl 162, not 57)
 #  + CYCLE-IDLE-MEMBER 048acd7c (an idle member is not re-inited; per-member restart-first latch); c204efd1 adds gate
 #  declarations only (driver/ identical to 048acd7c)
-GT_BE98_OPEN_WIFI_VERSION = c204efd1c1122775ccdea8794fd0fe0b44fa1979
+# om-mlo-product-2026-11-26 b1572415 (int lane 17i): c204efd1 + CAC-RERUN 90ce8123 (the host CAC proof and deadline
+#  follow a firmware re-entry into PREISM_CAC after a whole-group cycle); b1572415 adds gate declarations only
+#  (driver/ identical to 90ce8123)
+GT_BE98_OPEN_WIFI_VERSION = b1572415dc6647930efc69a1283d593440f0b5a1
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
