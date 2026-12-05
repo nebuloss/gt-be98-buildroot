@@ -928,6 +928,48 @@ check "MLO off: full restart, mld0 deleted, no MLD state" "stop|start dev mld0 d
 	"$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep mld0 "$T/iwlog" | tr '\n' ' ' | sed 's/ $//') $([ -e "$T/net/mld0" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no)"
 : > "$T/daemon"; apply
 check "MLO off, unchanged: no restart" "" "$(cat "$T/daemon")"
+# MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
+# it unloaded, then start), once; any other MLO change keeps the reload. Module fakes: $T/loaded, $T/modlog
+wifi_loaded() { [ -f "$T/loaded" ]; }
+rmmod() { echo "rmmod $*" >> "$T/modlog"; rm -f "$T/loaded"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; }
+WIFI_ARGS=	# the conf.d default
+hap_down_all; rm -f "$T/slots" "$T/run/gt-be98-wifi/mld.load"; touch "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+mlo_nets > "$T/nets"; RCS=started; rc reload
+L6=$(awk '$1 == "mld" { print $3 }' "$G/plan")
+check "MLD-STALE: an MLO reload: rc 0, the MLD address recorded for the load, no module reload" "0 started|$L6|" "$RC|$(cat "$T/run/gt-be98-wifi/mld.load" 2>/dev/null)|$(cat "$T/modlog")"
+: > "$T/daemon"; mlo_nets 53 > "$T/nets"; rc reload
+check "MLD-STALE: an MLO change (6 GHz channel): the MLD-RADIO-RESTART reload, no module reload" "0 started|stop start|" "$RC|$(cut -d' ' -f1 "$T/daemon" | tr '\n' ' ' | sed 's/ $//')|$(cat "$T/modlog")"
+mlo_nets 53 0 > "$T/nets"; : > "$T/out"; rc reload
+check "MLD-STALE: the last MLO network gone: the module reloaded (rmmod, modprobe), said, record cleared" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes|no" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'the last MLO network is gone: reloading the Wi-Fi module' "$T/out" && echo yes || echo no)|$([ -s "$T/run/gt-be98-wifi/mld.load" ] && echo yes || echo no)"
+check "MLD-STALE: the reload's own stop unloads the module (start finds it unloaded)" "no" "$(grep -q 'the loaded Wi-Fi module held an AP MLD' "$T/out" && echo yes || echo no)"
+check "MLD-STALE: after the module reload hostapd runs the plain list, no mld0" "yes no" "$(hap_running && echo yes || echo no) $([ -e "$T/net/mld0" ] && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "MLD-STALE: the next reload (no MLD): no module reload (once only)" "0 started|" "$RC|$(cat "$T/modlog")"
+: > "$T/modlog"; printf 'network=5
+ssid=other
+security=psk2
+passphrase=password5
+bands=5gl
+vlan=15
+' > "$T/nets"; rc reload
+check "MLD-STALE: a plain change without any MLD this load: no module reload" "0 started|" "$RC|$(cat "$T/modlog")"
+# a stop that kept the module loaded (WIFI_UNLOAD_ON_STOP=no), the MLO network deleted meanwhile: start unloads it first
+mlo_nets > "$T/nets"; rc reload; rc stop
+mlo_nets 37 0 > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc start
+check "MLD-STALE: start with a module that held an MLD the list no longer has: unloaded, loaded, record cleared" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|no" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$([ -s "$T/run/gt-be98-wifi/mld.load" ] && echo yes || echo no)"
+mlo_nets > "$T/nets"; rc reload; rc stop; : > "$T/modlog"; rc start
+check "MLD-STALE control: start with the MLO network still listed: no unload" "0 started|" "$RC|$(cat "$T/modlog")"
+# the address rule reaches the generator (-Z): a plain 6 GHz network never takes a recorded MLD address
+rc stop; hap_down_all; rm -f "$T/slots" "$T/run/gt-be98-wifi/mld.load"
+printf 'country=FR\nnetwork=2\nssid=plain\nsecurity=sae\npassphrase=password2\nbands=6g\nvlan=12\nnetwork=3\nssid=next\nsecurity=sae\npassphrase=password3\nbands=6g\nvlan=13\n' > "$T/nets"; apply
+ZB=$(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "bcawl2-1" { print $7 }' "$G/plan")
+hap_down_all; rm -f "$T/slots"; echo "$ZB" > "$T/run/gt-be98-wifi/mld.load"; apply
+check "MLD-STALE: the service passes the recorded MLD addresses (-Z): no BSS on $ZB" "0 no" "$rc $(awk -v a="$ZB" '$1 == "bss" && $7 == a' "$G/plan" | grep -q . && echo yes || echo no)"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
 hap_down_all; : > "$T/iplog"
 printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; apply

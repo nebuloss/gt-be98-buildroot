@@ -16,7 +16,7 @@
 #                    [-C MAX_BSS] [-x CTRL_DIR] [-c] [-R 0|1] [-K 0|1] [-N]
 #                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
-#                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -]
+#                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
 #   gt-be98-wifi-gen -F
 #
 #   -n  the network list (format below)          -o  output dir (created)
@@ -98,6 +98,13 @@
 #       run judges what the service will run; a band whose wiphy cannot be
 #       read, or lists none of the band's channels, is judged by the
 #       country table alone (REGULATORY below). "-A -": none read (tests)
+#   -Z  the addresses an AP MLD has had since the Wi-Fi module loaded (the
+#       service's record, $STATE/mld.load). The firmware keeps an MLD's
+#       bsscfg and address tables until the module reloads, and a later
+#       plain BSS on that address traps the 5 GHz-high firmware when it is
+#       deleted (open-wifi ledger MLO-STALE-MLD-DELETE-TRAP): such an
+#       address is given to no BSS but the MLO network's own 6 GHz link
+#       (its sticky index is reallocated otherwise, warned). Default: none
 #   -B  the radios (bands, "2g 5gl ...") whose driver advertises AP beacon
 #       protection (nl80211 NL80211_EXT_FEATURE_BEACON_PROTECTION: `iw phy
 #       <phy> info` lists "[ BEACON_PROTECTION ]"; the service passes them).
@@ -767,7 +774,7 @@ KV=${GT_BE98_KV:-0}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
-NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0
+NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD=''
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 usage() { sed -n '/^#   gt-be98-wifi-gen -n/,/^#   -F  /p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 # what this generator supports (-F): keep it in line with the checks below
@@ -849,14 +856,14 @@ features() {
 	echo "feature kv $KV"
 	echo "feature steer $KV"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A: o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z: o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
@@ -899,7 +906,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -975,6 +982,10 @@ function bssid(b, s,    o, i, r) {
 	for (i = 1; i <= 4; i++) r = r ":" hex2(o[i])
 	return r ":" hex2(o[5] - o[5] % 8 + (aix[b] + s) % 8)
 }
+# [MLO-STALE-MLD-DELETE-TRAP] (-Z) may network i take address a on band b?
+# An address an AP MLD has had since the module loaded: only the MLO
+# link on 6 GHz (its MLD address)
+function zok(i, b, a) { return !(a in zres) || (mlk[i] && b == "6g") }
 # the block key of an address: octets 0-4 and octet 5 above the 3 index bits
 function blockof(a,    o) { parsemac(a, o); return substr(a, 1, 14) ":" int(o[5] / 8) }
 function lastbyte(a,    o) { parsemac(a, o); return o[5] }
@@ -1318,6 +1329,12 @@ BEGIN {
 		livebands[kv[1]] = 1; liveshow[kv[1]] = kv[2]
 		m = split(kv[2], lc, ",")
 		for (j = 1; j <= m; j++) livech[kv[1], lc[j] + 0] = 1
+	}
+	# -Z: the addresses an AP MLD has had since the module loaded (header)
+	n = split(mldold, t, " ")
+	for (i = 1; i <= n; i++) {
+		if (!parsemac(t[i], o)) { err("-Z " t[i] ": aa:bb:cc:dd:ee:ff"); continue }
+		zres[tolower(t[i])] = 1
 	}
 	# -B: the radios whose driver advertises beacon protection
 	n = split(bpbands, t, /[ \t,]+/)
@@ -1973,7 +1990,7 @@ END {
 			i = offm[b, j]; id = net[i]
 			if (!((b, id) in kept)) continue
 			s = ((b, id) in ex_mac) ? ex_mac[b, id] : ((b, id) in st_mac) ? st_mac[b, id] : 0
-			if (s < 1 || s > 7 || ((b, s) in idxused) || (bssid(b, s) in owner)) continue
+			if (s < 1 || s > 7 || ((b, s) in idxused) || (bssid(b, s) in owner) || !zok(i, b, bssid(b, s))) continue
 			idxused[b, s] = 1; owner[bssid(b, s)] = "network " id " on " b " (scheduled off)"; offmi[b, id] = s
 		}
 	}
@@ -1999,6 +2016,9 @@ END {
 					if ((b, id) in ex_mac) { err("network " id ": mac." b "=" want " gives " a ", already " owner[a]); continue }
 					warn("network " id ": BSSID index " want " on " b " collides with " owner[a] ": reallocated")
 					want = -1
+				} else if (want > 0 && !zok(i, b, a)) {
+					warn("network " id ": BSSID index " want " on " b " gives " a ", an AP MLD address since the Wi-Fi module loaded (MLO-STALE-MLD-DELETE-TRAP): reallocated")
+					want = -1
 				} else if (want > 0 && ((b, want) in idxused)) {
 					if ((b, id) in cidx) { err("network " id ": bssid." b "=" a ": its index is taken on " b); continue }
 					warn("network " id ": BSSID index " want " on " b " taken: reallocated"); want = -1
@@ -2015,7 +2035,7 @@ END {
 			i = used[b, k]; if (i == "") continue
 			id = net[i]
 			if (mi[b, id] >= 0) continue
-			for (s = 1; s <= 7; s++) if (!((b, s) in idxused) && !(bssid(b, s) in owner)) break
+			for (s = 1; s <= 7; s++) if (!((b, s) in idxused) && !(bssid(b, s) in owner) && zok(i, b, bssid(b, s))) break
 			if (s > 7) { err("radio " b ": no free BSSID for network " id); continue }
 			mi[b, id] = s; idxused[b, s] = 1; owner[bssid(b, s)] = "network " id " on " b
 		}

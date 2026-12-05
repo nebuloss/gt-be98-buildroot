@@ -2166,5 +2166,37 @@ check "MLO (b): accepted; the MLO network itself the primary of 6g and 5gh, the 
 	"$? $(awk '$1 == "bss" && $3 == "bcawl2" { printf "%s %s %s", $3, $4, $5 }' "$T/o/plan") $(awk '$1 == "bss" && $3 == "bcawl1" { printf "%s %s %s", $3, $4, $5 }' "$T/o/plan") $(grep -c ' 10000[23] ' "$T/o/plan")"
 conf_ok "MLO (b) configs"
 
+# ---- MLO-STALE-MLD-DELETE-TRAP (-Z): an address an AP MLD has had since
+# the module loaded is given to no BSS but the MLO link on 6 GHz ----
+{ mlo_radios; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/z1"; rm -f "$T/slots"; gen "$T/z1" -c -M 1
+ZM=$(awk '$1 == "mld" { print $3 }' "$T/o/plan")
+check "-Z control: the MLD address is the 6 GHz link BSSID" "$ZM" "$(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "mld0" { print $7 }' "$T/o/plan")"
+gen "$T/z1" -c -M 1 -Z "$ZM"
+check "-Z with its own MLD address: the MLD keeps it, no warning" "0 $ZM 0" "$? $(awk '$1 == "mld" { print $3 }' "$T/o/plan") $(grep -c 'MLO-STALE-MLD-DELETE-TRAP' "$T/err")"
+# the MLO network deleted: a plain 6 GHz network, fresh (no slot state)
+{ mlo_radios; printf 'network=2
+ssid=Plain
+security=sae
+passphrase=password2
+bands=6g
+vlan=922
+'; printf 'network=3
+ssid=Next
+security=sae
+passphrase=password3
+bands=6g
+vlan=923
+'; } > "$T/z2"
+rm -f "$T/slots"; gen "$T/z2" -c -M 1
+check "-Z control: without -Z a plain 6 GHz BSS takes the old MLD address" "yes" "$(awk -v a="$ZM" '$1 == "bss" && $2 == "bcawl2" && $7 == a' "$T/o/plan" | grep -q . && echo yes || echo no)"
+cp "$T/slots" "$T/slots.z"
+rm -f "$T/slots"; gen "$T/z2" -c -M 1 -Z "$ZM"
+check "-Z: no plain BSS takes the old MLD address (fresh slots), accepted" "0 no" "$? $(awk -v a="$ZM" '$7 == a' "$T/o/plan" | grep -q . && echo yes || echo no)"
+cp "$T/slots.z" "$T/slots"; gen "$T/z2" -c -M 1 -Z "$ZM"
+check "-Z: a sticky index on the old MLD address reallocated, warned" "0 no 1" \
+	"$? $(awk -v a="$ZM" '$7 == a' "$T/o/plan" | grep -q . && echo yes || echo no) $(grep -c 'warning: network .*an AP MLD address since the Wi-Fi module loaded (MLO-STALE-MLD-DELETE-TRAP): reallocated' "$T/err")"
+check "-Z: the other BSSIDs unique" "" "$(awk '$1 == "bss" { print $7 }' "$T/o/plan" | sort | uniq -d)"
+rm -f "$T/slots"; gen "$T/z2" -c -M 1 -Z "nonsense"; check "-Z malformed: refused" 1 $?
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

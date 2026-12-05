@@ -31,5 +31,13 @@ mutant "mld0 kept when the MLD goes away" 's/	if \[ -e "$SYSNET\/$ifn" \]; then 
 mutant "no member netdev up (MLO-PROD2 20)" 's/^	members_up$/	:/'
 mutant "a member up only when configured" 's/	for d in bcawl2 bcawl1; do$/	for d in; do/'
 mutant "2.4 GHz a member again (bcawl3 set up, MLO-TWO-MEMBERS)" 's/	for d in bcawl2 bcawl1; do$/	for d in bcawl2 bcawl1 bcawl3; do/'
+# MLO-STALE-MLD-DELETE-TRAP: the last MLD of a load gone -> the module reloaded, once; the address record
+mutant "no module reload when the last MLD goes (reload)" 's/^	if mld_stale; then$/	if false; then/'
+mutant "the module kept loaded at start (stale MLD)" 's/^	if wifi_loaded \&\& mld_stale; then$/	if false; then/'
+mutant "a module reload on every MLO reload" 's/^	\[ -z "\$(mld_want)" \]$/	:/'
+mutant "the record never cleared at a fresh load (every reload restarts)" 's/^		rm -f "\$STATE\/mld.load"$/		:/'
+mutant "the MLD address never recorded" 's/^	grep -qx "\$a" "\$STATE\/mld.load" 2>\/dev\/null || echo "\$a" >> "\$STATE\/mld.load"$/	:/'
+mutant "the recorded addresses not passed to the generator (-Z)" 's/ \${mz:+-Z "\$mz"} ||/ ||/'
+mutant "the reload path keeps the module (stop without unload)" 's/^		WIFI_UNLOAD_ON_STOP=yes stop$/		stop/'
 echo "gt-be98-wifi MLD mutants: $killed killed, $survived survived"
 [ $survived = 0 ]

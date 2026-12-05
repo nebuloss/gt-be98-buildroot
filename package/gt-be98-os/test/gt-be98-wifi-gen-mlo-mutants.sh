@@ -47,5 +47,10 @@ mutant "unsol probe responses under MLO (MLO-MAP-NO-UPR)" 's/			if (b == "6g" \&
 mutant "the MLO-radio flag never set" 's/	for (k = 0; k < cap; k++) if (used\[b, k\] != "" \&\& mlk\[used\[b, k\]\]) mlor = 1/	mlor = 0/'
 mutant "no 6 GHz discovery on the MLO build at all (the 17g rule: 6 GHz-only networks undiscoverable)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (b == "6g" \&\& !bh[i] \&\& !mlocap) {/'
 mutant "no 6 GHz discovery on any build" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (0) {/'
+# MLO-STALE-MLD-DELETE-TRAP (-Z): an AP MLD address of this module load only for the MLO link on 6 GHz
+mutant "-Z ignored" 's/^function zok(i, b, a) { return .*/function zok(i, b, a) { return 1 }/'
+mutant "-Z: the MLO link refused its own address" 's/^function zok(i, b, a) { return .*/function zok(i, b, a) { return !(a in zres) }/'
+mutant "-Z: a sticky index kept on the old MLD address" 's/				} else if (want > 0 \&\& !zok(i, b, a)) {/				} else if (0) {/'
+mutant "-Z: a fresh index may take the old MLD address" 's/ \&\& !(bssid(b, s) in owner) \&\& zok(i, b, bssid(b, s))) break/ \&\& !(bssid(b, s) in owner)) break/'
 echo "gt-be98-wifi-gen MLO mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
