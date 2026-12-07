@@ -41,6 +41,10 @@
 #   - a record whose retry ran (next= empty) and the radio DISABLED again
 #     for REPROBE_DISABLED s: due (the reload counts it, schedules the next);
 #     ENABLED instead: due (the reload clears the record: recovered);
+#   - [RESTORE-LAST-GOOD] a radio running its previous settings whose one
+#     automatic retry of the saved settings is due ($STATE/previous/<dev>
+#     retry=pending, retry_at= come): due; that retry under way
+#     (retry=running) and the radio ENABLED: due (the reload clears it);
 #   - the hostapd process died (its pid file names a dead process, or no pid
 #     file while radios are applied): due, at
 #     most HAP_DEATHS reloads per 600 s (then logged once and left: a hostapd
@@ -173,6 +177,19 @@ rec_load() {
 	done < "$STATE/failed/$1"
 }
 
+# P_retry P_at: the previous-settings record of radio $1 ("" = absent)
+prev_load() {
+	local k
+	P_retry= P_at=
+	[ -r "$STATE/previous/$1" ] || return 0
+	while IFS= read -r k || [ -n "$k" ]; do
+		case "$k" in
+		retry=*) P_retry=${k#retry=} ;;
+		retry_at=*) P_at=${k#retry_at=} ;;
+		esac
+	done < "$STATE/previous/$1"
+}
+
 # FIRST: the first BSS of applied radio $1
 first_bss() {
 	local l
@@ -213,6 +230,10 @@ health() {
 		d=${f##*/}
 		valid_dev "$d" || continue
 		rec_load "$d"
+		prev_load "$d"
+		if [ "$P_retry" = pending ]; then
+			case "$P_at" in ''|*[!0-9]*) ;; *) tnow; [ "$T" -ge "$P_at" ] && WHY="${WHY}previous-retry:$d " ;; esac
+		fi
 		if [ -f "$STATE/failed/$d" ]; then
 			if [ "$R_given_up" = 1 ]; then rmx "$W/$d.dis" "$W/$d.ok"; continue; fi
 			if [ -n "$R_next" ]; then
@@ -243,6 +264,7 @@ health() {
 		fi
 		# a retry that worked: the reload clears the record (says recovered)
 		if [ "$st" = ENABLED ] && [ -f "$STATE/failed/$d" ]; then rmx "$W/$d.dis"; WHY="${WHY}recovered:$d "; continue; fi
+		if [ "$st" = ENABLED ] && [ "$P_retry" = running ]; then rmx "$W/$d.dis"; WHY="${WHY}previous-retry-ok:$d "; continue; fi
 		if [ "$st" != DISABLED ]; then rmx "$W/$d.dis"; continue; fi
 		tnow
 		[ -f "$W/$d.dis" ] || { echo "$T" > "$W/$d.dis"; log "$d: hostapd reports it DISABLED (its setup failed)"; }

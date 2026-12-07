@@ -55,5 +55,16 @@ mutant "RLG: the record kept when the radio leaves the plan" '/previous-settings
 mutant "RLG: stop keeps the records" 's/ "$STATE\/failed" "$STATE\/previous" "$STATE\/cand"$/ "$STATE\/failed" "$STATE\/cand"/'
 mutant "RLG: previous settings that stopped kept as good" 's/			rm -f "$STATE\/applied\/$d"; rm -rf "$STATE\/good\/$d"$/			rm -f "$STATE\/applied\/$d"/'
 mutant "RLG: no status line" '/^	for p in "$STATE"\/previous\/\*; do$/,/^	done$/s/^		rc=1$/		:/'
+# RC17 b: return codes, the one automatic retry, the lab fault hook
+mutant "RLG: a standing restore makes every reload fail" '/a standing condition, not a failure of this apply/{n;n;s/				return 0/				return 1/}'
+mutant "RLG: the line always an error" 's/		if in_list " ${PREV_NEW:-} " "$d"; then/		if true; then/'
+mutant "RLG: no automatic retry" 's/				if \[ "$(prev_get "$d" retry)" = pending \] \&\& \[ -n "$p" \] \&\& \[ "$(now_s)" -ge "$p" \]; then/				if false; then/'
+mutant "RLG: the retry not marked running (it repeats)" 's/^					prev_set "$d" retry running$/					:/'
+mutant "RLG: a failed retry scheduled again" 's/		rs=failed; ra=.*; note="the automatic retry failed too/		rs=pending; note="the automatic retry failed too/'
+mutant "RLG: an MLD link retried too" 's/		rs=skipped; ra=.*; note="an AP MLD link radio: no automatic retry/		rs=pending; note="an AP MLD link radio: no automatic retry/'
+mutant "RLG: a retry that worked keeps the record" '/the automatic retry of its saved settings worked (ENABLED)"$/{n;n;s/			rm -f "$STATE\/previous\/$d"/			:/}'
+mutant "HOOK: honoured on a release image" 's/	if grep -q .release-mode yes. "${GT_BE98_RELEASE_FILE:-\/etc\/gt-be98-release}" 2>\/dev\/null; then/	if false; then/'
+mutant "HOOK: any radio" 's/		\[ "$x" = "$d" \] || continue/		:/'
+mutant "HOOK: also on the previous settings" 's/	\[ -n "${2:-}" \] || fault_inject "$c" "$d"/	fault_inject "$c" "$d"/'
 echo "gt-be98-wifi MLD mutants: $killed killed, $survived survived"
 [ $survived = 0 ]

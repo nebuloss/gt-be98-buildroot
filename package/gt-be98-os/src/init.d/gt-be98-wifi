@@ -131,12 +131,19 @@
 # removes an MLD), those are put back ONCE instead of the bounded retries:
 # the radio alone (REMOVE + ADD), or for an AP MLD link radio the whole
 # hostapd (MLD-RADIO-RESTART) with both links on their previous settings.
-# The failed settings are not retried: $STATE/previous/<dev> records it
-# (key=value: dev band since state reason saved running saved_key
-# running_key; saved/running = "country=XX <the radio block's key=value
-# lines>" of the network list), `status` and every start/reload end with
-# "radio <dev> (<band>): previous settings running (...); the saved settings
-# (...) failed: <reason>" and return non-zero. A new save of other settings
+# The failed settings are retried ONCE, WIFI_PREV_RETRY_S (600) s later
+# (a passing firmware fault), never on an AP MLD link radio (that retry
+# would restart the whole hostapd, dropping the clients on the MLD); that
+# retry failing too, the previous settings come back for good (both
+# logged). $STATE/previous/<dev> records it (key=value: dev band since
+# state reason saved running saved_key running_key retry retry_at
+# retry_note; saved/running = "country=XX <the radio block's key=value
+# lines>" of the network list). The start/reload that put the previous
+# settings back ends with the error "radio <dev> (<band>): previous
+# settings running (...); the saved settings (...) failed: <reason>" and
+# returns non-zero; later ones say the same line as a warning and return 0
+# (a standing condition, not a failure of that apply); `status` says it as
+# an error and answers non-zero. A new save of other settings
 # (another radio key) tries them; saving the running ones again clears it;
 # the record goes with the radio from the plan and on stop. If the previous
 # settings stop running too, they are forgotten and the saved ones retried
@@ -934,7 +941,8 @@ prev_restorable() {
 	return 0
 }
 
-# the previous-settings record of radio $1: failed state $2, reason $3
+# the previous-settings record of radio $1: failed state $2, reason $3, the
+# automatic retry $4 (pending|running|failed|skipped), due at $5, note $6
 prev_write() {
 	local d=$1 b
 	b=$(cat "$STATE/good/$d/band" 2>/dev/null); [ -n "$b" ] || b=$(band_of "$d")
@@ -944,7 +952,15 @@ prev_write() {
 		echo "state=$2"; echo "reason=$3"
 		echo "saved=$(radio_block "$b")"; echo "running=$(cat "$STATE/good/$d/settings" 2>/dev/null)"
 		echo "saved_key=$(unit_line "$STATE/want/$d" radio)"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
+		echo "retry=${4:-skipped}"; echo "retry_at=${5:-}"; echo "retry_note=${6:-}"
 	} > "$STATE/previous/$d.new" && mv -f "$STATE/previous/$d.new" "$STATE/previous/$d"
+	# restored by this start/reload (prev_report: an error, not a warning)
+	PREV_NEW="${PREV_NEW:-} $d"
+}
+# set field $2 of radio $1's previous-settings record to $3
+prev_set() {
+	[ -f "$STATE/previous/$1" ] || return 0
+	sed "s#^$2=.*#$2=$3#" "$STATE/previous/$1" > "$STATE/previous/$1.new" && mv -f "$STATE/previous/$1.new" "$STATE/previous/$1"
 }
 
 # radio $1 (not an MLD link) back on its previous settings
@@ -965,11 +981,22 @@ restore_radio() {
 # 0 = its previous settings run (or will: PREV_LINK, after the radio loop),
 # the failed ones are not retried; 1 = no previous settings to put back
 prev_restore() {
-	local d=$1
+	local d=$1 rs=pending ra note=''
 	prev_restorable "$d" || return 1
 	rm -rf "$STATE/cand/$d"
-	prev_write "$d" "$2" "$3"
-	slog "radio $d: its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; running its previous settings (RESTORE-LAST-GOOD)"
+	# the ONE automatic retry of the failed settings (owner/coordinator
+	# 2026-12-07): after WIFI_PREV_RETRY_S (600) s; it failed: none more; an
+	# AP MLD link radio: none (it would restart the whole hostapd, dropping
+	# the clients on the MLD)
+	ra=$(( $(now_s) + ${WIFI_PREV_RETRY_S:-600} ))
+	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$STATE/want/$d" radio)" ]; then
+		rs=failed; ra=''; note="the automatic retry failed too: the previous settings stay until the settings are saved again"
+		slog "radio $d: the automatic retry of its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; back on its previous settings, no further retry"
+	elif [ "$PREV_LINK" = 1 ]; then
+		rs=skipped; ra=''; note="an AP MLD link radio: no automatic retry (it would restart the whole hostapd and drop the clients on the MLD); save the settings again to retry"
+	fi
+	prev_write "$d" "$2" "$3" "$rs" "$ra" "$note"
+	slog "radio $d: its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; running its previous settings (RESTORE-LAST-GOOD)$([ "$rs" = pending ] && echo "; one retry of the saved settings at $ra")"
 	ewarn "radio $d: its saved settings failed ($2): ${3:-see $HAP_LOG}; its previous settings are put back"
 	# a link radio: the whole hostapd with the links' previous settings, once (apply_hostapd)
 	if [ "$PREV_LINK" = 1 ]; then MLD_RESTORE=1; return 0; fi
@@ -986,8 +1013,36 @@ prev_report() {
 	for p in "$STATE"/previous/*; do
 		[ -f "$p" ] || continue
 		d=${p##*/}
-		eerror "radio $d ($(prev_get "$d" band)): previous settings running ($(prev_get "$d" running)); the saved settings ($(prev_get "$d" saved)) failed: $(prev_get "$d" reason)"
+		if in_list " ${PREV_NEW:-} " "$d"; then
+			eerror "radio $d ($(prev_get "$d" band)): previous settings running ($(prev_get "$d" running)); the saved settings ($(prev_get "$d" saved)) failed: $(prev_get "$d" reason)"
+		else
+			ewarn "radio $d ($(prev_get "$d" band)): previous settings running ($(prev_get "$d" running)); the saved settings ($(prev_get "$d" saved)) failed: $(prev_get "$d" reason)"
+		fi
 	done
+}
+
+# [LAB FAULT HOOK] (docs/WIFI-PREVIOUS-SETTINGS.md; the RESTORE-LAST-GOOD box
+# arm): $WIFI_FAULT_FILE (/etc/gt-be98-wifi-fault, never shipped) holds lines
+# "<dev> <key>=<value>". When radio <dev>'s config $1 holds the line
+# <key>=<value>, the line gt_be98_fault_injected=1 is appended to it, which
+# hostapd refuses ("unknown configuration item"): a real failed ADD of those
+# settings, said loudly. A release image (/etc/gt-be98-release:
+# "release-mode yes") honours no such file.
+fault_inject() {
+	local c=$1 d=$2 f="${WIFI_FAULT_FILE:-/etc/gt-be98-wifi-fault}" x k
+	[ -f "$f" ] || return 0
+	if grep -q 'release-mode yes' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; then
+		ewarn "$f ignored: a release image honours no fault hook"
+		return 0
+	fi
+	while read -r x k; do
+		[ "$x" = "$d" ] || continue
+		case "$k" in *=*) ;; *) continue ;; esac
+		grep -qxF -- "$k" "$c" 2>/dev/null || continue
+		grep -qx 'gt_be98_fault_injected=1' "$c" || echo 'gt_be98_fault_injected=1' >> "$c"
+		ewarn "radio $d: LAB FAULT HOOK ($f): its config made invalid ($k)"
+		slog "radio $d: LAB FAULT HOOK: its config made invalid ($k)"
+	done < "$f"
 }
 
 # (re)start radio $1 with all its BSSes; $2: another unit file than its
@@ -1015,6 +1070,7 @@ unit_restart() {
 	# a station radio: hostapd starts its first AP on a virtual interface
 	# that must exist (gone with an earlier REMOVE when hostapd had made it)
 	if [ "$f" != "$d" ]; then vif_add "$d" "$f" || return 1; fi
+	[ -n "${2:-}" ] || fault_inject "$c" "$d"
 	ebegin "hostapd: starting radio $d ($c)"
 	if ! hap_ok ADD "bss_config=$phy:$c"; then
 		eend 1
@@ -1041,12 +1097,35 @@ unit_apply() {
 	fi
 	# [RESTORE-LAST-GOOD] the saved settings failed and the previous ones run:
 	# kept, not retried, until a new save (other settings) or until they stop
-	if [ -f "$STATE/previous/$d" ]; then
+	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ] &&
+	   [ "$(prev_get "$d" retry)" = running ]; then
+		# the automatic retry of the saved settings runs: ENABLED, it worked
+		# (the record goes); DISABLED or lost, the normal path notes the
+		# failure and the previous settings come back (prev_restore: no more
+		# retry); still starting: left
+		s=$(bss_state "$(unit_first "$a" "$d")")
+		if [ "$s" = ENABLED ]; then
+			slog "radio $d: the automatic retry of its saved settings worked (ENABLED)"
+			einfo "radio $d: its saved settings run after the automatic retry"
+			rm -f "$STATE/previous/$d"
+		elif [ "$s" != DISABLED ] && in_list "$(hap_live)" "$(unit_first "$a" "$d")"; then
+			return 0
+		fi
+	elif [ -f "$STATE/previous/$d" ]; then
 		if [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ]; then
 			s=$(bss_state "$(unit_first "$a" "$d")")
 			if in_list "$(hap_live)" "$(unit_first "$a" "$d")" && [ "$s" != DISABLED ]; then
+				p=$(prev_get "$d" retry_at)
+				if [ "$(prev_get "$d" retry)" = pending ] && [ -n "$p" ] && [ "$(now_s)" -ge "$p" ]; then
+					slog "radio $d: the automatic retry of its saved settings (once)"
+					ewarn "radio $d: retrying its saved settings once (they failed $(( $(now_s) - $(prev_get "$d" since) )) s ago)"
+					prev_set "$d" retry running
+					unit_restart "$d"
+					return
+				fi
+				# a standing condition, not a failure of this apply (said as a warning; status says it)
 				ewarn "radio $d: previous settings running (its saved settings failed: $(prev_get "$d" reason))"
-				return 1
+				return 0
 			fi
 			ewarn "radio $d: its previous settings stopped running (${s:-gone}): its saved settings are tried again"
 			slog "radio $d: its previous settings stopped running (${s:-gone}): its saved settings tried again"
@@ -1786,7 +1865,7 @@ apply_hostapd() {
 	# restarted whole, the old process awaited (hap_daemon_stop)
 	# (mld.tried: the MLD last attempted; a link radio that keeps failing is
 	# retried by its own bounded backoff, each due retry one full restart)
-	MLD_FULL_DONE=0 MLD_NEED_FULL=0 MLD_RESTORE=0
+	MLD_FULL_DONE=0 MLD_NEED_FULL=0 MLD_RESTORE=0 PREV_NEW=''
 	m=$(mld_want)
 	if [ -n "$m" ] || [ -f "$STATE/mld" ]; then
 		if [ -z "$m" ] || [ "$(mld_sum)" != "$(cat "$STATE/mld.tried" 2>/dev/null)" ] || [ ! -e "$SYSNET/mld0" ]; then
@@ -1830,7 +1909,8 @@ apply_hostapd() {
 				# other link's failure is its reason); unchanged: as wanted
 				rm -f "$STATE/applied/$d"; rm -rf "$STATE/cand/$d"
 				[ -f "$STATE/previous/$d" ] ||
-					prev_write "$d" "$(prev_get "$(mld_links_other "$d")" state)" "its AP MLD link $(mld_links_other "$d") failed: $(prev_get "$(mld_links_other "$d")" reason)"
+					prev_write "$d" "$(prev_get "$(mld_links_other "$d")" state)" "its AP MLD link $(mld_links_other "$d") failed: $(prev_get "$(mld_links_other "$d")" reason)" skipped '' \
+						"an AP MLD link radio: no automatic retry (it would restart the whole hostapd and drop the clients on the MLD); save the settings again to retry"
 				if ! unit_restart "$d" "$STATE/good/$d/unit"; then
 					eerror "radio $d: its previous settings could not be put back either"
 					rm -f "$STATE/previous/$d"; rm -rf "$STATE/good/$d"

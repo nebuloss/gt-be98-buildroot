@@ -21,8 +21,12 @@ stored value. The implementation is in
 - Then the previous settings are put back **once**: the radio alone, or,
   for an AP MLD link radio (5 GHz-high, 6 GHz on the MLO build), the whole
   hostapd is restarted with both links on their previous settings.
-- The failed settings are **not retried** (no 30 s / 2 min / 10 min retry
-  of them). Otherwise (no good settings, same settings, a bridge gone, a
+- The failed settings are **retried once**, 10 minutes later
+  (`WIFI_PREV_RETRY_S`, 600 s: a passing firmware fault). If that retry
+  fails too, the previous settings come back and stay until the settings
+  are saved again. An AP MLD link radio gets **no** automatic retry: it
+  would restart the whole hostapd and drop the clients on the MLD (the
+  record says so). Otherwise (no good settings, same settings, a bridge gone, a
   different MLD) the bounded retries of `/run/gt-be98-wifi/failed/<dev>`
   apply as before.
 
@@ -45,6 +49,9 @@ names ending in `.new`). `key=value` lines, one line each, printable ASCII:
 | `running` | the settings now running, in the same form (what reverting writes back) |
 | `saved_key` | the service's checksum of the failed settings (opaque) |
 | `running_key` | the service's checksum of the running settings (opaque) |
+| `retry` | the one automatic retry of the saved settings: `pending` (due at `retry_at`), `running` (under way), `failed` (it failed too: no more), `skipped` (an AP MLD link radio: none) |
+| `retry_at` | when the pending retry is due (unix seconds), empty otherwise |
+| `retry_note` | why there is no (further) retry, one line ("" when pending or running) |
 
 No secret is ever in the file (a radio block holds none). An unknown key
 must be ignored (later versions may add some).
@@ -56,20 +63,37 @@ The file goes when:
 - the stored settings are set back to the running ones (`running`),
 - the radio leaves the network list, or the service stops,
 - the previous settings stop running too (then the saved ones are retried
-  with the bounded retries, `/run/gt-be98-wifi/failed/<dev>`).
+  with the bounded retries, `/run/gt-be98-wifi/failed/<dev>`),
+- the automatic retry works (the saved settings run `ENABLED`).
 
 While a radio has this record it has **no** `failed/<dev>` record: it runs.
 
 ### Service output
 
-- Every `rc-service gt-be98-wifi start` / `reload` ends, per such radio,
-  with the line
+- The `rc-service gt-be98-wifi start` / `reload` that **puts the previous
+  settings back** ends, per such radio, with the error line
   `radio <dev> (<band>): previous settings running (<running>); the saved settings (<saved>) failed: <reason>`
-  and the reload returns non-zero (the web UI's "saved, but apply failed:"
-  shows that last line).
+  and returns non-zero (the web UI's "saved, but apply failed:" shows that
+  last line).
+- Later starts/reloads print the same line as a **warning** and return 0
+  (unless something else fails): an unrelated save is not "apply failed".
 - `rc-service gt-be98-wifi status` prints the same line as an error and
   answers non-zero.
-- syslog (`gt-be98-wifi`): `radio <dev>: its saved settings failed (hostapd: <state>): <reason>; running its previous settings (RESTORE-LAST-GOOD)`.
+- syslog (`gt-be98-wifi`): `radio <dev>: its saved settings failed (hostapd: <state>): <reason>; running its previous settings (RESTORE-LAST-GOOD)[; one retry of the saved settings at <unix s>]`;
+  the retry: `radio <dev>: the automatic retry of its saved settings (once)`,
+  then `... worked (ENABLED)` or `... failed (hostapd: <state>): <reason>; back on its previous settings, no further retry`.
+
+## Lab fault hook (for the box test only)
+
+A box test needs settings that pass the generator's checks yet fail in
+hostapd. Lab images honour `/etc/gt-be98-wifi-fault` (never shipped; the
+service's `WIFI_FAULT_FILE`): lines `<dev> <key>=<value>`, e.g.
+`bcawl0 channel=44`. When radio `<dev>` is started with a config holding
+the line `<key>=<value>`, the service appends `gt_be98_fault_injected=1` to
+that config, which hostapd refuses (unknown configuration item): a real
+failed ADD. Each use is said (`LAB FAULT HOOK`, console and syslog). An
+image built with `RELEASE=1` (`/etc/gt-be98-release`: `release-mode yes`)
+ignores the file and says so.
 
 ## What the web UI is expected to do (separate lane)
 
@@ -80,5 +104,7 @@ While a radio has this record it has **no** `failed/<dev>` record: it runs.
   the radio block; `country=` only if it differs from the stored country),
   then apply as usual. The service then sees the running settings saved
   again and clears the record without restarting the radio.
-- Offer **Retry**: apply again without a change is not enough (the same
-  settings are never retried); the admin changes and saves the settings.
+- Show the automatic retry (`retry`, `retry_at`, `retry_note`). A manual
+  retry: apply again without a change is not enough (the same settings are
+  not retried beyond the one automatic retry); the admin changes and saves
+  the settings.

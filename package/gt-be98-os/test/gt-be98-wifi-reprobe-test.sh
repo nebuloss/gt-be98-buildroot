@@ -138,6 +138,18 @@ check "  then at 1170: one" "0 1" "$(at 1170)"
 sed -i 's/^next=.*/next=/; s/^given_up=.*/given_up=1/; s/^tries=.*/tries=3/' "$S/failed/bcawl0"
 check "given up: never again" "0 0|0 0" "$(at 2000)|$(at 9000)"
 check "bcawl3 (ENABLED) never named by the supervision" "0" "$(grep -cE 'supervision: .*bcawl3|bcawl3: hostapd reports' "$T/log")"
+# [RESTORE-LAST-GOOD] the one automatic retry of the saved settings: due at retry_at; under way and ENABLED: a reload clears it
+rm -f "$S/failed/bcawl0"; echo ENABLED > "$T/state-bcawl0"; rm -rf "$S/reprobe"
+mkdir -p "$S/previous"; printf 'dev=bcawl0\nband=5gl\nretry=pending\nretry_at=9600\nretry_note=\n' > "$S/previous/bcawl0"
+check "previous settings, retry pending at 9600: at 9500 nothing" "0 0" "$(at 9500)"
+check "  at 9600 (due): one reload, the log names it" "0 1 yes" "$(at 9600) $(grep -q 'supervision: previous-retry:bcawl0' "$T/log" && echo yes || echo no)"
+sed -i 's/^retry=.*/retry=running/; s/^retry_at=.*/retry_at=/' "$S/previous/bcawl0"; rm -rf "$S/reprobe"
+check "  the retry under way, the radio ENABLED: one reload (the service clears the record)" "0 1 yes" "$(at 9700) $(grep -q 'supervision: previous-retry-ok:bcawl0' "$T/log" && echo yes || echo no)"
+sed -i 's/^retry=.*/retry=failed/' "$S/previous/bcawl0"; rm -rf "$S/reprobe"
+check "  retry=failed (no more): nothing" "0 0|0 0" "$(at 9800)|$(at 20000)"
+sed -i 's/^retry=.*/retry=skipped/' "$S/previous/bcawl0"; rm -rf "$S/reprobe"
+check "  retry=skipped (an AP MLD link): nothing" "0 0" "$(at 20100)"
+rm -rf "$S/previous"
 # the hostapd process died
 rm -rf "$S/failed"; echo ENABLED > "$T/state-bcawl0"
 kill "$hapd_live" 2>/dev/null

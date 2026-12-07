@@ -73,6 +73,8 @@ PING) echo PONG ;;
 INTERFACES) awk '{ for (i = 2; i <= NF; i++) print $i }' "$S" ;;
 ADD)	a=${2#bss_config=}; phy=${a%%:*}; f=${a#*:}
 	[ -f "$f" ] || { echo FAIL; exit 0; }
+	# hostapd refuses a config with an unknown item (the service's lab fault hook)
+	grep -qx 'gt_be98_fault_injected=1' "$f" && { echo FAIL; exit 0; }
 	names=$(sed -n 's/^\(interface\|bss\)=//p' "$f")
 	for n in $names; do case $n in mld*) continue ;; esac; inuse "$n" && { echo FAIL; exit 0; }; done
 	if grep -q "^$phy " "$S"; then
@@ -786,14 +788,15 @@ check "R1: previous record (state, saved with channel 44, running without), no f
 	"$(grep -E '^(dev|band|state)=' "$P0" | tr '\n' ' ')$(grep -q '^saved=country=FR channel=44 width=40$' "$P0" && echo yes || echo no) $(grep -q '^running=country=FR$' "$P0" && echo yes || echo no) $([ -f "$F" ] && echo yes || echo no) $(hapd | tr '\n' '|' | sed 's/|$//')"
 check "R1: syslog says it once" "1" "$(grep -c 'radio bcawl0: its saved settings failed (hostapd: ADD-FAILED): .*running its previous settings (RESTORE-LAST-GOOD)' "$T/slog")"
 at 3003
-check "R1: the next apply: not retried (no command), rc 1, said" "1 - yes" "$rc -$cmds $(grep -q '! radio bcawl0: previous settings running' "$T/out" && echo yes || echo no)"
+check "R1: the next apply: not retried (no command), rc 0 (a standing condition), said as a warning" "0 - yes" "$rc -$cmds $(grep -q '! radio bcawl0: previous settings running' "$T/out" && echo yes || echo no)"
+check "R1: the record: one automatic retry pending at +600 s" "retry=pending retry_at=3602 retry_note=" "$(grep -E '^retry' "$P0" | tr '\n' ' ' | sed 's/ $//')"
 at 3200
-check "R1: 200 s later: still not retried (no 30/120/600 s retry)" "1 -" "$rc -$cmds"
+check "R1: 200 s later: still not retried (no 30/120 s retry)" "0 -" "$rc -$cmds"
 : > "$T/out"; ( status ) >> "$T/out" 2>&1; src=$?
 check "R1 status: the previous-settings line, non-zero" "yes 1" \
 	"$(grep -q ' E radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed: ' "$T/out" && echo yes || echo no) $src"
 : > "$T/out"; ( prev_report ) >> "$T/out" 2>&1
-check "R1 prev_report: the same line" "1" "$(grep -c 'E radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed' "$T/out")"
+check "R1 prev_report outside the apply that restored: the same line, a warning" "1" "$(grep -c '! radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed' "$T/out")"
 # R1b: another new save that fails too: tried once, the previous ones back again, a new record
 sed -i 's/^channel=44$/channel=48/' "$T/nets"; at 3300
 check "R1b another new save (48): tried, failed, previous back; the record names 48" \
@@ -811,7 +814,7 @@ check "R2 DISABLED: rc 1, REMOVE + the previous ADD, record state DISABLED with 
 	"1 REMOVE bcawl0|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf state=DISABLED yes no" \
 	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(grep '^state=' "$P0") $(grep -q '^reason=.*HT_SCAN->DISABLED' "$P0" && echo yes || echo no) $([ -f "$F" ] && echo yes || echo no)"
 rm -f "$T/state-bcawl0"; at 3502
-check "R2: the previous settings run: kept, not retried" "1 -" "$rc -$cmds"
+check "R2: the previous settings run: kept, not retried, rc 0" "0 -" "$rc -$cmds"
 # R3: the previous settings stop running too: forgotten, the saved ones tried again (bounded retries)
 echo DISABLED > "$T/state-bcawl0"; at 3600
 check "R3 previous DISABLED too: record and good copy gone, the saved settings tried again" \
@@ -836,10 +839,75 @@ rm -f "$T/fail"
 { net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"; at 3900; at 3901; at 3902
 sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"
 RCS=started; : > "$T/out"; rc reload
-check "R6 reload: non-zero, its last line the previous-settings line" "1 started|yes" \
+check "R6 reload: non-zero, its last line the previous-settings line (an error)" "1 started|yes" \
 	"$RC|$(tail -n1 "$T/out" | grep -q 'E radio bcawl0 (5gl): previous settings running' && echo yes || echo no)"
+: > "$T/out"; rc reload
+check "R6 the next reload (an unrelated apply): rc 0, the line as a warning, no error" "0 started|yes 0" \
+	"$RC|$(tail -n1 "$T/out" | grep -q '! radio bcawl0 (5gl): previous settings running' && echo yes || echo no) $(grep -c ' E ' "$T/out")"
+# R8 the one automatic retry, failing again: back on the previous settings, no further retry
+rm -f "$T/fail"; at 4000; at 4001
+sed -i 's/^channel=44$/channel=48/' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4100
+T8=$(grep '^since=' "$P0" | cut -d= -f2)
+check "R8 control: restored at 4100 (a fresh baseline)" "4100 retry=pending" "$T8 $(grep '^retry=' "$P0")"
+at $((T8 + 599))
+check "R8 599 s after the restore: no retry yet" "0 -" "$rc -$cmds"
+: > "$T/slog"; at $((T8 + 600))
+check "R8 at +600: the saved settings retried once (REMOVE, ADD: FAIL), the previous ones back; rc 1" \
+	"1 REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//')"
+check "R8: the record says the retry failed, no further one; both logged" "retry=failed retry_at= 1 1 1" \
+	"$(grep -E '^retry(_at)?=' "$P0" | tr '\n' ' ')$(grep -c '^retry_note=the automatic retry failed too' "$P0") $(grep -c 'radio bcawl0: the automatic retry of its saved settings (once)' "$T/slog") $(grep -c 'radio bcawl0: the automatic retry of its saved settings failed .*no further retry' "$T/slog")"
+at $((T8 + 1300)); at $((T8 + 5000))
+check "R8: later: never retried again, rc 0" "0 -" "$rc -$cmds"
+# R9 the retry works: the saved settings run, the record goes, they are the good ones then
+sed -i 's/^channel=48$/channel=52/' "$T/nets"; at 6000
+T9=$(grep '^since=' "$P0" | cut -d= -f2)
+check "R9 another failing save (52): restored, retry pending" "6000 retry=pending" "$T9 $(grep '^retry=' "$P0")"
+rm -f "$T/fail"; : > "$T/slog"; at 6600
+check "R9 at +600: the retry (REMOVE + ADD of the saved settings, accepted), rc 0, record retry=running" \
+	"0 REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf retry=running" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(grep '^retry=' "$P0")"
+at 6601
+check "R9 ENABLED: the record goes, said; the saved settings are the good ones" "0 no 1 yes" \
+	"$rc $([ -f "$P0" ] && echo yes || echo no) $(grep -c 'the automatic retry of its saved settings worked (ENABLED)' "$T/slog") $([ "$(cat "$GD/bcawl0/settings" 2>/dev/null)" = 'country=FR channel=52 width=40' ] && echo yes || echo no)"
+# R10 the retry starts, then goes DISABLED: the previous settings back, no further retry
+sed -i 's/^channel=52$/channel=56/' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 7000
+rm -f "$T/fail"; at 7600
+check "R10 control: the retry started" "retry=running" "$(grep '^retry=' "$P0")"
+echo DISABLED > "$T/state-bcawl0"; at 7601; rm -f "$T/state-bcawl0"
+check "R10 the retry DISABLED: REMOVE + the previous ADD, rc 1, retry=failed" \
+	"1 REMOVE bcawl0|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf retry=failed" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(grep '^retry=' "$P0")"
+at 8500; check "R10: no further retry" "0 -" "$rc -$cmds"
+# H the lab fault hook: settings the generator takes, made invalid for hostapd on the named radio only
+export WIFI_FAULT_FILE="$T/fault" GT_BE98_RELEASE_FILE="$T/release"; echo 'release-mode no' > "$T/release"
+sed -i 's/^channel=56$/channel=36/' "$T/nets"; at 9000; at 9001; rm -f "$P0"
+# another radio's fault line, matching this radio's config: nothing for this radio
+echo 'bcawl3 channel=40' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; at 9050
+check "H control: a fault line naming another radio does not touch bcawl0 (accepted, no record)" "0 0 no" \
+	"$rc $(grep -c 'gt_be98_fault_injected' "$G/hostapd-bcawl0.conf") $([ -f "$P0" ] && echo yes || echo no)"
+sed -i 's/^channel=40$/channel=36/' "$T/nets"; at 9060; at 9061
+printf 'bcawl3 channel=11
+bcawl0 channel=40
+' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; : > "$T/slog"; at 9100
+check "H lab image: the radio started with channel=40 made invalid, hostapd refuses it, the previous settings back; said" \
+	"1 yes yes 1 0" \
+	"$rc $(grep -qx 'gt_be98_fault_injected=1' "$G/hostapd-bcawl0.conf" && echo yes || echo no) $([ -f "$P0" ] && echo yes || echo no) $(grep -c 'radio bcawl0: LAB FAULT HOOK: its config made invalid (channel=40)' "$T/slog") $(grep -c 'gt_be98_fault_injected' "$G/hostapd-bcawl3.conf")"
+check "H: the previous settings' copy never carries the fault line" "0" "$(cat "$GD"/bcawl0/*.conf | grep -c gt_be98_fault_injected)"
+sed -i 's/^channel=40$/channel=36/' "$T/nets"; at 9200; rm -f "$P0"; at 9201
+# a fault line both the saved and the previous settings hold: only the saved ones are hooked (the previous come back)
+echo 'bcawl0 hw_mode=a' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; at 9250
+check "H: the hook applies to the saved settings only: the previous settings (same line) put back, running" "1 yes phy0 bcawl0" \
+	"$rc $([ -f "$P0" ] && echo yes || echo no) $(hapd | grep '^phy0 ')"
+sed -i 's/^channel=40$/channel=36/' "$T/nets"; rm -f "$T/fault"; at 9260; rm -f "$P0"; at 9261
+echo 'release-mode yes' > "$T/release"; echo 'bcawl0 channel=40' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; : > "$T/out"; at 9300
+check "H release image: the hook ignored (said), the settings started, no record" "0 0 yes no" \
+	"$rc $(grep -c 'gt_be98_fault_injected' "$G/hostapd-bcawl0.conf") $(grep -q 'fault ignored: a release image honours no fault hook\|gt-be98-wifi-fault ignored\|fault ignored' "$T/out" && echo yes || echo no) $([ -f "$P0" ] && echo yes || echo no)"
+rm -f "$T/fault" "$T/release"; unset WIFI_FAULT_FILE GT_BE98_RELEASE_FILE
 # R7 the radio leaves the plan: its record goes; stop: no record, the good copies kept
-{ net 1 a sae password1 2g 1; } > "$T/nets"; rm -f "$T/fail"; at 4000
+sed -i 's/^channel=40$/channel=44/' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 9400
+check "R7 control: bcawl0 runs its previous settings (a record)" "yes" "$([ -f "$P0" ] && echo yes || echo no)"
+{ net 1 a sae password1 2g 1; } > "$T/nets"; rm -f "$T/fail"; at 9401
 check "R7 5gl out of the plan: its record gone" "no" "$([ -f "$P0" ] && echo yes || echo no)"
 ( stop_hostapd ) >> "$T/out" 2>&1; RCS=stopped
 check "R7 stop: no previous dir, no candidates, the good copies kept" "no no yes" \
@@ -1070,11 +1138,22 @@ check "MLO RLG: mld0 made again with the same address, the MAP first on its prev
 	"$(grep 'interface add mld0' "$T/iwlog" | tail -n1)|$(awk '/^iw add mld0/ { l = "" ; next } /^hapd ADD bss_config=bcawl[12]:/ { sub(/^hapd /, ""); l = l (l == "" ? "" : "|") $0 } END { print l }' "$T/seq")"
 check "MLO RLG: a record for the 6 GHz link only (ADD-FAILED, the saved channel 53)" "yes no yes" \
 	"$([ -f "$PV/bcawl2" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -q '^saved=country=FR channel=53 width=160$' "$PV/bcawl2" && echo yes || echo no)"
+check "MLO RLG: no automatic retry for an AP MLD link, the record says why" "retry=skipped retry_at= 1" \
+	"$(grep -E '^retry(_at)?=' "$PV/bcawl2" | tr '\n' ' ')$(grep -c '^retry_note=an AP MLD link radio: no automatic retry (it would restart the whole hostapd and drop the clients on the MLD)' "$PV/bcawl2")"
+: > "$T/daemon"; GT_BE98_NOW=$(( $(grep '^since=' "$PV/bcawl2" | cut -d= -f2) + 700 )) apply
+check "MLO RLG: 700 s later: no retry, no restart" "-|" "-$cmds|$(cat "$T/daemon")"
 : > "$T/daemon"; apply
-check "MLO RLG: the next apply: no restart, no command, rc 1" "1 -|" "$rc -$cmds|$(cat "$T/daemon")"
+check "MLO RLG: the next apply: no restart, no command, rc 0 (a standing condition)" "0 -|" "$rc -$cmds|$(cat "$T/daemon")"
 : > "$T/daemon"; rm -f "$T/fail"; mlo_nets > "$T/nets"; apply
 check "MLO RLG revert: rc 0, the record gone" "0 no" "$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no)"
 apply; apply
+# the lab fault hook on an MLD link: a line both its saved and its previous settings hold; only the saved ones
+# hooked, so the links come back on their previous settings (the hook never touches a restore)
+WIFI_FAULT_FILE="$T/fault" GT_BE98_RELEASE_FILE="$T/release"; export WIFI_FAULT_FILE GT_BE98_RELEASE_FILE
+echo 'release-mode no' > "$T/release"; echo 'bcawl2 hw_mode=a' > "$T/fault"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG hook: the 6 GHz link's saved settings hooked, its previous settings put back unhooked, running" "1 yes 0 yes" \
+	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(cat "$GD"/bcawl2/*.conf | grep -c gt_be98_fault_injected) $(hapd | grep -qw bcawl2 && echo yes || echo no)"
+rm -f "$T/fault" "$T/release"; unset WIFI_FAULT_FILE GT_BE98_RELEASE_FILE; mlo_nets > "$T/nets"; apply; apply
 # RC16 interaction: the last MLO network deleted (the module reloaded) and the 5 GHz-high radio's new
 # settings refused: its previous settings carried the MLD, so they are NOT put back (no MLD re-made)
 echo '/gen/hostapd-bcawl1' > "$T/fail"; mlo_nets 37 0 > "$T/nets"; RCS=started; : > "$T/modlog"; : > "$T/iwlog"; rc reload
