@@ -21,6 +21,24 @@ GT_BE98_VENDOR_FIRMWARE_FILES = \
 	WIFI:dhd/6717a0/release/rtecdc.bin:brcm/bca/6717a0/rtecdc.bin:886ef632b567ab48028fad31a85302cf5344719811bdc6b124219caf0d21c8d5 \
 	WIFI:nvram/GT-BE98.nvm:brcm/bca/GT-BE98.nvm:8c08afb7175103f2bf2b4abee2877122fdb80446e83f4397b4828f540261b66d
 
+# DRAFT (not built): the RT-BE86U's extra vendor files, docs/RT-BE86U-FIRMWARE.md.
+# BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U comes from the board branch
+# (br-rtbe86u-2026-12-07); on mainline-os it is undefined and this is a no-op.
+# - kauai_a0_firmware.bin: the BCM54904EL (Kauai) quad 2.5G PHY's microcode, stock
+#   /rom/etc/fw/ of the official RT-BE86U 3.0.0.6.102_39444 image (zip sha256 = ASUS's
+#   published 94bf2d0c...a23cd6). Byte-identical in GT-BE98 39274 and in the GPL tree
+#   gnuton/asuswrt-merlin.ng@ad42d5e8 bcmdrivers/opensource/phy/firmware/. No driver loads
+#   it yet (no mainline Kauai driver); the /lib/firmware name is a proposal.
+# - The RT-BE86U's own 6726b0 build (gnuton/asuswrt-merlin.ng@ad42d5e8
+#   .../dongle/sysdeps/RT-BE86U/6726b0/rtecdc.bin) stays commented out: the Wi-Fi driver's
+#   fixed firmware addresses are those of the GT-BE98 build above, and one of them (the
+#   ADDBA patch offset) differs in this build. See the document before enabling it.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
+GT_BE98_VENDOR_FIRMWARE_FILES += \
+	PHY:kauai_a0_firmware.bin:brcm/bcm54904el-kauai-a0.bin:0e394670990f49779c5af25aaf6754c21abce2c09e5fac648320abfc4b4d5848
+#	WIFI:dhd-rt-be86u/6726b0/release/rtecdc.bin:brcm/bca/6726b0/rtecdc-rt-be86u.bin:f3a49c0d964eee23d0cb53345105c7b4183c798d3a24493844d6b79506df035e
+endif
+
 GT_BE98_VENDOR_FIRMWARE_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
 
 define GT_BE98_VENDOR_FIRMWARE_INSTALL_TARGET_CMDS
