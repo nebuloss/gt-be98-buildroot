@@ -11,6 +11,8 @@ GT_BE98_OS_LICENSE = GPL-2.0
 GT_BE98_OS_INSTALL_IMAGES = YES
 GT_BE98_OS_DEPENDENCIES = host-lzop host-dtc host-uboot-tools
 GT_BE98_OS_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
+# the board (Config.in choice): GT-BE98 (default) or RT-BE86U
+GT_BE98_OS_BOARD = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_BOARD))
 
 GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
@@ -109,6 +111,7 @@ define GT_BE98_OS_FINALIZE
 	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave \
 		gt-be98-boot-done gt-be98-leds gt-be98-wan gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
+	$(GT_BE98_OS_BOARD_FINALIZE)
 	GT_BE98_LOCAL_CONF="$(GT_BE98_OS_LOCAL_CONF)" TARGET_DIR="$(TARGET_DIR)" \
 		GT_BE98_RELEASE="$(BR2_PACKAGE_GT_BE98_OS_RELEASE)" \
 		HOST_DIR="$(HOST_DIR)" \
@@ -117,9 +120,30 @@ define GT_BE98_OS_FINALIZE
 	  echo "open-ethernet $(GT_BE98_OPEN_ETHERNET_VERSION)"; \
 	  echo "open-wifi $(GT_BE98_OPEN_WIFI_VERSION)"; \
 	  echo "built $$(date -u +%Y-%m-%dT%H:%MZ)"; \
-	  echo "release-mode $(if $(BR2_PACKAGE_GT_BE98_OS_RELEASE),yes,no)"; } > $(TARGET_DIR)/etc/gt-be98-release
+	  echo "release-mode $(if $(BR2_PACKAGE_GT_BE98_OS_RELEASE),yes,no)"; \
+	  $(if $(BR2_PACKAGE_GT_BE98_OS_BOARD_GT_BE98),,echo "board $(GT_BE98_OS_BOARD)";) \
+	} > $(TARGET_DIR)/etc/gt-be98-release
 endef
 GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
+
+# RT-BE86U (docs/RT-BE86U-DAY1.md): the board's own defaults, applied before
+# the local configuration (which may still override a conf.d value).
+#  - no LED service: the board device tree declares no LED, and the
+#    GT-BE98's LED map must never reach this board (its GPIO 43 = the
+#    GT-BE98's red WAN LED is the RT-BE86U's 2.4 GHz radio supply);
+#  - one radio: the 5 GHz BCM6726 on PCI domain 1, bcawl1 (the Wi-Fi
+#    driver's board table: wl1), the OS's "5gl" radio (the radio itself
+#    covers the whole 5 GHz band; the GT-BE98 mesh root's backhaul= is on
+#    its 5gl, 36-64). The 2.4 GHz BCM6711 has no open driver.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
+define GT_BE98_OS_BOARD_FINALIZE
+	rm -f $(TARGET_DIR)/etc/runlevels/default/gt-be98-leds \
+		$(TARGET_DIR)/etc/init.d/gt-be98-leds $(TARGET_DIR)/usr/sbin/gt-be98-leds \
+		$(TARGET_DIR)/etc/conf.d/gt-be98-leds
+	sed -i 's/^WIFI_RADIO_DEVS=$$/WIFI_RADIO_DEVS="5gl=bcawl1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
+	grep -qx 'WIFI_RADIO_DEVS="5gl=bcawl1"' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
+endef
+endif
 
 $(eval $(generic-package))
 

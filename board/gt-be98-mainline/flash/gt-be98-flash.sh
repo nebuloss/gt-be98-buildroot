@@ -31,6 +31,9 @@
 #         writes that register.
 #
 # Refuses unless: running the stock firmware from slot 2, slot 2 committed,
+# the box is the board the kit was built for (flash, boot: the kit's
+# ml-bootfs.info "board:" line, none = GT-BE98, against the stock U-Boot
+# board id; an unreadable board id passes for a GT-BE98 kit only),
 # slot-1 volumes named bootfs1/rootfs1 and not in use, inputs matching the
 # given sha256s, enough free LEBs. The stock busybox has no "command"
 # builtin and no "od": this uses which and hexdump.
@@ -64,6 +67,30 @@ rreason() { cat "$R/proc/bootstate/reset_reason" 2>/dev/null || echo unknown; }
 hex32() { printf '0x%08X' "$(( $1 & 0xFFFFFFFF ))"; }
 markers() { for f in /data/open_enet /data/.trial-armed; do [ ! -e "$R$f" ] || echo "$f"; done; }
 
+# the board this kit is for: ml-bootfs.info next to this script ("board: X",
+# written for every board but the GT-BE98); none = GT-BE98
+kit_board() {
+	b=$(sed -n 's/^board: \([A-Za-z0-9-]*\).*/\1/p' "$K/ml-bootfs.info" 2>/dev/null | head -n 1)
+	echo "${b:-GT-BE98}"
+}
+# the board the stock firmware runs on: its U-Boot board id, where stock's own
+# hndnvram.sh reads it to pick /rom/etc/wlan/nvram/<boardid>.nvm (GT-BE98,
+# GT-BE98_ICP, RT-BE86U, RT-BE86U_2666, ...); empty = unreadable
+box_board() {
+	for f in /proc/environment/boardid /proc/nvram/boardid; do
+		[ -r "$R$f" ] && { tr -d '\000\n' < "$R$f"; return 0; }
+	done
+	return 0
+}
+need_board() {
+	kb=$(kit_board); bb=$(box_board)
+	case "$bb" in
+	"$kb" | "$kb"_*) ;;
+	'') [ "$kb" = GT-BE98 ] || die "the box's board id is unreadable: this $kb kit is written only to a box that says it is an $kb" ;;
+	*) die "this kit is for the $kb; the box's board id is '$bb'" ;;
+	esac
+}
+
 need_stock_slot2() {
 	is_stock || die "not the stock firmware (no ubi.block= on the kernel command line)"
 	bs=$(booted_slot)
@@ -78,6 +105,7 @@ cmd_status() {
 		echo "running: stock firmware $(uname -r), booted slot $(booted_slot)"
 		bcm_bootstate 2>/dev/null | grep -iE 'commit|valid|seq|boot' || echo "bcm_bootstate: no output"
 		echo "reset_reason: $(rreason) (34 = normal; 1 = one-shot boot of slot 1 armed)"
+		echo "board id: $(box_board) (this kit: $(kit_board))"
 	else
 		echo "running: not the stock firmware ($(uname -r)); on the mainline OS, 'reboot' returns to stock"
 	fi
@@ -109,6 +137,7 @@ cmd_flash() {
 	RFS=$1 RSHA=$2 ITB=$3 ISHA=$4 V4=${5:-265}
 	case "$V4" in '' | *[!0-9]*) die "VOL4_LEBS '$V4' is not a number" ;; esac
 	need_stock_slot2
+	need_board
 	[ -f "$RFS" ] || die "$RFS: no such file"
 	[ -f "$ITB" ] || die "$ITB: no such file"
 	{ [ "$(v 3 name)" = bootfs1 ] && [ "$(v 4 name)" = rootfs1 ]; } || die "vol 3/4 are not bootfs1/rootfs1"
@@ -163,6 +192,7 @@ cmd_boot() {
 		esac
 	done
 	need_stock_slot2
+	need_board
 	[ "$(head -c 4 "$R/dev/ubi0_4" 2>/dev/null || true)" = hsqs ] || die "vol 4 does not hold a squashfs: flash first"
 	m=$(markers)
 	[ -z "$m" ] || die "$m exists: a lab trial marker that the stock firmware reacts to; remove it first"

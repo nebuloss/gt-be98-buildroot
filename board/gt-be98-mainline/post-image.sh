@@ -31,6 +31,9 @@ BR_CONFIG=${BR2_CONFIG:?run from Buildroot}
 LOCAL_CONF=$(sed -n 's/^BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF="\(.*\)"$/\1/p' "$BR_CONFIG")
 RELEASE_MODE=no
 grep -q '^BR2_PACKAGE_GT_BE98_OS_RELEASE=y' "$BR_CONFIG" && RELEASE_MODE=yes
+# the board (gt-be98-os Config.in): GT-BE98 when the .config names none
+BOARD=$(sed -n 's/^BR2_PACKAGE_GT_BE98_OS_BOARD="\(.*\)"$/\1/p' "$BR_CONFIG")
+BOARD=${BOARD:-GT-BE98}
 STOCK_BOOTFS=
 RESCUE=0
 WDT_MAX=600
@@ -56,6 +59,21 @@ case "$IMAGE" in netroot|initrd) ;; *) die "IMAGE must be netroot or initrd" ;; 
 case "$NAND" in off|ro|rw-jffs) ;; *) die "NAND must be off, ro or rw-jffs" ;; esac
 case "$ROOTFS_URL" in ''|http://*) ;; *) die "ROOTFS_URL: http:// only (BusyBox wget)" ;; esac
 case "$ROOTFS_URL" in *[!A-Za-z0-9:/._~%+@-]*) die "ROOTFS_URL: unexpected characters" ;; esac
+# the board: its dts (open-ethernet tools/mainline-boot), its MPM pool, and the
+# stock FIT configurations that boot it (mkbootfs.py --board)
+case "$BOARD" in
+GT-BE98)
+	BOARD_DTS=gt-be98-mlboot.dts MPM_SIZE=0x10000000 MKBOOTFS_BOARD= ;;
+RT-BE86U)
+	# 1 GiB: stock's own MPM buffer pool (dt_reserved_bufmem, 128 MB)
+	BOARD_DTS=rt-be86u-mlboot.dts MPM_SIZE=0x8000000 MKBOOTFS_BOARD="--board RT-BE86U"
+	# its NAND layout (partitions, UBI volumes, LEB size) has not been read on
+	# the board: the image's NAND node and the slot-1 rootfs are GT-BE98's
+	[ "$NAND" = off ] || die "BOARD=RT-BE86U: NAND must be off until its flash layout is read on the board (docs/RT-BE86U-DAY1.md)"
+	;;
+*) die "unknown board '$BOARD'" ;;
+esac
+[ -f "$SHARE/$BOARD_DTS" ] || die "$SHARE/$BOARD_DTS missing (open-ethernet too old for board $BOARD)"
 # a release image carries no lab address: no HTTP rootfs fallback (the
 # initramfs then boots a GTBE98-ROOT USB partition or slot 1's vol 4 only)
 [ "$RELEASE_MODE" = no ] || [ -z "$ROOTFS_URL" ] ||
@@ -135,9 +153,9 @@ grep -q '^CONFIG_CMDLINE_FORCE=y' "$LINUX_DIR/.config" || die "CONFIG_CMDLINE_FO
 D=$B/dt
 mkdir -p "$D"
 printf '#define ML_BOOTARGS "%s"\n' "$CMDLINE" > "$D/mlboot-bootargs.h"
-cat > "$D/gt-be98-os.dts" <<'EOF'
-/* GT-BE98 mainline OS: the diagnostic board dts (+ the rootfs initrd) */
-#include "gt-be98-mlboot.dts"
+printf '/* GT-BE98 mainline OS: the diagnostic board dts (+ the rootfs initrd), board %s */\n#include "%s"\n' \
+	"$BOARD" "$BOARD_DTS" > "$D/gt-be98-os.dts"
+cat >> "$D/gt-be98-os.dts" <<'EOF'
 
 /*
  * NAND=ro (PHASE 1, read-only): the BCM4916 NAND controller (mainline
@@ -206,7 +224,7 @@ mkdtb() {	# [initrd start, initrd end]
 	rw-jffs) set -- "$@" -DML_NAND_RO -DML_NAND_RW_JFFS ;;
 	esac
 	cpp -nostdinc -undef -D__DTS__ -DML_USB -DML_PCIE -DML_PCIE_ALL \
-		-DML_MPM_SIZE=0x10000000 "$@" -x assembler-with-cpp \
+		-DML_MPM_SIZE=$MPM_SIZE "$@" -x assembler-with-cpp \
 		-I "$D" -I "$SHARE" -I "$LINUX_DIR/arch/arm64/boot/dts/broadcom/bcmbca" \
 		-I "$LINUX_DIR/scripts/dtc/include-prefixes" -I "$LINUX_DIR/include" \
 		"$D/gt-be98-os.dts" > "$D/gt-be98-os.dts.pre"
@@ -219,7 +237,8 @@ BASE=$(python3 "$HERE/fit-rootfs.py" base "$STOCK_BOOTFS")
 mkfit() {
 	out=$1; shift
 	rm -rf "$B/fit"
-	python3 "$SHARE/mkbootfs.py" "$STOCK_BOOTFS" "$B/Image.lzo" "$B/gt-be98-os.dtb" \
+	# shellcheck disable=SC2086 # MKBOOTFS_BOARD: empty or "--board <board>"
+	python3 "$SHARE/mkbootfs.py" $MKBOOTFS_BOARD "$STOCK_BOOTFS" "$B/Image.lzo" "$B/gt-be98-os.dtb" \
 		"$out" "$B/fit" >/dev/null
 	its=$B/fit/bootfs.its
 	n=0
@@ -298,6 +317,7 @@ ssz=$(stat -c %s "$STOCK_BOOTFS")
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 {
 	echo "GT-BE98 mainline OS image (IMAGE=$IMAGE)"
+	[ "$BOARD" = GT-BE98 ] || echo "board: $BOARD ($BOARD_DTS, MPM $MPM_SIZE)"
 	echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	echo "kernel: $LINUX_VERSION"
 	sed 's/^/release: /' "$TARGET_DIR/etc/gt-be98-release" 2>/dev/null || true

@@ -9,7 +9,9 @@ config BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE
 	    FW_PHY_DIR     stock /rom/etc/fw (xphy_firmware.bin,
 	                   blackfin_b0_firmware.bin)
 	    FW_WIFI_DIR    stock /rom/etc/wlan (dhd/*/release/rtecdc.bin,
-	                   nvram/GT-BE98.nvm)
+	                   nvram/GT-BE98.nvm; on the RT-BE86U board
+	                   dhd/6726b0 and nvram/RT-BE86U.nvm only, and
+	                   FW_PHY_DIR only xphy_firmware.bin)
 	  Every file is checked against the sha256 recorded in
 	  gt-be98-vendor-firmware.mk. A directory left empty is skipped
 	  with a warning. The blobs are never part of any repository.

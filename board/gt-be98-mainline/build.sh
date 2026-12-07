@@ -19,14 +19,20 @@
 #   sh board/gt-be98-mainline/release-check.sh -f <lab patterns> $OUT/images
 # --print-config: run the checks, write the configuration fragment build.sh
 # would merge (to stdout) and exit; no Buildroot call, nothing created.
+# Another board: DEFCONFIG=<name> in the local configuration (default
+# gt-be98_mainline_defconfig; rt-be86u_mainline_defconfig for the RT-BE86U),
+# with its own OUT.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 EXT=$(cd "$HERE/../.." && pwd)
 CONF=${GT_BE98_LOCAL_CONF:-$HOME/.config/gt-be98-os/local.conf}
 [ -f "$CONF" ] || { echo "no local configuration $CONF (see $HERE/local.conf.example)"; exit 1; }
 REL_ENV=${RELEASE:-}
-BR2_SRC= OUT= BR2_DL_DIR= SSH_HOSTKEY_DIR= WEBUI_DIR= RELEASE= WIFI_MLO=
+BR2_SRC= OUT= BR2_DL_DIR= SSH_HOSTKEY_DIR= WEBUI_DIR= RELEASE= WIFI_MLO= DEFCONFIG=
 . "$CONF"
+DEFCONFIG=${DEFCONFIG:-gt-be98_mainline_defconfig}
+case "$DEFCONFIG" in *_mainline_defconfig) ;; *) echo "DEFCONFIG=$DEFCONFIG: a configs/*_mainline_defconfig"; exit 1 ;; esac
+[ -f "$EXT/configs/$DEFCONFIG" ] || { echo "DEFCONFIG=$DEFCONFIG: no $EXT/configs/$DEFCONFIG"; exit 1; }
 # the environment can only turn release mode on, never off
 [ "$REL_ENV" = 1 ] && RELEASE=1
 case "${RELEASE:-0}" in 0|'') RELEASE=0 ;; 1) ;; *) echo "RELEASE must be 0 or 1"; exit 1 ;; esac
@@ -84,9 +90,9 @@ fi
 
 mkdir -p "$OUT"
 rel_now() { grep -q '^BR2_PACKAGE_GT_BE98_OS_RELEASE=y' "$OUT/.config" && echo 1 || echo 0; }
-if [ ! -f "$OUT/.config" ] || [ "$EXT/configs/gt-be98_mainline_defconfig" -nt "$OUT/.config" ] ||
+if [ ! -f "$OUT/.config" ] || [ "$EXT/configs/$DEFCONFIG" -nt "$OUT/.config" ] ||
    [ "$CONF" -nt "$OUT/.config" ] || [ "$(rel_now)" != "$RELEASE" ]; then
-	make -C "$BR2_SRC" O="$OUT" BR2_EXTERNAL="$EXT" gt-be98_mainline_defconfig
+	make -C "$BR2_SRC" O="$OUT" BR2_EXTERNAL="$EXT" "$DEFCONFIG"
 	fragment > "$OUT/gt-be98-local.fragment"
 	"$BR2_SRC/support/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" \
 		"$OUT/gt-be98-local.fragment" >/dev/null

@@ -85,7 +85,11 @@
 # om-mlo-product-2026-11-26 b1572415 (int lane 17i): c204efd1 + CAC-RERUN 90ce8123 (the host CAC proof and deadline
 #  follow a firmware re-entry into PREISM_CAC after a whole-group cycle); b1572415 adds gate declarations only
 #  (driver/ identical to 90ce8123)
-GT_BE98_OPEN_WIFI_VERSION = b1572415dc6647930efc69a1283d593440f0b5a1
+# om-board-rtbe86u-2026-12-07 2cd7c782 (lane rtbe86u): main d936b346 (= RC16 b1572415 + the RC15.1 AP-PMKSA-STALE
+#  fix 63863541) + BOARD TABLE (bca_board.{h,c}: the .nvm name, each radio's nvram block and the PCI-domain band/unit/MLO
+#  map as data, picked from the device tree's compatible; "asus,rt-be86u" = RT-BE86U.nvm, the 5 GHz radio on domain 1 =
+#  block 1, the whole 5 GHz band, bcawl1; any other tree = the GT-BE98 values as before). No module parameter.
+GT_BE98_OPEN_WIFI_VERSION = 2cd7c782dc1090bc98abd9a9b4101085e88623d8
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

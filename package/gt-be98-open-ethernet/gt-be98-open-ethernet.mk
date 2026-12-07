@@ -77,7 +77,10 @@
 #  restored and read back; the LAB poke stays behind -DRTL8372_LAB; shipped rtl8372.ko 7010af97, 0 params; driver/rtl8372 + tests + docs)
 # oe-cfg80211-monitor-radio-2026-11-25 65712bd (imgint17a, MLO: RC15 ba2aae8 + kernel patch 1200 in series.wifi: on a
 #  multi-radio wiphy a monitor tunes its own radio; single-radio wiphys unchanged; KUnit 64/64 under UML on v7.2.9)
-GT_BE98_OPEN_ETHERNET_VERSION = 65712bd9bb3868b9df9478818b48a81a6a6b0027
+# oe-rtbe86u-2026-12-07 ba37ea5 (lane rtbe86u): 65712bd + tools/mainline-boot only: mkbootfs.py --board (default
+#  GT-BE98: the same .its, checked) and rt-be86u-mlboot.dts (the RT-BE86U board dts, from its official 39444 fdt). The
+#  kernel series is unchanged: no linux-dirclean needed.
+GT_BE98_OPEN_ETHERNET_VERSION = ba37ea58ad443e85e2d5fbbfadeb8b0e40d85b2f
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
