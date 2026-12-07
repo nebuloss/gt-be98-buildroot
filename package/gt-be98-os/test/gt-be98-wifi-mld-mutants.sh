@@ -39,5 +39,21 @@ mutant "the record never cleared at a fresh load (every reload restarts)" 's/^		
 mutant "the MLD address never recorded" 's/^	grep -qx "\$a" "\$STATE\/mld.load" 2>\/dev\/null || echo "\$a" >> "\$STATE\/mld.load"$/	:/'
 mutant "the recorded addresses not passed to the generator (-Z)" 's/ \${mz:+-Z "\$mz"} ||/ ||/'
 mutant "the reload path keeps the module (stop without unload)" 's/^		WIFI_UNLOAD_ON_STOP=yes stop$/		stop/'
+# RESTORE-LAST-GOOD (RC17): the previous settings put back once, not retried, said; never across an MLD change
+mutant "RLG: no restore (the bounded retries only)" 's/		if prev_restore "$d" "$st" "$why"; then rm -f "$STATE\/failed\/$d"; return 1; fi/		:/'
+mutant "RLG: restore of the very settings that failed" 's/	\[ "$(unit_line "$g\/unit" radio)" != "$(unit_line "$w" radio)" \] || return 1/	:/'
+mutant "RLG: no bridge guard" 's/for o in $(sed -n .s\/^bridge=\/\/p. "$c"); do in_list " ${brs:-} " "$o" || return 1; done/:/'
+mutant "RLG: a restore may bring an MLD back" 's/		\[ ! -f "$g\/mld" \] || return 1/		:/'
+mutant "RLG: the failed settings retried (not kept on the previous ones)" 's/		if \[ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" \] \&\& \[ -f "$a" \]; then/		if false; then/'
+mutant "RLG: no good settings ever kept" 's/	\[ -d "$STATE\/cand\/$1" \] || return 0/	return 0/'
+mutant "RLG: settings kept as good without being seen ENABLED" 's/\[ "$(bss_state "$(unit_first "$a" "$d")")" = ENABLED \]; then good_promote "$d"; fi/true; then good_promote "$d"; fi/'
+mutant "RLG: a revert restarts the radio" 's/		case "$(unit_line "$a" conf)" in "$STATE\/good\/$d\/"\*) sed -i .*/		:/'
+mutant "RLG: an MLD link restored alone (no full restart)" 's/	if \[ "$PREV_LINK" = 1 \]; then MLD_RESTORE=1; return 0; fi/	:/'
+mutant "RLG: the unchanged MLD link also put on its previous settings" 's/			   { \[ -f "$STATE\/previous\/$d" \] || \[ "$(unit_line "$STATE\/good\/$d\/unit" radio)" != "$(unit_line "$STATE\/want\/$d" radio)" \]; }; then/			   true; then/'
+mutant "RLG: a reload does not end with the line" '/^	leds_apply	# led= of the list may have changed$/{n;s/^	prev_report$/	:/}'
+mutant "RLG: the record kept when the radio leaves the plan" '/previous-settings records of radios no longer planned/,/^	done$/s/in_list " $1 " "${f##\*\/}" || rm -f "$f"/:/'
+mutant "RLG: stop keeps the records" 's/ "$STATE\/failed" "$STATE\/previous" "$STATE\/cand"$/ "$STATE\/failed" "$STATE\/cand"/'
+mutant "RLG: previous settings that stopped kept as good" 's/			rm -f "$STATE\/applied\/$d"; rm -rf "$STATE\/good\/$d"$/			rm -f "$STATE\/applied\/$d"/'
+mutant "RLG: no status line" '/^	for p in "$STATE"\/previous\/\*; do$/,/^	done$/s/^		rc=1$/		:/'
 echo "gt-be98-wifi MLD mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
