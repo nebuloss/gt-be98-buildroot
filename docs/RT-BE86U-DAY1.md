@@ -99,15 +99,15 @@ Inferred (check on the box, step 2 / step 7):
    (the image's only USB NIC driver) on the **lab network** (the GT-BE98's
    own lifeline adapter, or another one). The RT-BE86U has one USB port: the
    adapter takes it, and the rootfs comes over it from the lab host's
-   rootfs server (`lab-tools/srv.py` on dev-code, the same one as the
+   rootfs server (`lab-tools/srv.py` on the lab host, the same one as the
    GT-BE98's `ROOTFS_URL`; the image's `ROOTFS_URL` points at its
    `rt-be86u/` directory). On day 1, before the boot:
    - fetch the two files from the build host into the server's directory
-     (dev-code is source-only otherwise: delete them after the day):
+     (the lab host is source-only otherwise: delete them after the day):
 
      ```sh
      W=~/be98/lab-tools/www/rt-be86u; mkdir -p $W
-     scp guillaume@<build host>:orch/lanes/rtbe86u/out/images/rootfs.squashfs{,.sha256} $W/
+     scp <user>@<build host>:orch/lanes/rtbe86u/out/images/rootfs.squashfs{,.sha256} $W/
      (cd $W && sha256sum -c rootfs.squashfs.sha256)   # = the sha256 in ml-bootfs.info
      ```
    - the server answers only the addresses in its `ALLOW` list: the
