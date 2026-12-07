@@ -296,5 +296,20 @@ L sync; check "uplink-wifi hold: rnr0.970 removed (the network reaches its LAN t
 rm -f "$T/run/gt-be98-l2/uplink-wifi/brwifi100070"; L sync
 check "control: the hold gone: rnr0.970 carried again" "brwifi100070" "$(master rnr0.970)"
 L down net brwifi100070
+# [RT-BE86U] a mesh LEAF's rnr0 is its LAN trunk (gt-be98-lan LAN_PORT_rnr0): rnr0.<vid> is a wired
+# member of a leaf bridge (trunk bhs), beside the 2.5G jacks' rnr1.<vid>; never on a wired trunk
+port bcawl6; L uplink bcawl6
+L up lan brwifi150 bhs 50 rnr0; check "leaf: up lan brwifi150 bhs 50 rnr0: bhs.50 and rnr0.50 in it, rnr0.50 recorded lan's (made)" \
+	"0 brwifi150 brwifi150 lan rnr0.50 1|" "$? $(master bhs.50) $(master rnr0.50) $(wired brwifi150)"
+L up lan brwifi150 bhs 50 rnr1 rnr0; check "leaf: rnr1.50 and rnr0.50 both wired members of one user" "0 brwifi150 brwifi150 2" \
+	"$? $(master rnr1.50) $(master rnr0.50) $(wired brwifi150 | tr '|' '\n' | grep -c '^lan ')"
+L up lan brwifi153 bhs 53 rnr1 rnr0; check "leaf: one fresh up with rnr1 and rnr0: both made, both recorded" "0 brwifi153 brwifi153 lan rnr1.53 1|lan rnr0.53 1|" \
+	"$? $(master rnr1.53) $(master rnr0.53) $(wired brwifi153)"
+L down lan brwifi153
+L up lan brwifi150 bhs 50 rnr1; check "an up that no longer names rnr0: rnr0.50 deleted, rnr1.50 kept" "0 no brwifi150" "$? $(ex rnr0.50) $(master rnr1.50)"
+L up lan brwifi151 rnr2 51 rnr0; check "control: rnr0 as a wired member on a wired trunk (not a leaf): refused, nothing made" "1 no no" "$? $(ex brwifi151) $(ex rnr0.51)"
+L up lan brwifi152 rnr0 52 rnr0; check "control: rnr0 on its own trunk: refused" "1 no" "$? $(ex brwifi152)"
+L up lan brwifi150 bhs 50 rnr0 rnr0; check "a wired port named twice: refused" 1 $?
+L down lan brwifi150; L uplink -
 echo "gt-be98-l2-test: $pass ok, $fail failed"
 [ $fail -eq 0 ]

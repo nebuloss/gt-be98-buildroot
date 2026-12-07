@@ -2,6 +2,20 @@
 # SPDX-License-Identifier: GPL-2.0
 # gt-be98-lan detect <port> <seconds> : Detect VLANs on one wired port (owner 11-23).
 # gt-be98-lan detect-status <port>    : the last/current result of that port (JSON).
+# gt-be98-lan rnr0-role               : "lan" or "uplink": THE ONE DECISION of rnr0's role.
+#
+# rnr0's ROLE (owner 2026-12-07, the RT-BE86U bridge box): rnr0 is the box's uplink and
+# management port (DHCP client, the WAN, the web UI's default), EXCEPT on a mesh LEAF whose
+# LAN_PORT_rnr0 (/etc/conf.d/gt-be98-lan) has an enabled profile: there the uplink is the
+# Wi-Fi backhaul (the station's bhs.<vid>), management is the leaf's management VLAN (bhm0)
+# and the USB lifeline, and rnr0 is the LAN port that carries the bridged networks (tagged:
+# a trunk to a managed switch; one of them optionally untagged). "lan" needs BOTH, read from
+# the configuration only (stable from boot on, before any service ran): the enabled
+# LAN_PORT_rnr0 profile, and a station block of the Wi-Fi network list (WIFI_NETWORKS of
+# the web UI's /etc/conf.d/gt-be98-wifi-ap, else /etc/conf.d/gt-be98-wifi) with trunk=1.
+# A LAN_PORT_rnr0 on a box that is no leaf leaves rnr0 the uplink (gt-be98-lan refuses the
+# profile): a typo can never take a root's management port away. Readers: dhcpcd (denies
+# rnr0 when "lan"), gt-be98-lan (accepts LAN_PORT_rnr0 only then), gt-be98-netguard.
 #
 # <port>: a 2.5G jack 4..7 (RTL8372 port), or a Runner port rnr0 / rnr2 / rnr3.
 # <seconds>: 5..120. Prints one JSON object on stdout (also kept in
@@ -48,6 +62,30 @@ jstr() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
 conf_get() {
 	sed -n "s/^$1=\"\\{0,1\\}\\([$2]*\\)\"\\{0,1\\}\$/\\1/p" "$LAN_CONF" 2>/dev/null | tail -n1
+}
+
+WIFI_CONFS=${GT_BE98_WIFI_CONFS:-/etc/conf.d/gt-be98-wifi-ap /etc/conf.d/gt-be98-wifi}
+# rnr0's role (header): "lan" or "uplink" on stdout
+rnr0_role() {
+	local v f nl
+	v=$(conf_get LAN_PORT_rnr0 'a-z0-9=, ')
+	case " $v " in "  "|*" enabled=0 "*) echo uplink; return 0 ;; esac
+	nl=
+	for f in $WIFI_CONFS; do
+		[ -f "$f" ] || continue
+		nl=$(sed -n 's/^WIFI_NETWORKS="\{0,1\}\([A-Za-z0-9_./-]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
+		break
+	done
+	if [ -n "$nl" ] && [ -r "$nl" ] && awk '
+		/^[ \t]*(#|$)/ { next }
+		/^(network|radio|backhaul)=/ { st = 0; next }
+		/^station=/ { st = 1; next }
+		st && /^trunk=1[ \t]*$/ { leaf = 1 }
+		END { exit !leaf }' "$nl"; then
+		echo lan
+	else
+		echo uplink
+	fi
 }
 
 rtl_dir() {
@@ -264,5 +302,6 @@ detect_status() {
 case "${1:-}" in
 detect) shift; detect "$@" ;;
 detect-status) shift; detect_status "$@" ;;
-*) say "usage: gt-be98-lan detect <4..7|rnr0|rnr2|rnr3> <$SECS_MIN..$SECS_MAX> | detect-status <port>"; exit 2 ;;
+rnr0-role) rnr0_role ;;
+*) say "usage: gt-be98-lan detect <4..7|rnr0|rnr2|rnr3> <$SECS_MIN..$SECS_MAX> | detect-status <port> | rnr0-role"; exit 2 ;;
 esac

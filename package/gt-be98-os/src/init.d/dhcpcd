@@ -26,6 +26,14 @@ start_pre() {
 	local f=/etc/dhcpcd.conf
 	[ -x /usr/sbin/gt-be98-wan ] && f=$(/usr/sbin/gt-be98-wan dhcpcd-conf 2>/dev/null)
 	[ -f "$f" ] || f=/etc/dhcpcd.conf
+	# a mesh leaf whose rnr0 is its LAN port (`gt-be98-lan rnr0-role`): no DHCP
+	# client on rnr0 (management is the leaf's VLAN bhm0 and the USB lifeline);
+	# the deny is appended to the config's own denyinterfaces (deny wins)
+	if [ -x /usr/sbin/gt-be98-lan ] && [ "$(/usr/sbin/gt-be98-lan rnr0-role 2>/dev/null)" = lan ]; then
+		sed 's/^\(denyinterfaces[[:space:]].*\)$/\1 rnr0/' "$f" > /run/dhcpcd/dhcpcd-rnr0lan.conf &&
+			grep -q '^denyinterfaces.* rnr0$' /run/dhcpcd/dhcpcd-rnr0lan.conf &&
+			f=/run/dhcpcd/dhcpcd-rnr0lan.conf && einfo "rnr0 is this mesh leaf's LAN port: no DHCP client on it"
+	fi
 	command_args="-q -B -f $f ${DHCPCD_OPTS}"
 }
 

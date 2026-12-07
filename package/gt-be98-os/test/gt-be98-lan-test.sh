@@ -1054,5 +1054,120 @@ mkdir "$T/svc/tripped.lock"; echo 999999 > "$T/svc/tripped.lock/pid"; jsl 1 6; n
 svcj stop > /dev/null
 printf '#!/bin/sh\necho "sleep $*" >> "$SVCT/seq"\n' > "$T/svc/bin/sleep"; chmod +x "$T/svc/bin/sleep"
 
+# 4j. [RT-BE86U, owner 2026-12-07] a mesh LEAF's rnr0 is its LAN trunk: LAN_PORT_rnr0="native=<vid>|none
+# tagged=<vid>[,<vid>...]" only when `gt-be98-lan rnr0-role` says lan (a station trunk=1) AND the
+# leaf's uplink runs (trunk bhs); each tagged VID's network bridge gets rnr0.<vid> (gt-be98-l2 wired
+# member), the native one bare rnr0; dhcpcd let go of rnr0; one BPDU latch for the whole port.
+printf '#!/bin/sh\necho "${ROLE:-uplink}"\n' > "$T/svc/bin/lantool"
+printf '#!/bin/sh\necho "dhcpcd $*" >> "$SVCT/seq"\n' > "$T/svc/bin/dhcpcd"
+chmod +x "$T/svc/bin/lantool" "$T/svc/bin/dhcpcd"
+r0_case() {	# <expect 0|1> <conf> [expected "ports=[..] r0=<native>/<tagged> on=<1|>"]; ROLE, TRUNK from the env
+	printf "$2\n" > "$T/lan.conf"
+	r=$(
+		eerror() { :; }; ebegin() { :; }; eend() { :; }; ewarn() { :; }
+		LAN_CONF_FILE="$T/lan.conf" GT_BE98_LANTOOL="$T/svc/bin/lantool"
+		. "$SRC/init.d/gt-be98-lan"
+		WIFI_TRUNK_T=${TRUNK:-bhs}; wifi_trunk() { echo "$WIFI_TRUNK_T"; }
+		load_conf || exit 1
+		echo "ports=[$VPORTS] r0=$R0_NATIVE/$R0_TAGGED on=$R0_ON"
+	)
+	rc=$?; [ $rc -ne 0 ] && rc=1
+	if [ "$rc" = "$1" ] && { [ $rc = 1 ] || [ -z "${3:-}" ] || [ "$r" = "$3" ]; }; then ok "leaf rnr0 rc=$1 (role ${ROLE:-uplink}, trunk ${TRUNK:-bhs}): $2 ${3:-}"
+	else ko "leaf rnr0 want rc=$1 [${3:-}] got rc=$rc [$r] (role ${ROLE:-uplink}, trunk ${TRUNK:-bhs}): $2"; fi
+}
+export ROLE=lan
+r0_case 0 'LAN_PORT_rnr0="native=none tagged=20,30"' "ports=[] r0=/20 30 on=1"		# the trunk to a managed switch
+r0_case 0 'LAN_PORT_rnr0="native=20 tagged=30"' "ports=[rnr0] r0=20/30 on=1"		# one network untagged
+r0_case 0 'LAN_PORT_rnr0="native=20"' "ports=[rnr0] r0=20/ on=1"			# an access port (tagged=none)
+r0_case 0 'LAN_PORT_rnr0="tagged=20"' "ports=[] r0=/20 on=1"				# native absent = none
+r0_case 0 'LAN_PORT_rnr0="native=none tagged=20 enabled=0"' "ports=[] r0=/ on="		# off
+r0_case 1 'LAN_PORT_rnr0="native=none tagged=none"'					# carries nothing
+r0_case 1 'LAN_PORT_rnr0="native=20 tagged=20"'					# tagged = native
+r0_case 1 'LAN_PORT_rnr0="tagged=1"'
+r0_case 1 'LAN_PORT_rnr0="tagged=20,20"'
+r0_case 1 'LAN_PORT_rnr0="tagged=all"'						# a list only (the leaf's networks are few)
+r0_case 1 'LAN_PORT_rnr0="native=1"'
+r0_case 1 'LAN_PORT_rnr0="native=20 foo=1"'
+r0_case 1 'LAN_PORT_rnr0="native=none tagged=20"\nLAN_PORTS="rnr0"'			# never in the routed br-lan
+TRUNK=rnr0 r0_case 0 'LAN_PORT_rnr0="native=none tagged=20,30"' "ports=[] r0=/ on="	# leaf uplink not up yet: later
+ROLE=uplink r0_case 1 'LAN_PORT_rnr0="native=none tagged=20,30"'			# control: not a leaf: refused
+ROLE=uplink r0_case 1 'LAN_PORT_rnr0="native=20"'					# control: as before
+unset ROLE
+# the guard rule of a leaf's rnr0: the bare port and every rnr0.<vid>, one counter
+gt "rnr0" "bhs.20 rnr0.20 bhs.30 rnr0.30" "" > "$T/g0.nft"
+grep -q 'iifname "rnr0\*" ether daddr 01:80:c2:00:00:00 add @tripped { iifname } counter name "bpdu_in_rnr0" drop' "$T/g0.nft" &&
+	grep -q 'oifname "rnr0.20" ether daddr 01:80:c2:00:00:00 counter name "bpdu_out_rnr0_20" drop' "$T/g0.nft" &&
+	ok "BPDU guard (leaf rnr0 trunk): one rule for rnr0 and rnr0.*, latching the port; no BPDU sent out of rnr0.<vid>" || ko "BPDU guard leaf rnr0: [$(grep ifname "$T/g0.nft" | tr '\n' '|')]"
+grep -q '"rnr2\*"' "$T/g2.nft" "$T/g1.nft" && ko "BPDU guard: a wildcard on another port" || ok "control: the other ports' rules match their own name only"
+if [ $NFT_OK != 2 ]; then nft_check "$T/g0.nft" && ok "BPDU guard (leaf rnr0): nft -c accepts it" || { ko "BPDU guard (leaf rnr0): nft -c"; cat "$T/nft.err"; }; fi
+# the service on a leaf: rnr0 a trunk to a managed switch (VLANs 20, 30 tagged)
+mkdir -p "$T/svc/net/rnr0"
+svc0() {
+	(
+		eerror() { echo "E $*" >> "$SVCT/seq"; }; ebegin() { :; }; eend() { return "${1:-0}"; }; ewarn() { echo "W $*" >> "$SVCT/seq"; }; einfo() { :; }
+		SVCT="$T/svc"; export SVCT; PATH="$T/svc/bin:$PATH"
+		LAN_CONF_FILE="$T/lan.conf" GT_BE98_L2="$T/svc/bin/l2" GT_BE98_LAN_APPLIED="$T/svc/applied" \
+			GT_BE98_LAN_TRIPPED="$T/svc/tripped" GT_BE98_WIFI_L2="$T/svc/l2.conf" GT_BE98_WIFI_CONFS="$T/svc/none" \
+			GT_BE98_LANTOOL="$T/svc/bin/lantool" GT_BE98_NETWORKS="$T/no-networks.conf"
+		. "$SRCLAN"
+		APPLIED="$T/svc/applied"
+		wifi_trunk() { echo bhs; }
+		LAN_IFACE_WAIT=0
+		"$@"
+	)
+}
+seq0() { grep -v '^W \|^E ' "$T/svc/seq" | tr '\n' '|'; }
+export ROLE=lan
+printf 'WIFI_TRUNK="bhs"\nWIFI_VLANS="brwifi200020:20 brwifi200030:30"\n' > "$T/svc/l2.conf"
+printf 'LAN_PORT_rnr0="native=none tagged=20,30"\n' > "$T/lan.conf"
+rm -f "$T/svc/applied" "$T/svc/tripped"; : > "$T/svc/seq"; svc0 start; r=$?
+[ $r = 0 ] && [ "$(seq0)" = "ip -4 addr flush dev rnr0|dhcpcd -x rnr0|nft -c -f -|nft -f -|l2 up lan brwifi200020 bhs 20 rnr0|l2 up lan brwifi200030 bhs 30 rnr0|" ] &&
+	ok "leaf start (rnr0 trunk 20,30): rnr0 let go by dhcpcd (address flushed), the guard first, then each network bridge on bhs with the wired member rnr0 (rnr0.<vid>)" ||
+	ko "leaf start: rc $r [$(seq0)]"
+check_applied "rnr0lan|guard|porttag rnr0 brwifi200020 20|porttag rnr0 brwifi200030 30|"
+: > "$T/svc/seq"; svc0 reload
+[ "$(seq0)" = "nft -c -f -|nft -f -|l2 up lan brwifi200020 bhs 20 rnr0|l2 up lan brwifi200030 bhs 30 rnr0|" ] &&
+	ok "leaf reload unchanged: the bridges re-asserted, dhcpcd not asked again" || ko "leaf reload: [$(seq0)]"
+# VLAN 20 untagged instead (the native option): bare rnr0 into brwifi200020, rnr0.20 no longer wanted
+printf 'LAN_PORT_rnr0="native=20 tagged=30"\n' > "$T/lan.conf"
+: > "$T/svc/seq"; svc0 reload
+[ "$(seq0)" = "nft -c -f -|nft -f -|l2 up lan brwifi200020 bhs 20|l2 up lan brwifi200030 bhs 30 rnr0|ip -4 addr flush dev rnr0|ip link set rnr0 master brwifi200020|ip link set rnr0 up|" ] &&
+	ok "leaf reload to native=20 tagged=30: brwifi200020 without rnr0.20 (l2 drops it), bare rnr0 its port; brwifi200030 keeps rnr0.30" ||
+	ko "leaf native reload: [$(seq0)]"
+check_applied "rnr0lan|guard|vport rnr0 brwifi200020 20|porttag rnr0 brwifi200030 30|"
+# a VID without a network: not carried, logged, the others are
+printf 'LAN_PORT_rnr0="native=none tagged=30,40"\n' > "$T/lan.conf"
+: > "$T/svc/seq"; svc0 reload
+grep -q '^E LAN_PORT_rnr0: tagged VLAN 40 has no network' "$T/svc/seq" && seq0 | grep -q 'l2 up lan brwifi200030 bhs 30 rnr0|' && ! seq0 | grep -q 'bhs 40' &&
+	ok "leaf: tagged VLAN 40 with no network: refused (logged), VLAN 30 carried" || ko "leaf VID without network: [$(tr '\n' '|' < "$T/svc/seq")]"
+seq0 | grep -q 'ip link set rnr0 nomaster|ip link set rnr0 down|l2 down lan brwifi200020|' &&
+	ok "leaf: native 20 gone: bare rnr0 leaves brwifi200020, lan lets the bridge go" || ko "leaf native gone: [$(seq0)]"
+# latched (a BPDU or the backhaul loop guard on rnr0): nothing of rnr0 bridged until a restart
+echo rnr0 > "$T/svc/tripped"
+printf 'LAN_PORT_rnr0="native=none tagged=20,30"\n' > "$T/lan.conf"
+: > "$T/svc/seq"; svc0 reload
+grep -q '^W rnr0: latched off by a guard' "$T/svc/seq" && ! seq0 | grep -q ' rnr0|' &&
+	ok "leaf: rnr0 latched: its tagged VLANs not bridged (no rnr0 wired member asked for)" || ko "leaf latched: [$(tr '\n' '|' < "$T/svc/seq")]"
+rm -f "$T/svc/tripped"; svc0 reload > /dev/null
+: > "$T/svc/seq"; svc0 stop
+seq0 | grep -q 'nft delete table bridge gt_be98_lan_guard' && seq0 | grep -q 'l2 down lan brwifi200020|l2 down lan brwifi200030|' &&
+	[ ! -e "$T/svc/applied" ] && ok "leaf stop: the guard, then lan lets go of both bridges (their rnr0.<vid> with it)" || ko "leaf stop: [$(seq0)]"
+# control: the same conf on a box that is no leaf: refused, nothing touched
+export ROLE=uplink
+rm -f "$T/svc/applied"; : > "$T/svc/seq"; svc0 start; r=$?
+[ $r = 1 ] && grep -q '^E rnr0 is the uplink and management port: never a LAN port (LAN_PORT_rnr0 refused)' "$T/svc/seq" && [ -z "$(seq0)" ] &&
+	ok "control: not a leaf (role uplink): LAN_PORT_rnr0 refused, no command" || ko "control not leaf: rc $r [$(tr '\n' '|' < "$T/svc/seq")]"
+unset ROLE
+# the role itself (sbin/gt-be98-lan rnr0-role): lan only with BOTH the profile and a station trunk=1
+role() {	# <lan conf> <network list>
+	printf "$1\n" > "$T/r.lan"; printf "$2\n" > "$T/r.nets"; printf 'WIFI_NETWORKS="%s"\n' "$T/r.nets" > "$T/r.wifi"
+	LAN_CONF_FILE="$T/r.lan" GT_BE98_WIFI_CONFS="$T/r.none $T/r.wifi" sh "$SRC/sbin/gt-be98-lan" rnr0-role
+}
+[ "$(role 'LAN_PORT_rnr0="tagged=20"' 'station=5gl\nssid=bh\nrepeater=multiap\ntrunk=1\ncarry=20')" = lan ] && ok "rnr0-role: a profile + a station trunk=1: lan" || ko "rnr0-role lan"
+[ "$(role 'LAN_PORT_rnr0="tagged=20"' 'station=5gl\nssid=bh\nrepeater=multiap')" = uplink ] && ok "rnr0-role control: a station without trunk=1: uplink" || ko "rnr0-role no trunk"
+[ "$(role 'LAN_PORT_rnr0="tagged=20"' 'station=5gl\nssid=bh\nnetwork=1\ntrunk=1')" = uplink ] && ok "rnr0-role control: trunk=1 of another block (a network): uplink" || ko "rnr0-role other block"
+[ "$(role 'LAN_PORT_rnr0="tagged=20 enabled=0"' 'station=5gl\ntrunk=1')" = uplink ] && ok "rnr0-role control: the profile disabled: uplink" || ko "rnr0-role disabled"
+[ "$(role 'LAN_PORT_rnr0=""' 'station=5gl\ntrunk=1')" = uplink ] && ok "rnr0-role control: no profile: uplink" || ko "rnr0-role no profile"
+
 echo "gt-be98-lan-test: $pass ok, $fail failed"
 [ $fail -eq 0 ]

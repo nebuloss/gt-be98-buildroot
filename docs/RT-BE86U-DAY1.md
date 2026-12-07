@@ -82,7 +82,7 @@ Inferred (check on the box, step 2 / step 7):
 
    ```sh
    C=~/.config/gt-be98-os/rtbe86u-diag.conf     # DEFCONFIG=rt-be86u_mainline_defconfig, NAND=off,
-                                                  # ROOTFS_URL=http://@DHCP_SERVER@:8089/rt-be86u/rootfs.squashfs
+                                                  # ROOTFS_URL=<the lab host's rootfs server>/rt-be86u/rootfs.squashfs
    GT_BE98_LOCAL_CONF=$C nice -n 19 rtk sh board/gt-be98-mainline/build.sh
    GT_BE98_LOCAL_CONF=$C sh board/gt-be98-mainline/flash/build-flash-kit.sh   # $OUT/images/flash-kit
    GT_BE98_LOCAL_CONF=$C sh board/gt-be98-mainline/nand/build-stock-tools.sh  # $OUT/images/nand-tools
@@ -94,19 +94,33 @@ Inferred (check on the box, step 2 / step 7):
 2. The official RT-BE86U firmware zip (the same 39444 as the build inputs,
    sha256 checked against ASUS's list), for the update in step 4 and the
    rescue mode. ASUS's Firmware Restoration tool on a PC.
-3. The lifeline, as for the GT-BE98: a USB-Ethernet adapter with a Realtek
-   RTL8152/8153 (the image's only USB NIC driver). The RT-BE86U has **one**
-   USB port, so the adapter takes it: the rootfs comes over the adapter.
-   On the PC end of the adapter: a DHCP server (one address) and an HTTP
-   server on port 8089 serving `rt-be86u/rootfs.squashfs` and
-   `rt-be86u/rootfs.squashfs.sha256` from the build's `images/`. (With a
-   USB hub, a stick with a partition labelled `GTBE98-ROOT` holding
-   `rootfs.squashfs` + `.sha256` works too.)
-4. A cable from eth0 (the 10G port) to a switch or PC with a DHCP server,
-   for the Ethernet check.
+3. The lifeline and the rootfs, **from the lab host, as for the GT-BE98**
+   (owner 2026-12-07). A USB-Ethernet adapter with a Realtek RTL8152/8153
+   (the image's only USB NIC driver) on the **lab network** (the GT-BE98's
+   own lifeline adapter, or another one). The RT-BE86U has one USB port: the
+   adapter takes it, and the rootfs comes over it from the lab host's
+   rootfs server (`lab-tools/srv.py` on dev-code, the same one as the
+   GT-BE98's `ROOTFS_URL`; the image's `ROOTFS_URL` points at its
+   `rt-be86u/` directory). On day 1, before the boot:
+   - fetch the two files from the build host into the server's directory
+     (dev-code is source-only otherwise: delete them after the day):
+
+     ```sh
+     W=~/be98/lab-tools/www/rt-be86u; mkdir -p $W
+     scp guillaume@<build host>:orch/lanes/rtbe86u/out/images/rootfs.squashfs{,.sha256} $W/
+     (cd $W && sha256sum -c rootfs.squashfs.sha256)   # = the sha256 in ml-bootfs.info
+     ```
+   - the server answers only the addresses in its `ALLOW` list: the
+     adapter's lab address must be one of them (a DHCP reservation for the
+     adapter's MAC, added to `ALLOW`; the GT-BE98's lifeline address already
+     is). Start the server if it is not running (`lab-tools/README.md`).
+4. For the Ethernet check (7.6): a cable from eth0 (the 10G port) to a lab
+   switch port with DHCP. For the bridge (step 8): a small **managed switch**
+   (VLAN-capable, 1G or faster; the 10G port also links at 5G/2.5G/1G) and
+   two cables, see 8.2.
 5. On the GT-BE98 (the mesh root): its network list ready with a
-   `backhaul=5gl` block and the two VLAN networks (step 8). Do not apply it
-   yet.
+   `backhaul=5gl` block and the two VLAN networks, the user LAN and the
+   server LAN (step 8). Note their two VLAN ids. Do not apply it yet.
 
 ## 1. First power-on, stock only
 
@@ -201,12 +215,25 @@ All of these are reads; stream them to the PC (the box's `/tmp` is RAM).
 ## 4. Stock in slot 2, committed
 
 The mechanism of `docs/FLASHING.md` "Prerequisites": our OS goes into slot
-1, so stock must run from slot 2 with slot 2 committed. If step 2 showed
-`ubi.block=0,6` and `committed 2`, skip this step. Otherwise update stock
-once with the official 39444 file (web UI, Administration, Firmware
-Upgrade, manual upload): the ASUS update writes the slot that is not
-running and commits it. Then repeat the slot lines of step 2, and the
-backups of `mtd1` if you want a post-update reference.
+1, so stock must run from slot 2 with slot 2 committed. An ASUS update
+(web UI, Administration, Firmware Upgrade, manual upload of the official
+39444 file) writes the slot that is not running and commits it.
+
+**The owner's rule (2026-12-07): update stock only if the unit runs a version
+older than 39437**, after the backups of step 3 and before any of our writes,
+and so that it ends **running from slot 2, committed 2**:
+
+| step 2 found | do |
+|---|---|
+| >= 39437, slot 2, committed 2 | nothing |
+| >= 39437, slot 1 | one update (39444): it writes slot 2 and commits it |
+| < 39437, slot 1 | one update (39444): slot 2 |
+| < 39437, slot 2 | two updates (39444 twice): the first lands in slot 1, the second back in slot 2 |
+
+After each update: the slot lines of step 2 again (`ubi.block`,
+`bcm_bootstate`, the version on the web UI). **Record** in the day's notes:
+the version and slot before, each update made, the version and slot after.
+If it does not end in slot 2, committed 2, stop (step 5 would refuse anyway).
 
 ## 5. Flash slot 1 (the kit's helper, as on the GT-BE98)
 
@@ -235,18 +262,18 @@ magic); its rootfs comes over the lifeline.
 ## 6. The one-shot boot
 
 Plug the USB-Ethernet adapter into the box's USB port, its other end into
-the PC that serves DHCP + HTTP (step 0.3). eth0 to the switch/PC of step
-0.4. Then on stock:
+the lab network (step 0.3). eth0 to the lab switch port of step 0.4. Then on
+stock:
 
 ```sh
 /bin/busybox sh ./gt-be98-flash.sh boot --clear-postcode
 ```
 
 It arms `bcm_bootstate 3` (committed stays 2) and reboots. **Never
-`bcm_bootstate +1`.** Expected: the PC's DHCP server hands out an address
-within ~1 minute, the HTTP log shows `GET /rt-be86u/rootfs.squashfs`, then
-ssh as root to that address works (`ROOT` key of the lab
-`authorized_keys`).
+`bcm_bootstate +1`.** Expected: the adapter gets its lab address within ~1
+minute (post-code `c7`), the rootfs is fetched from the lab host (`d9`,
+`da`), then `ssh root@<the adapter's lab address>` works with a key of the
+image's `SSH_AUTHORIZED_KEYS` (the lab keys).
 
 If nothing happens: wait 10 minutes (the box returns to stock by itself),
 then section 9.
@@ -260,7 +287,7 @@ then section 9.
 | 7.3 | RAM | `free -m`; `dmesg \| grep -iE 'reserved\|mpm\|cma'` | ~1 GiB total; the 64 MB Runner pool and 128 MB MPM pool reserved |
 | 7.4 | GPIO 43 untouched | `cat /sys/kernel/debug/gpio 2>/dev/null \| grep -E 'gpio-(43\|44)'` | 44 = `vpcie1-3v3` output high; 43 not requested by anyone |
 | 7.5 | MDIO: the quad PHY's identity (inferred BCM54904) | `ls /sys/bus/mdio_bus/devices/`; for `*:18`..`*:1b`: `cat .../phy_id .../c45_phy_ids/*` | four devices answer; record the IDs (expect Broadcom OUI, `0x3590 5xxx`) |
-| 7.6 | Runner + eth0 | `rc-service gt-be98-drivers status`; `ip -br link`; `ethtool rnr0`; `dhcpcd -U rnr0` | `rnr0` only; link at the partner's speed (10G/5G/2.5G/1G); an address; `iperf3 -c <pc>` both ways |
+| 7.6 | Runner + eth0 (before step 8: rnr0 is still the uplink here) | `rc-service gt-be98-drivers status`; `ip -br link`; `ethtool rnr0`; `dhcpcd -U rnr0` | `rnr0` only; link at the partner's speed (10G/5G/2.5G/1G); an address; `iperf3 -c <lab host>` both ways |
 | gate | ⛔**the 67263 gate** | step 2's `Raise from` / `67263` check | no such line on stock. Otherwise stop here: `gt-be98-wifi` stays stopped (it is off by default in this image) and `bca_pcie_ipc` is not loaded |
 | 7.7 | the 5 GHz radio enumerates | `ls /sys/bus/pci/devices/`; `cat /sys/bus/pci/devices/0001:01:00.0/{vendor,device}` | domain 1 only; `0x14e4 0x6716` |
 | 7.8 | the Wi-Fi driver picks the RT-BE86U table | `rc-service gt-be98-wifi start` (or `modprobe bca_pcie_ipc`); `dmesg \| grep -E 'bca: board\|devpath prefix'` | `bca: board RT-BE86U (asus,rt-be86u), board data brcm/bca/RT-BE86U.nvm`; `devpath prefix '1:' (PCIe domain 1)` |
@@ -269,37 +296,106 @@ then section 9.
 | 7.9c | the firmware heap anchors the driver hard-codes | `dmesg \| grep -E 'dev=\[\[0xea76c\]'`; the driver's debugfs `health` | `[0xea76c]` points at the 0x2502c0 structure (as on the GT-BE98) and `[0xeb338]` is non-zero; otherwise stop the Wi-Fi and report (`docs/RT-BE86U-FIRMWARE.md` §1.6) |
 | 7.10 | a scan | `iw dev bcawl1 scan \| grep -E 'SSID\|freq'` | the GT-BE98's 5 GHz BSSes are seen |
 
-## 8. The 4-address link and two VLAN networks
+## 8. The 4-address link, the two VLAN networks, and the wired side
 
 The leaf design is `docs/MESH-BACKHAUL-DESIGN.md` (built and passed on two
 GT-BE98 radios, lane sta4addr): the root's hidden backhaul BSS on its `5gl`
 radio, the RT-BE86U's station `repeater=multiap trunk=1`, every VLAN
-network carried on `bhs.<vid>`, management on `mgmt_vid`.
+network carried on `bhs.<vid>`, management on `mgmt_vid`. The wired side is
+the owner's decision of 2026-12-07 (option A): **on a leaf, rnr0 is the LAN
+port that carries the bridged networks**, here a VLAN trunk to a small
+managed switch with one access port per network (the desktop on the user
+LAN, its IPMI on the server LAN, each on its own cable). Below, `<U>` is the
+user LAN's VLAN id and `<S>` the server LAN's, as on the GT-BE98.
+
+### 8.1 What the OS does (buildroot `br-rtbe86u-2026-12-07`)
+
+- rnr0's role is decided in one place, `gt-be98-lan rnr0-role`: `lan` only
+  when `/etc/conf.d/gt-be98-lan` has an enabled `LAN_PORT_rnr0` profile AND
+  the Wi-Fi network list has a station block with `trunk=1` (a leaf);
+  otherwise `uplink`, as on every GT-BE98 (a stray profile can never take a
+  root's management port away: gt-be98-lan refuses it there).
+- `LAN_PORT_rnr0="native=<vid>|none tagged=none|<vid>[,<vid>...]"`: each
+  tagged VLAN's network bridge gets `rnr0.<vid>` (beside the backhaul's
+  `bhs.<vid>`), the native one (if any) bare rnr0. Applied once the leaf's
+  uplink runs (gt-be98-wifi reloads gt-be98-lan after its own apply).
+- rnr0 then has no DHCP client (dhcpcd denies it from its next start; the
+  apply releases the running one) and no address. **Management stays
+  reachable**: over the Wi-Fi uplink (the leaf's management VLAN,
+  `mgmt_vid`: `bhm0` gets its address from the root's DHCP) and on the USB
+  lifeline (unchanged).
+- Guards: gt-be98-netguard admits bare rnr0 / `rnr0.<vid>` only as applied
+  by gt-be98-lan on a running leaf uplink; a BPDU entering rnr0 or any
+  `rnr0.<vid>` (a switch loop) and the backhaul loop guard (the leaf's own
+  frame coming back on rnr0) latch the whole port until
+  `rc-service gt-be98-lan restart`. ⚠So the managed switch must not send
+  BPDUs into the RT-BE86U's port: **turn spanning tree off on that switch
+  port** (or on the switch), else the port is latched off at once.
+
+### 8.2 The switch (the owner's configuration)
+
+| switch port | to | VLAN membership |
+|---|---|---|
+| A (uplink) | RT-BE86U 10G port (eth0) | `<U>` tagged, `<S>` tagged (no untagged VLAN, or an unused one); spanning tree / BPDU sending **off** on this port |
+| B | the desktop | `<U>` untagged (access), PVID `<U>` |
+| C | the desktop's IPMI (its dedicated management NIC) | `<S>` untagged (access), PVID `<S>` |
+| others | unused | none, or a switch management VLAN of its own |
+
+The switch's own management address: on its default VLAN on an unused
+port, or leave it unmanaged after the configuration; it must not be `<U>`
+or `<S>` untagged on port A.
+
+Simpler variant (native option): one network untagged on port A, e.g.
+`LAN_PORT_rnr0="native=<U> tagged=<S>"` with port A = `<U>` untagged (PVID
+`<U>`) + `<S>` tagged. Use it only if the switch cannot do "tagged only" on
+a port. When the four 2.5G jacks work (later), each network can get its own
+jack and the switch goes away.
+
+### 8.3 Bring-up
 
 1. GT-BE98 (root): apply the prepared list (step 0.5): `backhaul=5gl`, the
-   two VLAN networks (e.g. the user LAN and the server LAN).
-2. RT-BE86U (leaf), `/etc/conf.d/gt-be98-wifi` (`WIFI_RADIO_DEVS` is
-   already `5gl=bcawl1` on this board) and its network list:
+   networks on `<U>` and `<S>`.
+2. RT-BE86U (leaf), its Wi-Fi network list (`WIFI_NETWORKS` of
+   `/etc/conf.d/gt-be98-wifi`; `WIFI_RADIO_DEVS` is already `5gl=bcawl1` on
+   this board), one key per line:
 
    ```
-   station=5gl enabled=1 ssid=<backhaul ssid> security=sae passphrase=<...> repeater=multiap trunk=1 carry=<vid-a>,<vid-b> mgmt_vid=<vid-a>
+   station=5gl
+   enabled=1
+   ssid=<backhaul ssid>
+   security=sae
+   passphrase=<...>
+   repeater=multiap
+   trunk=1
+   carry=<U>,<S>
+   mgmt_vid=<U>
    ```
 
-   `rc-service gt-be98-wifi restart`.
-3. Checks: `wpa_cli -p /run/wpa_supplicant -i bcawl1 status` (COMPLETED,
-   the root's backhaul BSSID); `iw dev bcawl1 info` (4addr on);
-   `ip -d link show type vlan` (`bhs.<vid-a>`, `bhs.<vid-b>`);
-   `bridge link` (each bridge has its `bhs.<vid>`); the leaf's management
-   address on `bhm0` from the root's DHCP on `<vid-a>`; ping the root's
-   gateway of each VLAN from a port of each bridge; `iperf3` over the link.
-   On the root: the AP_VLAN of the leaf exists, `bridge link` shows it in
-   both VLANs' bridges.
-4. ⚠**The wired side is the open question** (below): the RT-BE86U's only
-   working Ethernet port today is `rnr0`, and the OS treats `rnr0` as the
-   uplink and management port (gt-be98-lan and gt-be98-netguard refuse it
-   as a LAN port). So day 1 proves the link and the two networks up to
-   the leaf's bridges; the desktop and its IPMI cannot be attached to them
-   until either decision below is taken.
+   and `/etc/conf.d/gt-be98-lan`: `LAN_PORT_rnr0="native=none tagged=<U>,<S>"`.
+   Then, over the USB lifeline (not over rnr0: it stops being the uplink):
+   `gt-be98-lan rnr0-role` (must print `lan`), `rc-service dhcpcd restart`,
+   `rc-service gt-be98-wifi restart` (it reloads gt-be98-lan).
+   ⚠Day 1 runs with `NAND=off`: these edits are lost at the next reboot
+   (which returns to stock anyway).
+3. Checks, leaf: `wpa_cli -p /run/wpa_supplicant -i bcawl1 status`
+   (COMPLETED, the root's backhaul BSSID); `iw dev bcawl1 info` (4addr on);
+   `ip -d link show type vlan` (`bhs.<U>`, `bhs.<S>`, `rnr0.<U>`, `rnr0.<S>`);
+   `bridge link` (each network bridge holds its `bhs.<vid>` and its
+   `rnr0.<vid>`); `cat /run/gt-be98-lan.applied` (`rnr0lan`, `porttag rnr0
+   ...` per VLAN); no `rnr0` in `/run/gt-be98-lan.tripped`; `ip -4 addr show
+   rnr0` (none); the management address on `bhm0` (from the root's DHCP on
+   `<U>`); `ssh root@<bhm0 address>` from the lab works (management over
+   the Wi-Fi).
+4. Checks, root: the leaf's AP_VLAN exists, `bridge link` shows its
+   `bh<k>.<vid>` in both networks' bridges.
+5. End to end: the desktop (switch port B) gets a user-LAN address from the
+   root's DHCP on `<U>`, the IPMI (port C) a server-LAN one on `<S>`; each
+   reaches its gateway and nothing of the other network (ping across:
+   refused unless routed by the root's policy); `iperf3` desktop <-> a host
+   behind the root.
+6. If rnr0 is latched (`rnr0` in `/run/gt-be98-lan.tripped`): a BPDU or a
+   loop came in on it: fix the switch (STP off on port A, no second cable
+   back to the root's LAN), then `rc-service gt-be98-lan restart`.
 
 ## After day 1: before a release on this board
 
@@ -361,25 +457,17 @@ In order, each only if the previous did not bring stock back:
 - use a GT-BE98 flash kit on it (the helper refuses: board id), or update
   stock while slot 1 holds our OS without re-running step 5's `status`.
 
-## Open questions (owner)
+## Owner decisions (2026-12-07) and what is still open
 
-1. **The leaf's wired port.** The bridge box's desktop and IPMI need a wired
-   port in the two VLAN networks. Today only `rnr0` works on this board,
-   and the OS reserves `rnr0` as uplink/management. Either (A) a leaf mode
-   in which `rnr0` is a LAN port (access, or an 802.1Q trunk to a small
-   switch / the desktop's VLAN-aware NIC; the management address stays on
-   `mgmt_vid` over the Wi-Fi): an OS change in gt-be98-lan / gt-be98-netguard
-   / gt-be98-wifi (the leaf bridges `rnr0.<vid>` beside `bhs.<vid>`), M; or
-   (B) the four 2.5G jacks first (Runner port@8..10 + 10G-QXGMII + a quad
-   PHY driver), L-XL. Which one?
-2. Which network carries the IPMI (server LAN) and which the desktop, and
-   is the IPMI on its own jack or shared with the desktop's NIC (NC-SI)?
-   That decides access vs trunk on the leaf port.
-3. The stock version on the unit: update it to 39444 (our build inputs)
-   in step 4 even if it already runs from slot 2?
-4. A "67263" unit (step 2): stop at 5 GHz until the voltage step and the
-   RT-BE86U firmware build are in, or accept running it on 5 GHz without
-   them? (This runbook says stop.)
-5. The day-1 rootfs comes over the USB lifeline (the image cannot use NAND
-   yet). Is a PC with DHCP + HTTP on the adapter fine, or should the
-   lifeline host be the lab's (its address then goes into a lab image)?
+Decided: the leaf's wired port is rnr0 (option A, 8.1); the desktop and its
+IPMI on separate cables, one network each, through a managed switch on a
+VLAN trunk (8.2), the native option kept for a switch that needs it; a
+"67263" unit stops before the 5 GHz bring-up (the gate before 7.7) until the
+voltage step is implemented and verified; the day-1 rootfs comes from the
+lab host (0.3); stock is updated only if older than 39437 (step 4).
+
+Open:
+1. The two VLAN ids `<U>` and `<S>` (the GT-BE98's user and server LAN
+   networks), and which one is the leaf's management VLAN (`mgmt_vid`).
+2. The managed switch's model (for its exact "tagged only + STP off on one
+   port" settings).
