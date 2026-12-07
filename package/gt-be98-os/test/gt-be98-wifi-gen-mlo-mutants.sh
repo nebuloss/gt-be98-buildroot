@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# Mutants of the MLO rules of sbin/gt-be98-wifi-gen (mld_ap=1): each mutant
+# removes one rule; test/gt-be98-wifi-gen-test.sh must go RED on every one
+# (a surviving mutant is a rule no test holds). No device, no root.
+#   sh test/gt-be98-wifi-gen-mlo-mutants.sh
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+src=$here/..
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+killed=0 survived=0
+mutant() {	# name sed-expression: the expression must change the generator
+	rm -rf "$T/p"; mkdir -p "$T/p/src/sbin" "$T/p/test"
+	cp -R "$src/src/." "$T/p/src/"; cp "$here/gt-be98-wifi-gen-test.sh" "$T/p/test/"
+	sed "$2" "$src/src/sbin/gt-be98-wifi-gen" > "$T/p/src/sbin/gt-be98-wifi-gen"
+	if cmp -s "$src/src/sbin/gt-be98-wifi-gen" "$T/p/src/sbin/gt-be98-wifi-gen"; then
+		echo "BAD  $1: the expression changed nothing"; survived=$((survived + 1)); return
+	fi
+	if sh "$T/p/test/gt-be98-wifi-gen-test.sh" > "$T/log" 2>&1; then
+		echo "SURVIVED $1"; survived=$((survived + 1))
+	else
+		echo "killed   $1 ($(grep -c '^FAIL' "$T/log") FAIL)"; killed=$((killed + 1))
+	fi
+}
+mutant "no SAE-only rule" 's/	if (sec\[i\] != "sae") { nerrf(i, tag ": mld_ap=1 needs security=sae/	if (0) { nerrf(i, tag ": mld_ap=1 needs security=sae/'
+mutant "no MLO-build rule" 's/	if (!mlocap) { nerrf/	if (0) { nerrf/'
+mutant "no member-monitor rule (MLO build)" 's/		if (mlocap \&\& rmon\[b\] \&\& /		if (0 \&\& rmon[b] \&\& /'
+mutant "no weather-block rule" 's/		if (BHI >= 120 \&\& BLO <= 128) { nerrf(i, tag ": mld_ap=1 refused with radio 5gh channel/		if (0) { nerrf(i, tag ": mld_ap=1 refused with radio 5gh channel/'
+mutant "no ACS rule" 's/		if (racs\[b\]) { nerrf(i, tag ": mld_ap=1 refused with radio/		if (0) { nerrf(i, tag ": mld_ap=1 refused with radio/'
+mutant "no zero-wait rule" 's/	if (rzw\["5gh"\]) { nerrf/	if (0) { nerrf/'
+mutant "no one-MLD rule" 's/		if (nml++) err(/		if (0) err(/'
+mutant "the link H2E line" 's/print "sae_pwe=" ((b == "6g" || mlk\[i\]) ? 1 : 2) > f/print "sae_pwe=" (b == "6g" ? 1 : 2) > f/'
+mutant "rnr on the link" 's/if (rnr \&\& b != "6g" \&\& !bh\[i\] \&\& !mlk\[i\]) print "rnr=1" > f/if (rnr \&\& b != "6g" \&\& !bh[i]) print "rnr=1" > f/'
+mutant "no mld plan line" 's/	if (mldk \&\& (MLDID in onradio)) print "mld mld0 "/	if (0) print "mld mld0 "/'
+mutant "the link without mld_addr" 's/print "mld_ap=1" > f; print "mld_addr=" bssid("6g", mi\["6g", id\]) > f/print "mld_ap=1" > f/'
+mutant "(b) instead of (c) (q469 r44 SS FAIL)" 's/^function mldprimary() { return "hidden" }$/function mldprimary() { return "own" }/'
+mutant "no placeholder primary" 's/				if (m) continue$/				continue/'
+# MLO-TWO-MEMBERS (MLO-PROD2 23): the group = 6g + 5gh; 2.4 GHz is a plain radio
+mutant "2.4 GHz a member again (member loop)" 's/	split("6g 5gh", li, " ")$/	split("6g 5gh 2g", li, " ")/; s/	for (n = 1; n <= 2; n++) {$/	for (n = 1; n <= 3; n++) {/'
+mutant "2.4 GHz a member again (monitor refusal)" 's/(b == "6g" || b == "5gh")) err("radio " b ": monitor=1 refused/(b == "6g" || b == "5gh" || b == "2g")) err("radio " b ": monitor=1 refused/'
+mutant "no member-enabled rule" 's/		if (renab\[b\] == "0") { nerrf(i, tag ": mld_ap=1 needs radio /		if (0) { nerrf(i, tag ": mld_ap=1 needs radio /'
+mutant "no member-schedule rule" 's/		if (rsch\[b\] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /		if (0) { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /'
+mutant "no member-station rule" 's/		if (nsta \&\& stenab \&\& stab == b) { nerrf/		if (0) { nerrf/'
+# MLO-MAP-NO-UPR: no unsolicited probe responses / FILS discovery on the 6 GHz radio of the AP MLD; kept otherwise (both builds)
+mutant "unsol probe responses under MLO (MLO-MAP-NO-UPR)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (b == "6g" \&\& !bh[i]) {/'
+mutant "the MLO-radio flag never set" 's/	for (k = 0; k < cap; k++) if (used\[b, k\] != "" \&\& mlk\[used\[b, k\]\]) mlor = 1/	mlor = 0/'
+mutant "no 6 GHz discovery on the MLO build at all (the 17g rule: 6 GHz-only networks undiscoverable)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (b == "6g" \&\& !bh[i] \&\& !mlocap) {/'
+mutant "no 6 GHz discovery on any build" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (0) {/'
+# MLO-STALE-MLD-DELETE-TRAP (-Z): an AP MLD address of this module load only for the MLO link on 6 GHz
+mutant "-Z ignored" 's/^function zok(i, b, a) { return .*/function zok(i, b, a) { return 1 }/'
+mutant "-Z: the MLO link refused its own address" 's/^function zok(i, b, a) { return .*/function zok(i, b, a) { return !(a in zres) }/'
+mutant "-Z: a sticky index kept on the old MLD address" 's/				} else if (want > 0 \&\& !zok(i, b, a)) {/				} else if (0) {/'
+mutant "-Z: a fresh index may take the old MLD address" 's/ \&\& !(bssid(b, s) in owner) \&\& zok(i, b, bssid(b, s))) break/ \&\& !(bssid(b, s) in owner)) break/'
+echo "gt-be98-wifi-gen MLO mutants: $killed killed, $survived survived"
+[ $survived = 0 ]

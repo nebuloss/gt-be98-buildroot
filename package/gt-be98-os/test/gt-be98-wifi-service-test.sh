@@ -74,7 +74,7 @@ INTERFACES) awk '{ for (i = 2; i <= NF; i++) print $i }' "$S" ;;
 ADD)	a=${2#bss_config=}; phy=${a%%:*}; f=${a#*:}
 	[ -f "$f" ] || { echo FAIL; exit 0; }
 	names=$(sed -n 's/^\(interface\|bss\)=//p' "$f")
-	for n in $names; do inuse "$n" && { echo FAIL; exit 0; }; done
+	for n in $names; do case $n in mld*) continue ;; esac; inuse "$n" && { echo FAIL; exit 0; }; done
 	if grep -q "^$phy " "$S"; then
 		[ "$(echo $names | wc -w)" = 1 ] || { echo FAIL; exit 0; }
 		sed -i "s/^$phy .*/& $names/" "$S"
@@ -114,6 +114,8 @@ case "$*" in
 "phy "*" interface add "*" type monitor") mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" del") rm -rf "${FAKE:?}/net/$2"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" interface add "*" type __ap") mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog"; echo "iw add $5" >> "$FAKE/seq" ;;
+"phy "*" interface add "*" type __ap addr "*" radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog"; echo "iw add $5" >> "$FAKE/seq" ;;
+"phy "*" interface add "*" type monitor radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set freq "*) echo "$*" >> "$FAKE/iwlog" ;;
 esac
 exit 0
@@ -384,7 +386,7 @@ WIFI_MAX_BSS=4
 { net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
 rm -f "$T/slots" "$T/iwlog" "$T/iplog"; apply
 check "monitor control: 2g and 5gh run" "0 phy3 bcawl3 phy1 bcawl1" "$rc $(hapd | tr '\n' ' ' | sed 's/ $//')"
-{ printf 'radio=5gh\nmonitor=1\nchannel=149\nwidth=80\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
+{ printf 'country=US\nradio=5gh\nmonitor=1\nchannel=149\nwidth=80\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
 : > "$T/iplog"; apply
 check "monitor=1: bcawl1 removed from hostapd, nothing else" "0 REMOVE bcawl1 phy3 bcawl3" "$rc $cmds $(hapd)"
 check "monitor=1: primary down, then bcawl1mon created, up, tuned 5745/80/5775" \
@@ -644,12 +646,23 @@ rm -f "$T/slots" "$T"/iw-phy*
 { printf 'country=US\nradio=6g\nchannel=65\n'; net 1 a sae password1 6g 1; } > "$T/nets"
 apply
 check "no iw channel list: no -6 (country US: band 233), ch 65 at 320 -> centre 95" "0 95" "$rc $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$G/hostapd-bcawl2.conf")"
-{ printf '\tFrequencies:\n'; for c in 1 33 61 65 93; do printf '\t\t\t* %s.0 MHz [%s] (23.0 dBm)\n' $((5950 + 5 * c)) $c; done
+{ printf '\tFrequencies:\n'; c=1; while [ $c -le 93 ]; do printf '\t\t\t* %s.0 MHz [%s] (23.0 dBm)\n' $((5950 + 5 * c)) $c; c=$((c + 4)); done
   printf '\t\t\t* 6475.0 MHz [105] (disabled)\n\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n'; } > "$T/iw-phy2"
 check "six_top: the last enabled 6 GHz channel (93), not the disabled 105, not a 5 GHz one" "93" "$(six_top)"
 apply
 check "iw lists 1-93: -6 93 -> ch 65 at 320 takes centre 63 (33-93), the radio restarts" "0 63 REMOVE bcawl2" \
 	"$rc $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$G/hostapd-bcawl2.conf") $(echo "$cmds" | head -n1)"
+# REGULATORY (q505) in the service (-S): the generator reads the wiphy list
+# itself; a stored config it does not allow is lowered, never refused
+{ printf '\tFrequencies:\n'; c=1; while [ $c -le 61 ]; do printf '\t\t\t* %s.0 MHz [%s] (23.0 dBm)\n' $((5950 + 5 * c)) $c; c=$((c + 4)); done
+  printf '\t\t\t* 6275.0 MHz [65] (disabled)\n'; } > "$T/iw-phy2"
+{ printf 'country=US\nradio=6g\nchannel=37\nwidth=320\n'; net 1 a sae password1 6g 1; } > "$T/nets"
+apply
+check "REGULATORY: iw lists 1-61 (65 disabled), stored 37/320 (1-61, -6 61): runs at 320 (centre 31)" "0 31" "$rc $(sed -n 's/^eht_oper_centr_freq_seg0_idx=//p' "$G/hostapd-bcawl2.conf")"
+{ printf 'country=US\nradio=6g\nchannel=65\nwidth=20\n'; net 1 a sae password1 6g 1; } > "$T/nets"
+apply
+check "REGULATORY: stored 6g 65 (disabled on the wiphy): the service runs the default channel 37, warned, rc 0" "0 37 yes" \
+	"$rc $(sed -n 's/^channel=//p' "$G/hostapd-bcawl2.conf") $(grep -q 'channel 65 is not allowed .*running on channel 37 instead' "$T/out" && echo yes || echo no)"
 rm -f "$T"/iw-phy*; : > "$T/nets"; apply
 
 # 23. the lifecycle under OpenRC (img40, q180: hostapd + both daemons ran
@@ -798,6 +811,18 @@ check "leaf: rc 0, uplink bcawl0 (gt-be98-l2), the network bridged on bhs, l2.co
 	"$rc $(grep '^uplink' "$T/l2mesh") $(tail -n +$((l0 + 1)) "$T/l2log" | grep -q '^up brwifi1 bhs 1$' && echo yes || echo no) $(grep -q '^WIFI_TRUNK="bhs"$' "$T/run/gt-be98-wifi/l2.conf" && echo yes || echo no)"
 check "leaf: the management address on the management VLAN's bridge (gt-be98-mesh mgmt brwifi1)" yes "$(grep -qx 'mgmt brwifi1' "$T/meshlog" && echo yes || echo no)"
 check "leaf: the station is no repeater bridge port (repeaters empty), no mesh hook" "|0" "$(cat "$T/run/gt-be98-wifi/repeaters")|$(grep -c '^action' "$T/meshlog")"
+# [sta4addr G-B1] carry=: a VLAN with no SSID crosses the leaf's trunk (a bridge with no BSS on bhs)
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'repeater=multiap\ntrunk=1\ncarry=20\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+l0=$(wc -l < "$T/l2log"); : > "$T/l2mesh"; : > "$T/meshlog"; apply
+check "leaf carry=20: rc 0, the SSID network AND brwifi200020 bridged on bhs" "0 yes yes" \
+	"$rc $(tail -n +$((l0 + 1)) "$T/l2log" | grep -q '^up brwifi1 bhs 1$' && echo yes || echo no) $(tail -n +$((l0 + 1)) "$T/l2log" | grep -q '^up brwifi200020 bhs 20$' && echo yes || echo no)"
+check "leaf carry=20: the carry bridge is listed with its VLAN in l2.conf (netguard reads it)" yes \
+	"$(grep -q '^WIFI_VLANS=".*brwifi200020:20' "$T/run/gt-be98-wifi/l2.conf" && echo yes || echo no)"
+# a pure bridge leaf: no network= block, every VLAN carried, the management on a carry VLAN
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'repeater=multiap\ntrunk=1\ncarry=10,20\nmgmt_vid=20\n'; } > "$T/nets"
+l0=$(wc -l < "$T/l2log"); : > "$T/l2mesh"; : > "$T/meshlog"; apply
+check "pure bridge leaf: rc 0, brwifi200010 and brwifi200020 on bhs, mgmt on brwifi200020" "0 yes yes yes" \
+	"$rc $(tail -n +$((l0 + 1)) "$T/l2log" | grep -q '^up brwifi200010 bhs 10$' && echo yes || echo no) $(tail -n +$((l0 + 1)) "$T/l2log" | grep -q '^up brwifi200020 bhs 20$' && echo yes || echo no) $(grep -qx 'mgmt brwifi200020' "$T/meshlog" && echo yes || echo no)"
 touch "$T/l2bhs"
 { printf 'radio=5gl\nchannel=36\nwidth=80\n'; net 1 a sae password1 "2g 5gl" 1; printf 'backhaul=5gl\nssid=mesh-bh\npassphrase=meshpass12\nleaf=02:00:00:00:00:0a\n'; } > "$T/nets"
 l0=$(wc -l < "$T/l2log"); : > "$T/l2mesh"; : > "$T/meshlog"; apply
@@ -858,6 +883,111 @@ check "shared network: one gt-be98-l2 up per network bridge" "ups 2 brwifi100007
 check "shared network: the BSSes (ifname ssid bridge)" "bcawl3 10 brwifi100007|bcawl3-1 11 brwifi100007|bcawl3-2 30 brwifi100008|bcawl0 10 brwifi100007|bcawl0-1 31 brwifi100008|" \
 	"$(grep '^bcawl' "$T/shared.out" | tr '\n' '|')"
 check "control (no network objects): the first SSID's bridges, still once each" 'ctl "brwifi10:10 brwifi30:30" brwifi10 rnr0 10,brwifi30 rnr0 30,' "$(grep '^ctl ' "$T/shared.out")"
+
+# ---- [MLO] the AP MLD (gt-be98-wifi-gen mld_ap=1; open-wifi ledger MLD-RADIO-RESTART, MLO-PROD2 19) ----
+# the MLO build: 2.4 GHz, 5 GHz-high and 6 GHz on ONE wiphy (phy9), its radios listed by iw
+for d in bcawl1 bcawl2 bcawl3; do echo phy9 > "$T/net/$d/phy80211/name"; done
+printf '\tSupported wiphy radios:\n\t\t* Idx 0:\n\t\t\tFrequency Range: 2400 MHz - 2500 MHz\n\t\t* Idx 1:\n\t\t\tFrequency Range: 5470 MHz - 5895 MHz\n\t\t* Idx 2:\n\t\t\tFrequency Range: 5925 MHz - 7125 MHz\n\tSupported commands:\n' > "$T/iw-phy9"
+mlo_nets() {
+	printf 'country=FR\nradio=6g\nchannel=%s\nwidth=160\nradio=5gh\nchannel=100\nwidth=80\n' "${1:-37}"
+	printf 'network=1\nssid=home\nsecurity=sae\npassphrase=password1\nbands=2g 5gl 5gh 6g\nvlan=10\nmld_ap=%s\n' "${2:-1}"
+}
+hap_down_all() { hap_daemon_stop > /dev/null 2>&1; rm -rf "$T/run/gt-be98-wifi/applied" "$T/run/gt-be98-wifi/mld" "$T/run/gt-be98-wifi/mld.applied" "$T/net/mld0" "$T"/state-*; : > "$T/daemon"; }
+hap_down_all; rm -f "$T/slots"; : > "$T/seq"; : > "$T/iwlog"
+mlo_nets > "$T/nets"; apply
+check "MLO start: rc" 0 $rc
+L6=$(awk '$1 == "mld" { print $3 }' "$G/plan")
+check "MLO start: mld0 created with the 6 GHz link address and the radio mask of 6g + 5gh (radios 2 and 1)" "phy phy9 interface add mld0 type __ap addr $L6 radios 0x6" "$(grep 'mld0' "$T/iwlog")"
+check "MLO start: mld0 created before the first radio is added" "iw add mld0" "$(grep -m1 -E '^(iw add mld0|hapd ADD)' "$T/seq")"
+check "MLO start: the radios added MAP first (6g), then 2g, then 5gh, then 5gl; keyed by netdev on the shared wiphy" \
+	"ADD bss_config=bcawl2:$G/hostapd-bcawl2.conf|ADD bss_config=bcawl3:$G/hostapd-bcawl3.conf|ADD bss_config=bcawl1:$G/hostapd-bcawl1.conf|ADD bss_config=phy0:$G/hostapd-bcawl0.conf|" \
+	"$(grep '^ADD' "$T/cmds" | tr '\n' '|')"
+check "MLO start: the MLD state recorded" "yes yes" "$([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld.applied" ] && echo yes || echo no)"
+: > "$T/daemon"; apply
+check "MLO unchanged: no command, no restart" "|" "$(printf '%s' "$cmds" | tr '\n' ' ')|$(cat "$T/daemon")"
+# a link radio's change (6 GHz channel): the whole hostapd, the old one awaited, mld0 made again, the MAP first
+: > "$T/daemon"; : > "$T/iwlog"; mlo_nets 53 > "$T/nets"; apply
+check "MLO 6 GHz change: rc" 0 $rc
+check "MLO 6 GHz change: hostapd stopped and started again (full restart)" "stop|start" "$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//')"
+check "MLO 6 GHz change: no per-radio REMOVE (a re-added link would get a new link id)" "0" "$(grep -c '^REMOVE' "$T/cmds")"
+check "MLO 6 GHz change: mld0 deleted and created again" "dev mld0 del|phy phy9 interface add mld0 type __ap addr $L6 radios 0x6|" "$(grep mld0 "$T/iwlog" | tr '\n' '|')"
+check "MLO 6 GHz change: MAP first again" "ADD bss_config=bcawl2:$G/hostapd-bcawl2.conf" "$(grep -m1 '^ADD' "$T/cmds")"
+check "MLO stop waits for the old hostapd (TERM 30 s, an MLD exit takes 12-15 s)" "yes" "$(grep -q 'TERM/${HOSTAPD_STOP_WAIT:-30}/KILL/5' "${SVC:-$here/../src/init.d/gt-be98-wifi}" && echo yes || echo no)"
+# a link radio that failed late (DISABLED): recorded first (the bounded retry, 30 s), then at the retry never
+# restarted alone: hostapd whole instead
+: > "$T/daemon"; echo DISABLED > "$T/state-bcawl1"; at 1000
+check "MLO link radio DISABLED: the first time recorded, no restart yet" "0 " "$(grep -c '^REMOVE' "$T/cmds") $(cat "$T/daemon")"
+at 1031; rm -f "$T/state-bcawl1"
+check "MLO link radio DISABLED, retry due: no REMOVE of it alone; a full restart" "0 stop|start" "$(grep -c '^REMOVE' "$T/cmds") $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//')"
+check "MLO link radio DISABLED, retry due: said so (MLD-RADIO-RESTART)" "yes" "$(grep -q 'MLD-RADIO-RESTART' "$T/out" && echo yes || echo no)"
+check "MLO link radio DISABLED, retry due: the MAP first again" "ADD bss_config=bcawl2:$G/hostapd-bcawl2.conf" "$(grep -m1 '^ADD' "$T/cmds")"
+unset GT_BE98_NOW; rm -rf "$T/run/gt-be98-wifi/failed"
+# MLO turned off: hostapd whole again, mld0 gone, no MLD state
+: > "$T/daemon"; : > "$T/iwlog"; mlo_nets 53 0 > "$T/nets"; apply
+check "MLO off: full restart, mld0 deleted, no MLD state" "stop|start dev mld0 del no no" \
+	"$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep mld0 "$T/iwlog" | tr '\n' ' ' | sed 's/ $//') $([ -e "$T/net/mld0" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no)"
+: > "$T/daemon"; apply
+check "MLO off, unchanged: no restart" "" "$(cat "$T/daemon")"
+# MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
+# it unloaded, then start), once; any other MLO change keeps the reload. Module fakes: $T/loaded, $T/modlog
+wifi_loaded() { [ -f "$T/loaded" ]; }
+rmmod() { echo "rmmod $*" >> "$T/modlog"; rm -f "$T/loaded"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; }
+WIFI_ARGS=	# the conf.d default
+hap_down_all; rm -f "$T/slots" "$T/run/gt-be98-wifi/mld.load"; touch "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+mlo_nets > "$T/nets"; RCS=started; rc reload
+L6=$(awk '$1 == "mld" { print $3 }' "$G/plan")
+check "MLD-STALE: an MLO reload: rc 0, the MLD address recorded for the load, no module reload" "0 started|$L6|" "$RC|$(cat "$T/run/gt-be98-wifi/mld.load" 2>/dev/null)|$(cat "$T/modlog")"
+: > "$T/daemon"; mlo_nets 53 > "$T/nets"; rc reload
+check "MLD-STALE: an MLO change (6 GHz channel): the MLD-RADIO-RESTART reload, no module reload" "0 started|stop start|" "$RC|$(cut -d' ' -f1 "$T/daemon" | tr '\n' ' ' | sed 's/ $//')|$(cat "$T/modlog")"
+mlo_nets 53 0 > "$T/nets"; : > "$T/out"; rc reload
+check "MLD-STALE: the last MLO network gone: the module reloaded (rmmod, modprobe), said, record cleared" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes|no" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'the last MLO network is gone: reloading the Wi-Fi module' "$T/out" && echo yes || echo no)|$([ -s "$T/run/gt-be98-wifi/mld.load" ] && echo yes || echo no)"
+check "MLD-STALE: the reload's own stop unloads the module (start finds it unloaded)" "no" "$(grep -q 'the loaded Wi-Fi module held an AP MLD' "$T/out" && echo yes || echo no)"
+check "MLD-STALE: after the module reload hostapd runs the plain list, no mld0" "yes no" "$(hap_running && echo yes || echo no) $([ -e "$T/net/mld0" ] && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "MLD-STALE: the next reload (no MLD): no module reload (once only)" "0 started|" "$RC|$(cat "$T/modlog")"
+: > "$T/modlog"; printf 'network=5
+ssid=other
+security=psk2
+passphrase=password5
+bands=5gl
+vlan=15
+' > "$T/nets"; rc reload
+check "MLD-STALE: a plain change without any MLD this load: no module reload" "0 started|" "$RC|$(cat "$T/modlog")"
+# a stop that kept the module loaded (WIFI_UNLOAD_ON_STOP=no), the MLO network deleted meanwhile: start unloads it first
+mlo_nets > "$T/nets"; rc reload; rc stop
+mlo_nets 37 0 > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc start
+check "MLD-STALE: start with a module that held an MLD the list no longer has: unloaded, loaded, record cleared" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|no" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$([ -s "$T/run/gt-be98-wifi/mld.load" ] && echo yes || echo no)"
+mlo_nets > "$T/nets"; rc reload; rc stop; : > "$T/modlog"; rc start
+check "MLD-STALE control: start with the MLO network still listed: no unload" "0 started|" "$RC|$(cat "$T/modlog")"
+# the address rule reaches the generator (-Z): a plain 6 GHz network never takes a recorded MLD address
+rc stop; hap_down_all; rm -f "$T/slots" "$T/run/gt-be98-wifi/mld.load"
+printf 'country=FR\nnetwork=2\nssid=plain\nsecurity=sae\npassphrase=password2\nbands=6g\nvlan=12\nnetwork=3\nssid=next\nsecurity=sae\npassphrase=password3\nbands=6g\nvlan=13\n' > "$T/nets"; apply
+ZB=$(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "bcawl2-1" { print $7 }' "$G/plan")
+hap_down_all; rm -f "$T/slots"; echo "$ZB" > "$T/run/gt-be98-wifi/mld.load"; apply
+check "MLD-STALE: the service passes the recorded MLD addresses (-Z): no BSS on $ZB" "0 no" "$rc $(awk -v a="$ZB" '$1 == "bss" && $7 == a' "$G/plan" | grep -q . && echo yes || echo no)"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
+# the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
+hap_down_all; : > "$T/iplog"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; apply
+check "MLO build, no network on 6g/5gh/2g: rc 0, each member netdev set up (6g, 5gh), 2g not (no member, MLO-TWO-MEMBERS)" "0 dev bcawl2 up|dev bcawl1 up|" \
+	"$rc $(grep -E '^link set dev bcawl[123] up$' "$T/iplog" | sed 's/^link set //' | tr '\n' '|')"
+# a member radio is never a monitor on the MLO build (the generator refuses it: its netdev must stay up)
+hap_down_all; : > "$T/iwlog"
+printf 'radio=6g\nmonitor=1\nchannel=37\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; apply
+check "MLO build monitor on 6g: refused (no monitor created)" "1 0" "$rc $(grep -c 'type monitor' "$T/iwlog")"
+# a monitor on the multi-radio wiphy names its radio (radios <mask>): 5gl, not a member
+echo phy9 > "$T/net/bcawl0/phy80211/name"
+printf '\tSupported wiphy radios:\n\t\t* Idx 0:\n\t\t\tFrequency Range: 2400 MHz - 2500 MHz\n\t\t* Idx 1:\n\t\t\tFrequency Range: 5470 MHz - 5895 MHz\n\t\t* Idx 2:\n\t\t\tFrequency Range: 5925 MHz - 7125 MHz\n\t\t* Idx 3:\n\t\t\tFrequency Range: 5150 MHz - 5350 MHz\n\tSupported commands:\n' > "$T/iw-phy9"
+hap_down_all; : > "$T/iwlog"
+printf 'radio=5gl\nmonitor=1\nchannel=36\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=2g\nvlan=10\n' > "$T/nets"; apply
+check "MLO build monitor: created with radios = the radio holding 5180 MHz (radio 3)" "phy phy9 interface add bcawl0mon type monitor radios 0x8" "$(grep 'type monitor' "$T/iwlog")"
+hap_down_all; mon_prune "" > /dev/null 2>&1
+for p in 0 1 2 3; do echo "phy$p" > "$T/net/bcawl$p/phy80211/name"; done
+rm -f "$T/iw-phy9"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; cat "$T/out"; fi
 exit $fail

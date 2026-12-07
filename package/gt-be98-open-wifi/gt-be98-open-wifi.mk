@@ -59,10 +59,33 @@
 # fix-pmf-deauth-order-2026-11-25 2026-11-25 0dcc9043 (imgint16a / RC15 candidate: RC14 b3a483c1 + PMF-DEAUTH-ORDER: an AP-initiated
 #  disconnect sends the deauth while the station still holds its keys (protected on a PMF BSS), then deauthorizes; q442 K0 dropped /
 #  K1 taken; gates GREEN, no module parameter)
-# rc15-1-pmksa-2026-11-28 2026-11-28 9fb39905 (RC15.1: RC15 0dcc9043 + AP-PMKSA-STALE: a WPA3-SAE client holding a
-#  cached PMKSA the AP no longer knows (any AP restart / reboot) is answered with status 53 at association, so it runs
-#  a fresh SAE instead of being deauthed in a loop (AP-PMKSA-STALE-LOCKOUT); gates G1/G4/G7/G8 PASS, no module parameter)
-GT_BE98_OPEN_WIFI_VERSION = 9fb3990542403bbcf765115f5d4b25c5c6872978
+# om-mlo-product-2026-11-26 2d17800b (imgint17a, MLO: RC15 0dcc9043 + the MLO product path; driver tree = 9d1fada4, gates GREEN
+#  at 9ca8ab17; q467 FULL PASS with its MLO build mlo 234fdb5f). The image ships the MLO build when BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO
+#  (local conf WIFI_MLO=1), else the shipped build as before.
+# om-mlo-product-2026-11-26 8bbfa315 (imgint17b: 2d17800b + ZW-FG-DUE e074903f (the placeholder's CAC_FINISHED held until
+#  cfg80211's own CAC end: the cfg80211_cac_event WARNING of q468/q472) + MLO-MEMBER-CORE-UP 8bbfa315 (a member radio with no AP
+#  counts for the group after 10 s when its netdev is up; q475 F2A, q476 r48 PASS with no MLD and a member band empty); gates GREEN).
+#  imgint17b ships this ONE module, the MLO build (orchestrator 2026-11-26 after q476), WIFI_MLO=1.
+# om-mlo-product-2026-11-26 9abe2dbd (imgint17c; driver code = 1b6911e3, gates GREEN): 8bbfa315 + ZW-CYCLE (no background-CAC arm
+#  while an MLO whole-group cycle is open; the background margin 15 s in the group build, 5 s shipped) + JOIN-SDK52 (the directed
+#  join's wl_join_params in the SDK's 52-byte layout) + MLO-REBIND-FUTILE (a HALTED group's member is not rebound into our own
+#  probe refusal: it stays bound, latched dead, its netdev kept; the OS reloads the module, gt-be98-wifi-reprobe)
+# om-mlo-product-2026-11-26 eb7662dd (imgint17d): 9abe2dbd + MLO-REBIND-FUTILE r2 (ask the teardown's own question, not
+#  "HALTED": q478's psm-watchdog MAP death vanished bcawl2 because the r1 test covered a trapped group only)
+# om-mlo-product-2026-11-26 91b92cb1 (imgint17e): eb7662dd + MLO-TWO-MEMBERS (the firmware MLO group = 6 GHz + 5 GHz-high;
+#  2.4 GHz boots as a plain radio) + AP-PMKSA-STALE (status 53 to a PMKID the AP cannot know) + S16-TAKEOVER +
+#  MLO-REBIND-FUTILE r3 (the kernel line mlo_recover keys on unchanged)
+# om-mlo-product-2026-11-26 2ac5aefa (imgint17f): 91b92cb1 + MLO-MAP-NO-UPR 3b093eca (no unsolicited probe responses / FILS
+#  discovery on the MLO MAP radio: the driver backstop) + CYCLE-CAC-ABORT (a whole-group cycle ABORT_CAC on a member)
+# om-mlo-product-2026-11-26 d7eb8a50 (imgint17g): 2ac5aefa + LED-TEARDOWN-ORDER 2d98c087 (the LED stops first in a radio stop)
+#  + MLO-MAP-NO-UPR r2 6b06feb5 (the refusal holds once an MLD table was provisioned this load) + the AP-DISC notice log
+# om-mlo-product-2026-11-26 c204efd1 (int lane 17h): d7eb8a50 + WLC-GET-UP-162 66e9ed93 (WLC_GET_UP is ioctl 162, not 57)
+#  + CYCLE-IDLE-MEMBER 048acd7c (an idle member is not re-inited; per-member restart-first latch); c204efd1 adds gate
+#  declarations only (driver/ identical to 048acd7c)
+# om-mlo-product-2026-11-26 b1572415 (int lane 17i): c204efd1 + CAC-RERUN 90ce8123 (the host CAC proof and deadline
+#  follow a firmware re-entry into PREISM_CAC after a whole-group cycle); b1572415 adds gate declarations only
+#  (driver/ identical to 90ce8123)
+GT_BE98_OPEN_WIFI_VERSION = b1572415dc6647930efc69a1283d593440f0b5a1
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
@@ -70,6 +93,10 @@ GT_BE98_OPEN_WIFI_MODULE_SUBDIRS = driver
 
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH),y)
 GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS = BCA_BENCH_CFLAGS=-DBCA_BENCH_PARAMS
+endif
+# the MLO build (driver/Makefile `mlo`): one multi-radio wiphy, the MLO group on, the shipped parameter set
+ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO),y)
+GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS += BCA_MLO_CFLAGS=-DBCA_MLO_BUILD
 endif
 
 # bca_barpeek.ko (bench builds only) is a reverse-engineering tool: never ship
