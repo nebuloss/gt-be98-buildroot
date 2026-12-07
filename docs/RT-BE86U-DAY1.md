@@ -25,7 +25,16 @@ step 2).
 | Wi-Fi driver board table: `asus,rt-be86u` -> `RT-BE86U.nvm`, the 5 GHz radio on PCI domain 1 = nvram block `1:`, the whole 5 GHz band, `bcawl1`, no MLO | open-wifi `om-board-rtbe86u-2026-12-07` (`driver/bca_board.c`) | built; GT-BE98 behaviour gated identical (`tools/om/gates.sh`) |
 | board dts `rt-be86u-mlboot.dts`, `mkbootfs.py --board RT-BE86U` | open-ethernet `oe-rtbe86u-2026-12-07` | dts compiled into the diagnostic image; FIT checked: `conf_lx_RT-BE86U` and `_2666` boot `fdt_mainline`, every other model's configuration stays stock |
 | defconfig, board option, firmware set, OS defaults, flash-helper board guard | this branch (`configs/rt-be86u_mainline_defconfig`, `BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U`) | built: the diagnostic image below |
-| diagnostic image (lab build, `NAND=off`, rootfs over the USB lifeline) | build host, `~/orch/lanes/rtbe86u/out/images/` (+ `ml-bootfs.info`) | built, never booted |
+| diagnostic image (lab build, `NAND=off`, rootfs over the USB lifeline) | build host, `~/orch/lanes/rtbe86u/out/images/` (+ `ml-bootfs.info`) | built 2026-12-07 (buildroot `670d0d1`, open-wifi `bf8b35ab`, open-ethernet `ba37ea58`, build id `20261207T153635Z-f6c7c459cfdc-off`): `ml-bootfs.itb` sha256 `c2422f2c...` 16 139 324 B, `rootfs.squashfs` sha256 `c5a3e258...`; never booted |
+| firmware comparison RT-BE86U vs GT-BE98 (6726b0 builds, `.nvm`, Ethernet blobs, the quad PHY) | buildroot `br-rtbe86u-fw-2026-12-07`, `docs/RT-BE86U-FIRMWARE.md` (the firmware RE lane) | static analysis; its day-1 checks are folded in below |
+
+⚠**The FIT is 16.1 MB**: under the post-image limit (16 MiB) but larger than
+the 14.7 MB GT-BE98 images proven to boot (a 46 MB one did not; the limit in
+between is unknown). The RT-BE86U's own stock bootfs is 13.2 MB (the
+GT-BE98's 39274 one is smaller). If the boot never reaches the first
+post-code (`00`, step 9), the FIT size is the first suspect: report it, do
+not retry with a bigger image. `ml-bootfs-pad30.itb` is the size probe, for
+later.
 
 Confirmed (read in ASUS's official RT-BE86U 3.0.0.6.102_39444 image, zip
 sha256 = ASUS's published `94BF2D0C...A23CD6`):
@@ -44,7 +53,15 @@ sha256 = ASUS's published `94BF2D0C...A23CD6`):
   vports 10..7 in 10G-QXGMII to PHYs at MDIO 24..27;
 - the USB controller, its pins (58..61) and XHCI are the GT-BE98's;
 - the 6726b0 dongle firmware build is the GT-BE98's (17.10.369.39012); we
-  ship the same pinned `rtecdc.bin` as on the GT-BE98.
+  ship the same pinned `rtecdc.bin` as on the GT-BE98. The firmware lane
+  checked that every data address the driver hard-codes is the same in the
+  RT-BE86U's own build (`docs/RT-BE86U-FIRMWARE.md` §1.3); only the ADDBA
+  patch site moves there, which matters only when we switch builds (below).
+- ⚠**Some RT-BE86U units have a "67263" 5 GHz part**: the vendor's RT-BE86U
+  firmware turns AVS off for it and its `dhd.ko` raises the radio core
+  voltage to ~850 mV after `WLC_GET_REVINFO`. Our driver does neither (design:
+  open-wifi `docs/RT-BE86U-67263-VSTEP-DESIGN.md`). **On such a unit the 5 GHz
+  radio is not brought up with our driver** (the gate before step 7.7).
 
 Inferred (check on the box, step 2 / step 7):
 
@@ -109,6 +126,10 @@ at this step.
 
 ```sh
 cat /proc/environment/boardid 2>/dev/null || cat /proc/nvram/boardid   # RT-BE86U or RT-BE86U_2666
+dmesg | grep -i -e 'Raise from' -e 67263                                # ⚠THE 67263 GATE: any line = a "67263" unit
+cat /proc/environment/wlnvram 2>/dev/null                               # which .nvm stock used (RT-BE86U_67263?)
+dmesg | grep -i -e 'Detecting PHYs' -e '0x18 -->' -e Kauai -e 'Firmware loading completed'   # the quad PHY
+ethctl phy ext 0x18 0x10002; ethctl phy ext 0x18 0x10003; ethctl phy ext 0x18 0x1000e         # its C45 IDs, if stock ethctl takes them
 nvram get productid; nvram get firmver; nvram get buildno; nvram get extendno
 nvram get odmpid; nvram get HwId 2>/dev/null                            # the HwId=B board (_67263 nvm)?
 uname -a; cat /proc/cmdline                                             # ubi.block=0,4 or 0,6: the running slot
@@ -132,7 +153,10 @@ static volume sha256s). Photograph the label (model, H/W version, MACs) and
 keep the photo out of every repository.
 
 Expected (from the stock image; stop if different): board id `RT-BE86U` or
-`RT-BE86U_2666`; PCI domain 1 = the 5 GHz radio; a UBI device on the
+`RT-BE86U_2666`; **no `Raise from` / `67263` line** (if there is one: the
+unit is a "67263": record the two mV values and `wlnvram`, and the day ends
+after step 7.6: no 5 GHz bring-up with our driver); the quad PHY
+reported as a 54904EL (IDs `0x3590`/`0x53c0` or `0x53c1`); PCI domain 1 = the 5 GHz radio; a UBI device on the
 `image` partition with volumes `bootfs1`/`rootfs1` (3/4) and
 `bootfs2`/`rootfs2` (5/6), LEB 126976; `bcm_bootstate` present.
 
@@ -237,9 +261,12 @@ then section 9.
 | 7.4 | GPIO 43 untouched | `cat /sys/kernel/debug/gpio 2>/dev/null \| grep -E 'gpio-(43\|44)'` | 44 = `vpcie1-3v3` output high; 43 not requested by anyone |
 | 7.5 | MDIO: the quad PHY's identity (inferred BCM54904) | `ls /sys/bus/mdio_bus/devices/`; for `*:18`..`*:1b`: `cat .../phy_id .../c45_phy_ids/*` | four devices answer; record the IDs (expect Broadcom OUI, `0x3590 5xxx`) |
 | 7.6 | Runner + eth0 | `rc-service gt-be98-drivers status`; `ip -br link`; `ethtool rnr0`; `dhcpcd -U rnr0` | `rnr0` only; link at the partner's speed (10G/5G/2.5G/1G); an address; `iperf3 -c <pc>` both ways |
+| gate | ⛔**the 67263 gate** | step 2's `Raise from` / `67263` check | no such line on stock. Otherwise stop here: `gt-be98-wifi` stays stopped (it is off by default in this image) and `bca_pcie_ipc` is not loaded |
 | 7.7 | the 5 GHz radio enumerates | `ls /sys/bus/pci/devices/`; `cat /sys/bus/pci/devices/0001:01:00.0/{vendor,device}` | domain 1 only; `0x14e4 0x6716` |
 | 7.8 | the Wi-Fi driver picks the RT-BE86U table | `rc-service gt-be98-wifi start` (or `modprobe bca_pcie_ipc`); `dmesg \| grep -E 'bca: board\|devpath prefix'` | `bca: board RT-BE86U (asus,rt-be86u), board data brcm/bca/RT-BE86U.nvm`; `devpath prefix '1:' (PCIe domain 1)` |
 | 7.9 | the radio | `ip -br link \| grep bcawl`; `iw phy` | `bcawl1` only; bands: 5 GHz only (36..165), no 6 GHz, no 2.4 GHz |
+| 7.9b | the regulatory database binds (our pinned firmware's CLM with the driver's E0/101) | `dmesg \| grep -iE 'clm\|ccode'`; `iw reg get`; `iw phy \| grep -c 'MHz \['` | a CLM version is logged, no `-14` on CLM queries, the 5 GHz channel list is not empty |
+| 7.9c | the firmware heap anchors the driver hard-codes | `dmesg \| grep -E 'dev=\[\[0xea76c\]'`; the driver's debugfs `health` | `[0xea76c]` points at the 0x2502c0 structure (as on the GT-BE98) and `[0xeb338]` is non-zero; otherwise stop the Wi-Fi and report (`docs/RT-BE86U-FIRMWARE.md` §1.6) |
 | 7.10 | a scan | `iw dev bcawl1 scan \| grep -E 'SSID\|freq'` | the GT-BE98's 5 GHz BSSes are seen |
 
 ## 8. The 4-address link and two VLAN networks
@@ -273,6 +300,29 @@ network carried on `bhs.<vid>`, management on `mgmt_vid`.
    as a LAN port). So day 1 proves the link and the two networks up to
    the leaf's bridges; the desktop and its IPMI cannot be attached to them
    until either decision below is taken.
+
+## After day 1: before a release on this board
+
+- **Its own dongle firmware**: the RT-BE86U's 6726b0 build (the GR image of
+  `docs/RT-BE86U-FIRMWARE.md`, same GPL tree commit as our pin): its own CLM
+  (regulatory tables for its antennas) and the 67263 AVS disable. Driver
+  work: find the ADDBA patch site by its 10-byte signature instead of the
+  fixed offset (0xEFF10 in our pin, 0xEFF78 in GR), `BCA_FW_ROM_HI` 0xad4000,
+  a per-board firmware file name in the board table (as the `.nvm` today),
+  then re-run the CLM and heap-anchor checks (7.9b, 7.9c). Its package line
+  is in the firmware lane's draft, commented out until then.
+- **A "67263" unit**: the voltage step (`RT-BE86U-67263-VSTEP-DESIGN.md`),
+  on top of the GR firmware.
+- **The four 2.5G jacks**: the quad PHY is a BCM54904EL "Kauai"
+  (`docs/RT-BE86U-FIRMWARE.md` §3). It needs `kauai_a0_firmware.bin`
+  (sha256 `0e394670...`, pinned in the firmware lane's draft package as
+  `brcm/bcm54904el-kauai-a0.bin`), loaded by the host at every boot with the
+  package-wide sequence of the public `phy_drv_ext3.c` (`load_kauai`), then
+  per port `CMD_SET_USXGMII` (data3 = 0x100); plus the Runner's port@8..10
+  and the SerDes 10G-QXGMII programming (`merlin16_shortfin_config.c`, the
+  same SerDes image). A `bcm84881.c` relative in mainline. L-XL, not day 1.
+- NAND: once step 2's layout is recorded and equal to the GT-BE98's, allow
+  `NAND=rw-jffs` for this board (post-image.sh) and boot from vol 4.
 
 ## 9. Recovery
 
@@ -327,6 +377,9 @@ In order, each only if the previous did not bring stock back:
    That decides access vs trunk on the leaf port.
 3. The stock version on the unit: update it to 39444 (our build inputs)
    in step 4 even if it already runs from slot 2?
-4. The day-1 rootfs comes over the USB lifeline (the image cannot use NAND
+4. A "67263" unit (step 2): stop at 5 GHz until the voltage step and the
+   RT-BE86U firmware build are in, or accept running it on 5 GHz without
+   them? (This runbook says stop.)
+5. The day-1 rootfs comes over the USB lifeline (the image cannot use NAND
    yet). Is a PC with DHCP + HTTP on the adapter fine, or should the
    lifeline host be the lab's (its address then goes into a lab image)?
