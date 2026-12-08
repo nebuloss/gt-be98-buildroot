@@ -591,7 +591,7 @@
 #                                   Within a band the station roams between
 #                                   the BSSes of its SSID (wpa_supplicant
 #                                   bgscan simple:30:-70:3600, unless bssid=)
-#     repeater=0|4addr|multiap      the station's uplink mode: 0 (default)
+#     repeater=0|4addr|multiap|ap   the station's uplink mode: 0 (default)
 #                                   3-address, its networks are routed=;
 #                                   4addr: nl80211 4-address mode on before
 #                                   the join (an uplink with hostapd
@@ -602,7 +602,19 @@
 #                                   join is refused by an AP without it).
 #                                   Either one is bridged into the repeated=
 #                                   network's bridge; routed= networks need
-#                                   repeater=0 (a bridge port routes nothing)
+#                                   repeater=0 (a bridge port routes nothing).
+#                                   ap: the REPEATER (AP+STA on one radio):
+#                                   the 4addr uplink, and the station's radio
+#                                   also serves an AP on the uplink's channel,
+#                                   in the same bridge as the station (vlan=
+#                                   required: the client bridge it extends).
+#                                   The AP follows the station's band (-Y) and
+#                                   channel (-U). It is a network of its own
+#                                   (id 100001, plan "# network 100001"):
+#     ap_ssid=SSID                  repeater=ap: the AP's SSID (default the
+#                                   uplink's ssid: the same network, extended)
+#     ap_security=psk2|psk2sae|sae  repeater=ap: default the station's
+#     ap_passphrase=PASS            repeater=ap: default the station's
 #     vlan=2..4094                  the CLIENT Wi-Fi's network (owner 11-23):
 #                                   repeater=4addr|multiap only, the station
 #                                   a port of that network object's bridge
@@ -884,6 +896,7 @@ features() {
 	feature station 1
 	feature routed 1
 	feature repeater 1
+	feature repeater_ap 1
 	feature beacon_prot 1
 	feature acs 1
 	feature shared_vlan 1
@@ -1388,7 +1401,7 @@ BEGIN {
 	}
 	nsta = 0
 	# the backhaul= pseudo network id (header): above every network=
-	BHID = 100000; bhi = 0
+	BHID = 100000; bhi = 0; APID = 100001; apsi = 0
 	# -L: the network objects, VLAN -> their bridge brwifi<100000 + id>
 	# (header; the parse of gt-be98-net and gt-be98-lan: keys in any order,
 	# unknown keys ignored, a bad line skipped, the first line of a VLAN wins)
@@ -1423,7 +1436,7 @@ FILENAME == slotsf {
 	eq = index($0, "=")
 	if (!eq) { err("line " FNR ": not key=value"); next }
 	k = trim(substr($0, 1, eq - 1)); v = substr($0, eq + 1)
-	if (k != "ssid" && k != "passphrase" && k != "radius_secret" && k != "radius_acct_secret") v = trim(v)
+	if (k != "ssid" && k != "passphrase" && k != "ap_ssid" && k != "ap_passphrase" && k != "radius_secret" && k != "radius_acct_secret") v = trim(v)
 }
 function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
@@ -1461,6 +1474,7 @@ k == "station" {
 	if (nsta) { err("station " v ": one station= block only (station " stab " is listed)"); cur = "x"; next }
 	nsta = 1; stab = v; cur = "s"; stenab = 1; stssid = ""; stsec = ""; stpass = ""; stbssid = ""
 	strep = "0"; sttrunk = 0; stmgmt = ""; stvlan = ""; stcarry = ""; stfbl = ""
+	stap = 0; stapssid = ""; stapsec = ""; stappass = ""
 	next
 }
 cur == "" {
@@ -1477,8 +1491,13 @@ cur == "s" {
 	else if (k == "security") stsec = v
 	else if (k == "passphrase") stpass = v
 	else if (k == "bssid") stbssid = v
-	else if (k == "repeater" && (v == "0" || v == "4addr" || v == "multiap")) strep = v
-	else if (k == "repeater") err("station " stab ": repeater=" v " refused (0, 4addr or multiap)")
+	else if (k == "repeater" && (v == "0" || v == "4addr" || v == "multiap")) { strep = v; stap = 0 }
+	# [APSTA] repeater=ap: the 4-address uplink plus an AP on the radio of the station (END: the network APID)
+	else if (k == "repeater" && v == "ap") { strep = "4addr"; stap = 1 }
+	else if (k == "repeater") err("station " stab ": repeater=" v " refused (0, 4addr, multiap or ap)")
+	else if (k == "ap_ssid") stapssid = v
+	else if (k == "ap_security") stapsec = v
+	else if (k == "ap_passphrase") stappass = v
 	else if (k == "trunk" && (v == "0" || v == "1")) sttrunk = v + 0
 	else if (k == "mgmt_vid" && isnum(v) && v + 0 >= 1 && v + 0 <= 4094) stmgmt = v + 0
 	else if (k == "mgmt_vid") err("station " stab ": mgmt_vid=" v " refused (a VLAN id 1..4094)")
@@ -1596,6 +1615,22 @@ END {
 		else if (stab != "6g" && stab != "5gh") err("-W (bench station MLO): the station must run on 6g or 5gh (an MLO group member), not " stab)
 		else warn("BENCH station MLO (-W): the station on " stab " joins as a Wi-Fi 7 MLD (the MLO TEST module); radios 5gh and 6g carry no AP")
 	}
+	# ---- [APSTA] repeater=ap: the radio of the station also serves an AP (header) ----
+	# a network of its own, id APID, on the band the station runs on NOW (stab, after -Y), in the
+	# client bridge of the station (vlan= = the same network object), so it is validated, slotted and
+	# follows the uplink channel (-U) like any network of the radio of the station
+	if (nsta && stap && stenab) {
+		if (stvlan == "") err("station " stprim ": repeater=ap needs vlan= (the client bridge the AP extends)")
+		else {
+			newnet(APID); apsi = ci
+			ssid[ci] = (stapssid != "") ? stapssid : stssid
+			sec[ci] = (stapsec != "") ? stapsec : stsec
+			pass[ci] = (stappass != "") ? stappass : stpass
+			vlan[ci] = stvlan; nb[ci] = 1; hasb[ci, stab] = 1
+			warn("station " stprim ": repeater=ap: the AP \"" ssid[ci] "\" on radio " stab " (network " APID "), the uplink channel, bridged with the station (vlan " stvlan ")")
+		}
+	} else if (nsta && !stap && (stapssid != "" || stapsec != "" || stappass != ""))
+		err("station " stprim ": ap_ssid=/ap_security=/ap_passphrase= need repeater=ap")
 	# the top 6 GHz channel a 320 MHz block may reach (-6, else by country)
 	T6 = (sixtop != "") ? sixtop + 0 : (country == "US") ? 233 : 93
 	# ---- validate each network ----
