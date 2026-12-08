@@ -1175,6 +1175,28 @@ check "MLO RLG x MLD-STALE: module reloaded; 5gh refused: a failed record, no pr
 	"$(tr '\n' '|' < "$T/modlog")$([ -f "$T/run/gt-be98-wifi/failed/bcawl1" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -c 'interface add mld0' "$T/iwlog")"
 rm -f "$T/fail"; rc stop; rm -rf "$GD" "$PV"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+# [STA-MLO-MEMBER] an MLO image carries the single-radio build too: it is loaded for a list without an AP
+# MLD (a station on 5gh/6g finds networks there), the MLO build for a list with one; a list that moves across
+# that line reloads the module. Fakes: srcversion SINGLE (KO_SINGLE) / MLO (modprobe)
+KO_SINGLE="$T/single.ko"; SYSMOD="$T/sysmod"; : > "$KO_SINGLE"; mkdir -p "$SYSMOD/bca_pcie_ipc"
+modinfo() { [ "$1 $2 $3" = "-F srcversion $KO_SINGLE" ] && echo SINGLE; return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; echo SINGLE > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+rc stop; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; touch "$T/loaded"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc start
+check "KO choice: start, the MLO build loaded, no AP MLD in the list: unloaded, the single-radio build loaded (insmod), said" \
+	"0 started|rmmod bca_pcie_ipc|insmod $KO_SINGLE|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'not the build the network list needs' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: a reload, same list: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprobe), said" \
+	"0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
+check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
+rc stop; unset WIFI_KO; unset -f modinfo insmod; KO_SINGLE="$T/none.ko"; rm -rf "$SYSMOD"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
 wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
 hap_down_all; : > "$T/iplog"

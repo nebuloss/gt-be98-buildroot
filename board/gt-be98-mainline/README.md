@@ -559,9 +559,14 @@ OS side. Nothing here touches the driver.
   (plan line `staband <now> <order>`; the old station goes down before the
   new one joins, the APs of both radios restart on their slots). Every band
   of the order is checked as the station band (6g needs WPA3, no MLO link
-  radio, no backhaul radio, one network less on its radio). On the MLO
-  build a member radio (5gh, 6g) scans no BSS as a station (open-wifi S0,
-  11-27): such a band simply fails over. `gt-be98-wifi-sta band` reports the
+  radio, no backhaul radio, one network less on its radio). An MLO image
+  carries the single-radio build too (`/usr/lib/gt-be98-open-wifi/
+  bca_pcie_ipc-single.ko`): the service loads it for a network list with no
+  AP MLD (`mld_ap=1`), the MLO build only for a list with one, and reloads
+  the module when a list crosses that line. The firmware fixes the MLO
+  group's members at its download, and a station on a member radio (5gh,
+  6g) finds no network (open-wifi S0, 11-27; STA-CLIENT section 7); a band
+  that still finds none simply fails over. `gt-be98-wifi-sta band` reports the
   state (web UI). No driver parameter is involved.
 - **netguard / router**: `gt-be98-netguard` detaches a station netdev
   (`/run/gt-be98-wifi/stations`) from any bridge, except a repeater

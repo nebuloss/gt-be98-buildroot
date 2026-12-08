@@ -299,6 +299,33 @@ depend() {
 
 wifi_loaded() { grep -q '^bca_pcie_ipc ' /proc/modules; }
 
+# ---- the module build for the network list [STA-MLO-MEMBER] ----
+# An MLO image (gt-be98-open-wifi MLO) carries the single-radio build too
+# (KO_SINGLE). The firmware fixes the MLO group's members (5 GHz-high, 6 GHz)
+# at its download, and a station on a member radio finds no network: the MLO
+# build is loaded only for a network list with an AP MLD (a mld_ap=1 line),
+# else the single-radio build (insmod KO_SINGLE), whose radios all take a
+# station. WIFI_KO (conf.d) overrides both. A list that moves across that
+# line reloads the module (start: unloaded first; reload: stop + start).
+KO_SINGLE=${GT_BE98_WIFI_KO_SINGLE:-/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko}
+SYSMOD=${GT_BE98_SYSMODULE:-/sys/module}
+ko_mlo_wanted() { grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null; }
+# the module file the list wants ("" = modprobe, the image's own build)
+ko_for_list() {
+	if [ -n "${WIFI_KO:-}" ]; then echo "$WIFI_KO"; return 0; fi
+	[ -f "$KO_SINGLE" ] || return 0
+	ko_mlo_wanted || echo "$KO_SINGLE"
+}
+# 0 = the loaded module is not the build the list wants (an MLO image only)
+ko_mismatch() {
+	local have single
+	[ -z "${WIFI_KO:-}" ] && [ -f "$KO_SINGLE" ] && wifi_loaded || return 1
+	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+	single=$(modinfo -F srcversion "$KO_SINGLE" 2>/dev/null)
+	[ -n "$have" ] && [ -n "$single" ] || return 1
+	if ko_mlo_wanted; then [ "$have" = "$single" ]; else [ "$have" != "$single" ]; fi
+}
+
 # the web UI's settings (parsed, not sourced); WIFI_TRUNK defaults to rnr0
 ap_override() {
 	local f=/etc/conf.d/gt-be98-wifi-ap t
@@ -2234,6 +2261,7 @@ stop_hostapd() {
 }
 
 start() {
+	local k
 	svc_lock
 	# what an earlier failed start, or anything else, left running
 	orphans_stop
@@ -2249,7 +2277,14 @@ start() {
 	fi
 	# [MLO-STALE-MLD-DELETE-TRAP] (mld_stale): a module that held an AP MLD
 	# the list no longer has is unloaded first (a stop that kept it loaded)
-	if wifi_loaded && mld_stale; then
+	if wifi_loaded && ko_mismatch; then
+		ewarn "the loaded Wi-Fi module is not the build the network list needs (an AP MLD: the MLO build; none: the single-radio build): reloading it"
+		slog "start: reloading the Wi-Fi module: $( ko_mlo_wanted && echo 'the list has an AP MLD (the MLO build)' || echo 'the list has no AP MLD (the single-radio build)')"
+		ebegin "Unloading bca_pcie_ipc"
+		rmmod bca_pcie_ipc
+		eend $?
+		rm -f "$STATE/radio-macs"
+	elif wifi_loaded && mld_stale; then
 		ewarn "the loaded Wi-Fi module held an AP MLD the network list no longer has: reloading it (MLO-STALE-MLD-DELETE-TRAP)"
 		slog "start: reloading the Wi-Fi module: it held an AP MLD the network list no longer has (MLO-STALE-MLD-DELETE-TRAP)"
 		ebegin "Unloading bca_pcie_ipc"
@@ -2262,7 +2297,8 @@ start() {
 		rm -f "$STATE/mld.load"
 		ebegin "Loading bca_pcie_ipc ${WIFI_ARGS}"
 		# shellcheck disable=SC2086 # WIFI_ARGS: module parameters
-		if [ -n "${WIFI_KO:-}" ]; then insmod "$WIFI_KO" $WIFI_ARGS
+		k=$(ko_for_list)
+		if [ -n "$k" ]; then insmod "$k" $WIFI_ARGS
 		else modprobe bca_pcie_ipc $WIFI_ARGS; fi
 		eend $? || { svc_unlock; return 1; }
 		# [MLO-REBIND-FUTILE] the driver's dead-member messages so far (gt-be98-wifi-reprobe)
@@ -2322,6 +2358,17 @@ reload() {
 	# [MLO-STALE-MLD-DELETE-TRAP] the last AP MLD of this module load is
 	# gone: the module reloaded (stop with it unloaded, then start), not a
 	# reload; only on that transition (mld_stale)
+	if ko_mismatch; then
+		ewarn "the network list needs the other Wi-Fi module build (an AP MLD: the MLO build; none: the single-radio build): reloading the Wi-Fi module"
+		slog "reload: the network list needs the other Wi-Fi module build: reloading the Wi-Fi module"
+		svc_unlock
+		WIFI_UNLOAD_ON_STOP=yes stop
+		start
+		rc=$?
+		# shellcheck disable=SC2086 # a command line
+		[ -n "$LAN_FOLLOW" ] && $LAN_FOLLOW > /dev/null 2>&1
+		return $rc
+	fi
 	if mld_stale; then
 		ewarn "the last MLO network is gone: reloading the Wi-Fi module (the firmware keeps the AP MLD's tables until it reloads: MLO-STALE-MLD-DELETE-TRAP)"
 		slog "reload: the last MLO network is gone: reloading the Wi-Fi module (MLO-STALE-MLD-DELETE-TRAP)"
