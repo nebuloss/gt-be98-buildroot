@@ -357,6 +357,7 @@
 #                                   keep their slots) and the plan gets a
 #                                   monitor line (its channel/width); the
 #                                   service creates <dev>mon on it
+#                                   (gt-be98-capture RADIO writes a pcap)
 #     led=0|1                       the radio's LED (gt-be98-leds): default
 #                                   1 (radio up + traffic), 0 off; a led
 #                                   line per radio in the plan
