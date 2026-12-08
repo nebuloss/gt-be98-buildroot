@@ -65,8 +65,21 @@ touch "$S"
 # DISABLED), else ENABLED while hostapd runs it
 if [ "${1:-}" = status ]; then
 	tr ' ' '\n' < "$S" | grep -qx "$ifn" || exit 1
-	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"; exit 0
+	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"
+	echo "freq=$(cat "$FAKE/freq-$ifn" 2>/dev/null || echo 2412)"; exit 0
 fi
+# [DPP] a BSS's DPP commands (raw on its own socket): logged "<ifname> CMD" to
+# $FAKE/dppcmds and answered as hostapd 2.12 does (ids, a key, a URI, OK)
+if [ -n "$raw" ] && [ -n "$ifn" ]; then case "$1" in DPP_*|"SET dpp"*)
+	echo "$ifn $*" >> "$FAKE/dppcmds"
+	case "$1" in
+	DPP_CONFIGURATOR_ADD*) echo 1 ;;
+	DPP_CONFIGURATOR_GET_KEY*) echo 30770201010420aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899 ;;
+	DPP_BOOTSTRAP_GEN*) echo 1 ;;
+	DPP_BOOTSTRAP_GET_URI*) echo "DPP:C:81/1;M:00005e0053a0;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAD;;" ;;
+	*) echo OK ;;
+	esac; exit 0 ;;
+esac; fi
 # [wifisched] a BSS's own commands (park): list_sta answers $FAKE/sta-<ifname>;
 # the others are logged "<ifname> CMD ..." and answer OK (STOP_AP: FAIL when
 # $FAKE/stopped-<ifname> says it is not beaconing, as cfg80211 answers)
@@ -443,6 +456,30 @@ rm -f "$T/now"; pk
 check "schedule_default=off, clock not synchronised: off (parked), warned" "net 2 off|park 2g bcawl3 bcawl3 2|yes" \
 	"$(cat "$G/sched")|$(grep '^park ' "$G/plan")|$(grep -q 'schedule_default' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply; rm -f "$T/run/gt-be98-wifi/parked"; WIFI_SCHED=/nonexistent
+
+# 15c. [DPP] Wi-Fi Easy Connect: hostapd the configurator (dpp_apply after
+# every apply): one configurator for the process from a kept key, every BSS
+# of the network its configuration object, the anchor the QR bootstrap
+# (URI in $STATE/dpp/<id>.uri) and the PKEX code; keys made once, kept 0600
+DPP_DIR="$T/dppkeys"
+dp() { apply; : > "$T/dppcmds"; ( dpp_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/dppcmds" | tr '\n' '|'); }
+{ net 1 home psk2sae password1 "2g 5gl" 1; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; } > "$T/nets"
+rm -rf "$T/slots" "$DPP_DIR"; dp
+KEYHEX=30770201010420aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899
+check "dpp: first apply: keys made by hostapd (configurator, then the network's bootstrap), configuration object + own Connector on both BSSes, QR bootstrap + PKEX on the 2.4 GHz BSS" \
+"bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_CONFIGURATOR_ADD key=$KEYHEX|bcawl3 SET dpp_configurator_params  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl3 DPP_CONFIGURATOR_SIGN  conf=ap-dpp configurator=1|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX|bcawl3 DPP_BOOTSTRAP_GET_URI 1|bcawl3 DPP_PKEX_ADD own=1 code=Code1234|bcawl0 SET dpp_configurator_params  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl0 DPP_CONFIGURATOR_SIGN  conf=ap-dpp configurator=1|" "$dcmds"
+check "dpp: the URI of network 1 and its BSS, for the web UI" "DPP:C:81/1;M:00005e0053a0;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAD;;|bcawl3" \
+	"$(cat "$T/run/gt-be98-wifi/dpp/1.uri")|$(cat "$T/run/gt-be98-wifi/dpp/1.bss")"
+check "dpp: both keys kept, mode 600" "600 600" "$(stat -c %a "$DPP_DIR/configurator.key") $(stat -c %a "$DPP_DIR/net-1.key")"
+dp
+check "dpp: a second apply reuses the kept keys (no GET_KEY), same bootstrap" "0 1" \
+	"$(echo "$dcmds" | tr '|' '\n' | grep -c GET_KEY) $(echo "$dcmds" | tr '|' '\n' | grep -c "DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX")"
+net 1 home psk2sae password1 "2g 5gl" 1 > "$T/nets"; dp
+check "dpp: dpp= removed: the earlier state is cleared once, no URI left" "bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *| no" \
+	"$dcmds $(ls "$T/run/gt-be98-wifi/dpp" > /dev/null 2>&1 && echo yes || echo no)"
+dp
+check "dpp: and no DPP command at all once cleared" "" "$dcmds"
+: > "$T/nets"; apply
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon
 # is created and tuned; back to AP: the monitor goes first, then the radio

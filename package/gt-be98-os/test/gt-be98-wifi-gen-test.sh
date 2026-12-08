@@ -2823,5 +2823,45 @@ for bad in mscs=2 mscs=yes mscs=; do
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
 
+# ---- [DPP] Wi-Fi Easy Connect (network dpp=, dpp_akm=, dpp_pkex=): hostapd the
+# configurator; plan dpp lines (gt-be98-wifi dpp_apply), DPP in wpa_key_mgmt ----
+check "-F: feature dpp 1" "1" "$($SH "$G" -F | awk '$2 == "dpp" { print $3 }')"
+rm -f "$T/slots"
+{ net 1 w psk2sae 'pass word1' "2g 5gl 6g" 10; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; net 2 x psk2 password2 5gl 20; printf 'dpp=1\n'; } > "$T/dpp"
+gen "$T/dpp"; check "dpp=1 dpp_akm=1 on psk2sae, dpp=1 on psk2: accepted" 0 $?
+dppl() { awk '$1 == "dpp" { printf "%s|", $0 }' "$T/o/plan"; }
+check "dpp: one plan line per BSS, the 2.4 GHz BSS the bootstrap (anchor) of network 1, network 2's 5 GHz its own" \
+	"dpp bcawl3 1 psk-sae-dpp 77 pass=7061737320776f726431 1 1 Code1234|dpp bcawl0 1 psk-sae-dpp 77 pass=7061737320776f726431 1 0 Code1234|dpp bcawl0-1 2 psk 78 pass=70617373776f726432 0 1 -|dpp bcawl2 1 psk-sae-dpp 77 pass=7061737320776f726431 1 0 Code1234|" "$(dppl)"
+check "dpp_akm=1: DPP in wpa_key_mgmt (psk2sae 2.4 GHz, its pure-SAE 6 GHz BSS)" "yes yes" \
+	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK SAE DPP') $(has bcawl2 'wpa_key_mgmt=SAE DPP')"
+check "dpp=1 without dpp_akm: no DPP AKM (network 2)" "yes" "$(has bcawl0-1 'wpa_key_mgmt=WPA-PSK')"
+conf_ok "dpp=1 dpp_akm=1"
+{ net 1 w sae password1 5gl 10; printf 'dpp=1\ndpp_akm=1\n'; } > "$T/dpp2"
+rm -f "$T/slots"; gen "$T/dpp2"; check "dpp_akm=1 on sae: sae-dpp, SAE DPP" "0 dpp bcawl0 1 sae-dpp 77 pass=70617373776f726431 1 1 - yes" \
+	"$? $(grep '^dpp ' "$T/o/plan") $(has bcawl0 'wpa_key_mgmt=SAE DPP')"
+{ net 1 w psk2 0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF 2g 10; printf 'dpp=1\n'; } > "$T/dpp3"
+rm -f "$T/slots"; gen "$T/dpp3"; check "dpp=1 on psk2 with a raw 64-hex key: psk= (lower case)" "0 psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+	"$? $(awk '$1 == "dpp" { print $6 }' "$T/o/plan")"
+net 1 w psk2sae password1 "2g 5gl" 10 > "$T/dpp0"
+rm -f "$T/slots"; gen "$T/dpp0"; check "control: no dpp= key = no dpp line, no DPP AKM" "0 0 0" "$? $(grep -c '^dpp ' "$T/o/plan") $(cat "$T"/o/sec-* | grep -c 'DPP')"
+dppref() {	# name expected-message list-lines
+	dn=$1 dm=$2; shift 2
+	printf '%s\n' "$@" > "$T/dr"
+	rm -f "$T/slots"; gen "$T/dr"
+	check "dpp refused: $dn" "1 yes" "$? $(grep -qF "$dm" "$T/err" && echo yes || echo no)"
+}
+dppref "owe" "dpp=1 refused with security owe" network=1 ssid=a security=owe bands=2g vlan=1 dpp=1
+dppref "open" "dpp=1 refused with security open" network=1 ssid=a security=open bands=2g vlan=1 dpp=1
+dppref "Enterprise" "dpp=1 refused with security wpa2-eap" network=1 ssid=a security=wpa2-eap radius_server=192.0.2.1 radius_secret=s bands=2g vlan=1 dpp=1
+dppref "sae-ext" "dpp=1 refused with security sae-ext" network=1 ssid=a security=sae-ext passphrase=password1 bands=5gl vlan=1 dpp=1
+dppref "dpp_akm on psk2" "dpp_akm=1 refused with security psk2" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 dpp=1 dpp_akm=1
+dppref "dpp_akm without dpp" "dpp_akm=1 needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_akm=1
+dppref "pkex without dpp" "dpp_pkex= needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_pkex=Code1234
+dppref "pkex too short" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 dpp_pkex=short1
+dppref "pkex with a space-free symbol" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 'dpp_pkex=Code;1234'
+check "dpp refused: the PKEX code is never echoed" "0" "$(grep -c 'Code;1234' "$T/err")"
+dppref "dpp=2" "network 1: dpp=2 refused" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=2
+dppref "raw key on psk2sae" "dpp=1 with a raw 64-hex key needs security=psk2" network=1 ssid=a security=psk2sae passphrase=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef bands=2g vlan=1 dpp=1
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
