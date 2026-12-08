@@ -186,7 +186,11 @@
 # address, DHCP/DNS, NAT out of the station) are run by gt-be98-wifi-sta;
 # its monitor daemon (pid /run/gt-be98-wifi-sta.pid, started and stopped
 # with this service) restarts a dead process and reloads this service when
-# the uplink moved the radio to another channel. $STATE/stations lists the
+# the uplink moved the radio to another channel, and moves a station with a
+# band order (generator fallback=, plan staband) to its next band: it writes
+# $STATE/sta-band and reloads this service, which renders the list with -Y
+# (the station leaves the old radio first, as any station no longer
+# planned; a stop forgets the choice). $STATE/stations lists the
 # station netdevs (gt-be98-netguard never lets one into a bridge: a
 # 3-address station cannot be bridged), $STATE/repeaters the 4-address
 # stations of a repeated network and their bridge (the one bridge netguard
@@ -1287,7 +1291,7 @@ six_top() {
 # $1 = "again": the same list rendered once more with the stations'
 # frequencies (-U) that changed since; the bridges/VLANs are not re-read
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb
 	WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1303,13 +1307,14 @@ gen_networks() {
 	up=$(sta_freqs)
 	bp=$(bcnprot_bands)
 	st=$(six_top)
+	sb=$(sta_band)
 	# the AP MLD addresses of this module load (MLO-STALE-MLD-DELETE-TRAP)
 	[ -f "$STATE/mld.load" ] && mz=$(tr '\n' ' ' < "$STATE/mld.load") && mz=${mz% }
 	# shellcheck disable=SC2086 # $cc: an option or nothing
 	"$WIFI_GEN" -n "$n" -o "$STATE/gen.new" -s "${WIFI_SLOTS:-/etc/hostapd/wifi-slots}" -m "$macs" \
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
-		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} \
+		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
 		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
 	# -S: a network that fails its own checks is left out (the generator's
@@ -1489,6 +1494,16 @@ stop_legacy() {
 # ---- the station (uplink) of a radio (plan: station <band> <dev> <conf> <sum> <first>) ----
 
 sta_plan() { awk '$1 == "station" { print $2, $3, $4, $5, $6 }' "$STATE/gen/plan" 2>/dev/null; }
+
+# the band the client Wi-Fi runs on (generator -Y): the one gt-be98-wifi-sta's
+# band step chose ($STATE/sta-band), while the plan has a band order
+# (staband: a station with fallback=); nothing = the station= band
+sta_band() {
+	local b
+	grep -q '^staband ' "$STATE/gen/plan" 2>/dev/null || return 0
+	b=$(cat "$STATE/sta-band" 2>/dev/null)
+	case "$b" in 2g|5gl|5gh|6g) echo "$b" ;; esac
+}
 
 # the frequencies of the associated stations, "band=MHz ..." (generator -U)
 sta_freqs() {
@@ -2205,7 +2220,7 @@ stop_hostapd() {
 	# the stations after the APs, then their routing and interfaces
 	# shellcheck disable=SC2013 # one validated name per line
 	for d in $(cat "$STATE/stations" 2>/dev/null); do "$WIFI_STA" down "$d"; done
-	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed"
+	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band"
 	sta_mon_apply
 	"$WIFI_STA" unroute
 	vif_prune ""

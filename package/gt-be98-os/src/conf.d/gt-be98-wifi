@@ -76,5 +76,13 @@ STA_DEFAULT_ROUTE=1
 STA_TABLE=181
 STA_DHCP=1
 STA_FOLLOW_MIN=120
+# The client Wi-Fi's band order (a station= block with fallback=): the next
+# band after STA_BAND_WAIT s unassociated, or after STA_BAND_WEAK_TIME s
+# below -STA_BAND_WEAK dBm; back to the first band after STA_BAND_RETURN s
+# on another one (gt-be98-wifi-sta bandstep).
+STA_BAND_WAIT=90
+STA_BAND_WEAK=82
+STA_BAND_WEAK_TIME=120
+STA_BAND_RETURN=1800
 WPA_CTRL=/run/wpa_supplicant
 WIFI_UNLOAD_ON_STOP=yes

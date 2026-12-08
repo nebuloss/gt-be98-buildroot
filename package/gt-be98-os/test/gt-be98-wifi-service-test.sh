@@ -484,6 +484,19 @@ check "station off: no station, no vif" "|" "$(cat "$T/run/gt-be98-wifi/stations
 check "station only: hostapd stopped, the station up" "0 stop sta up bcawl0" "$rc $(tail -n1 "$T/daemon") $(tr '\n' '|' < "$T/seq" | grep -o 'sta up bcawl0')"
 ( stop_hostapd ) >> "$T/out" 2>&1
 check "stop: the station down, routing undone" "down bcawl0 unroute" "$(grep -E '^(down|unroute)' "$T/stalog" | tail -n2 | cut -d' ' -f1,2 | tr '\n' ' ' | sed 's/ *$//')"
+# the client Wi-Fi's band order (station fallback=): the band gt-be98-wifi-sta chose ($STATE/sta-band, generator -Y)
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'fallback=2g\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+: > "$T/seq"; apply
+check "fallback=2g: the station on its station= band, the plan's band order" "0 bcawl0 staband 5gl 5gl,2g" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 2g > "$T/run/gt-be98-wifi/sta-band"; : > "$T/seq"; apply
+check "sta-band 2g: the 5gl station down first, the station up on bcawl3, staband 2g" "0 yes yes bcawl3 staband 2g 5gl,2g" \
+	"$rc $(grep -q 'sta down bcawl0' "$T/seq" && echo yes || echo no) $(grep -q 'sta up bcawl3' "$T/seq" && echo yes || echo no) $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 6g > "$T/run/gt-be98-wifi/sta-band"; apply
+check "sta-band 6g (not in the order): the station= band, warned" "0 bcawl0 yes" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep -q -- '-Y 6g: not a band of the station' "$T/out" && echo yes || echo no)"
+( stop_hostapd ) >> "$T/out" 2>&1
+check "stop: the band choice forgotten (a start begins on the station= band)" "no" "$([ -f "$T/run/gt-be98-wifi/sta-band" ] && echo yes || echo no)"
 : > "$T/nets"; apply
 
 # 18. beacon protection: the radios whose driver advertises it (iw phy info

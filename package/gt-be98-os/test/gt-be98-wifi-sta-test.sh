@@ -78,6 +78,7 @@ echo "wpa_cli $d $*" >> "$FAKE/log"
 case "$1" in
 status) cat "$FAKE/wpa-state-$d" 2>/dev/null ;;
 reconfigure) cat "$FAKE/reconf" 2>/dev/null || echo OK ;;
+signal_poll) cat "$FAKE/signal-$d" 2>/dev/null ;;
 esac
 exit 0
 X
@@ -337,6 +338,50 @@ run down bcawl0
 check "down: the fallback state, the unbridged line and the hold cleared" "no no no" \
 	"$([ -f "$S/bcawl0.fb" ] && echo yes || echo no) $([ -e "$U" ] && echo yes || echo no) $([ -e "$HOLD" ] && echo yes || echo no)"
 unset GT_BE98_NOW
+
+# ---- the band order (generator fallback=, plan staband): bandstep ----
+BF="$T/run/gt-be98-wifi/sta-band"
+sig() { printf 'RSSI=%s\nLINKSPEED=866\nNOISE=9999\nFREQUENCY=5955\n' "$1" > "$T/signal-bcawl0"; }
+scan() { printf 'wpa_state=SCANNING\n' > "$T/wpa-state-bcawl0"; }
+printf 'station 6g bcawl0 %s/sta.conf x -\nstaband 6g 6g,5gh,5gl\n' "$T" > "$P"; rm -f "$S/band" "$BF"
+scan; GT_BE98_NOW=5000 run bandstep bcawl0
+check "bandstep: first step unassociated, the band's timers start, nothing moves" "0 6g 5000 no" "$rc $(sed -n 's/^band //p' "$S/band") $(sed -n 's/^since //p' "$S/band") $([ -f "$BF" ] && echo yes || echo no)"
+GT_BE98_NOW=5089 run bandstep bcawl0
+check "bandstep: 89 s unassociated (STA_BAND_WAIT 90): stays" "no " "$([ -f "$BF" ] && echo yes || echo no) $(log rc-service)"
+GT_BE98_NOW=5090 run bandstep bcawl0
+check "bandstep: 90 s unassociated: the next band of the order (5gh), the service reloaded" "5gh rc-service gt-be98-wifi reload" "$(cat "$BF") $(log rc-service)"
+sed -i 's/^staband 6g /staband 5gh /' "$P"; assoc 5500 > "$T/wpa-state-bcawl0"; sig -60
+GT_BE98_NOW=5100 run bandstep bcawl0
+check "bandstep: on 5gh, associated at -60 dBm: new band timers, associated, stays" "5gh 5100 5100 " "$(sed -n 's/^band //p' "$S/band") $(sed -n 's/^since //p' "$S/band") $(sed -n 's/^ok //p' "$S/band") $(log rc-service)"
+GT_BE98_NOW=5200 run band
+check "band: the band, the order, the association age" "0 band 5gh order 6g,5gh,5gl since 5100 associated 100s ago weak -" "$rc $(cat "$T/out")"
+GT_BE98_NOW=6899 run bandstep bcawl0
+check "bandstep: on a fallback band 1799 s: stays" "" "$(log rc-service)"
+GT_BE98_NOW=6900 run bandstep bcawl0
+check "bandstep: on a fallback band 1800 s (STA_BAND_RETURN): back to the first band" "6g rc-service gt-be98-wifi reload" "$(cat "$BF") $(log rc-service)"
+sed -i 's/^staband 5gh /staband 6g /' "$P"; sig -85
+GT_BE98_NOW=7000 run bandstep bcawl0
+GT_BE98_NOW=7119 run bandstep bcawl0
+check "bandstep: -85 dBm (weaker than -82) for 119 s: weak noted, stays" "7000 " "$(sed -n 's/^weak //p' "$S/band") $(log rc-service)"
+sig -70; GT_BE98_NOW=7130 run bandstep bcawl0
+check "control: the signal recovers: the weak mark cleared" "" "$(sed -n 's/^weak //p' "$S/band")"
+sig -85; GT_BE98_NOW=7200 run bandstep bcawl0; GT_BE98_NOW=7320 run bandstep bcawl0
+check "bandstep: weak for 120 s (STA_BAND_WEAK_TIME): forward to 5gh, says why" "5gh rc-service gt-be98-wifi reload yes" \
+	"$(cat "$BF") $(log rc-service) $(grep -q 'client Wi-Fi band 6g -> 5gh: signal -85 dBm' "$T/out" && echo yes || echo no)"
+sed -i 's/^staband 6g /staband 5gl /' "$P"; sig -90
+GT_BE98_NOW=8000 run bandstep bcawl0; GT_BE98_NOW=8300 run bandstep bcawl0
+check "bandstep: weak on the LAST band: no move (forward only)" "5gh " "$(cat "$BF") $(log rc-service)"
+scan; GT_BE98_NOW=9000 run bandstep bcawl0; GT_BE98_NOW=9090 run bandstep bcawl0
+check "bandstep: unassociated 90 s on the last band: the order wraps to the first" "6g" "$(cat "$BF")"
+echo 'STA_BAND_WAIT=30' > "$T/confd"
+sed -i 's/^staband 5gl /staband 6g /' "$P"; GT_BE98_NOW=9100 run bandstep bcawl0; GT_BE98_NOW=9130 run bandstep bcawl0
+check "STA_BAND_WAIT=30 (conf.d): moves after 30 s" "5gh" "$(cat "$BF")"
+: > "$T/confd"
+printf 'station 6g bcawl0 %s/sta.conf x -\n' "$T" > "$P"
+GT_BE98_NOW=9200 run bandstep bcawl0
+check "no staband line (fallback= removed): the band state and the choice forgotten, band exit 1" "no no 1" \
+	"$([ -f "$S/band" ] && echo yes || echo no) $([ -f "$BF" ] && echo yes || echo no) $(run band; echo $rc)"
+rm -f "$T/signal-bcawl0"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
