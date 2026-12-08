@@ -100,8 +100,37 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH),y)
 GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS = BCA_BENCH_CFLAGS=-DBCA_BENCH_PARAMS
 endif
 # the MLO build (driver/Makefile `mlo`): one multi-radio wiphy, the MLO group on, the shipped parameter set
+# the single-radio build's options (no BCA_MLO_CFLAGS), taken before the MLO flag is added
+GT_BE98_OPEN_WIFI_SINGLE_MAKE_OPTS := $(GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS)
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO),y)
 GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS += BCA_MLO_CFLAGS=-DBCA_MLO_BUILD
+
+# [STA-MLO-MEMBER] The MLO image also carries the single-radio build, as
+# /usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko: gt-be98-wifi loads it
+# (insmod) when the network list has no AP MLD (no mld_ap=1). The firmware's
+# MLO group membership is fixed at firmware download (the MLO build's TLV),
+# and a STATION on a member radio (5 GHz-high, 6 GHz) finds no network
+# there (open-wifi docs/STA-CLIENT-2026-12-07.md section 7, bench S0
+# 11-27: the same station with no TLV joins). So a client Wi-Fi bridge on
+# 5gh/6g needs the single-radio build; an AP MLD needs the MLO one.
+define GT_BE98_OPEN_WIFI_SINGLE_COPY
+	rm -rf $(@D)/driver-single
+	cp -a $(@D)/driver $(@D)/driver-single
+endef
+GT_BE98_OPEN_WIFI_PRE_BUILD_HOOKS += GT_BE98_OPEN_WIFI_SINGLE_COPY
+
+define GT_BE98_OPEN_WIFI_SINGLE_BUILD
+	$(LINUX_MAKE_ENV) $(MAKE) -C $(LINUX_DIR) $(LINUX_MAKE_FLAGS) \
+		$(GT_BE98_OPEN_WIFI_SINGLE_MAKE_OPTS) \
+		PWD=$(@D)/driver-single M=$(@D)/driver-single modules
+endef
+GT_BE98_OPEN_WIFI_POST_BUILD_HOOKS += GT_BE98_OPEN_WIFI_SINGLE_BUILD
+
+define GT_BE98_OPEN_WIFI_SINGLE_INSTALL
+	$(INSTALL) -D -m 0644 $(@D)/driver-single/bca_pcie_ipc.ko \
+		$(TARGET_DIR)/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko
+endef
+GT_BE98_OPEN_WIFI_POST_INSTALL_TARGET_HOOKS += GT_BE98_OPEN_WIFI_SINGLE_INSTALL
 endif
 
 # bca_barpeek.ko (bench builds only) is a reverse-engineering tool: never ship

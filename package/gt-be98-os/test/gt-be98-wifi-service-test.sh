@@ -486,6 +486,19 @@ check "station off: no station, no vif" "|" "$(cat "$T/run/gt-be98-wifi/stations
 check "station only: hostapd stopped, the station up" "0 stop sta up bcawl0" "$rc $(tail -n1 "$T/daemon") $(tr '\n' '|' < "$T/seq" | grep -o 'sta up bcawl0')"
 ( stop_hostapd ) >> "$T/out" 2>&1
 check "stop: the station down, routing undone" "down bcawl0 unroute" "$(grep -E '^(down|unroute)' "$T/stalog" | tail -n2 | cut -d' ' -f1,2 | tr '\n' ' ' | sed 's/ *$//')"
+# the client Wi-Fi's band order (station fallback=): the band gt-be98-wifi-sta chose ($STATE/sta-band, generator -Y)
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'fallback=2g\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+: > "$T/seq"; apply
+check "fallback=2g: the station on its station= band, the plan's band order" "0 bcawl0 staband 5gl 5gl,2g" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 2g > "$T/run/gt-be98-wifi/sta-band"; : > "$T/seq"; apply
+check "sta-band 2g: the 5gl station down first, the station up on bcawl3, staband 2g" "0 yes yes bcawl3 staband 2g 5gl,2g" \
+	"$rc $(grep -q 'sta down bcawl0' "$T/seq" && echo yes || echo no) $(grep -q 'sta up bcawl3' "$T/seq" && echo yes || echo no) $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 6g > "$T/run/gt-be98-wifi/sta-band"; apply
+check "sta-band 6g (not in the order): the station= band, warned" "0 bcawl0 yes" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep -q -- '-Y 6g: not a band of the station' "$T/out" && echo yes || echo no)"
+( stop_hostapd ) >> "$T/out" 2>&1
+check "stop: the band choice forgotten (a start begins on the station= band)" "no" "$([ -f "$T/run/gt-be98-wifi/sta-band" ] && echo yes || echo no)"
 : > "$T/nets"; apply
 
 # 18. beacon protection: the radios whose driver advertises it (iw phy info
@@ -1187,6 +1200,37 @@ rc stop; rm -f "$T/run/gt-be98-wifi/mlo.members"; touch "$T/loaded"; : > "$T/mod
 check "3LINK: start on a module loaded without a record (2 members), mld_2g=1: unloaded and loaded with the file" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|3" \
 	"$(tr '\n' '|' < "$T/modlog")$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
 rc stop; rm -f "$MLO_MEMBERS_FILE" "$T/run/gt-be98-wifi/mlo.members"; hap_down_all
+# [STA-MLO-MEMBER] an MLO image carries the single-radio build too: it is loaded for a list without an AP
+# MLD (a station on 5gh/6g finds networks there), the MLO build for a list with one; a list that moves across
+# that line reloads the module. Fakes: srcversion SINGLE (KO_SINGLE) / MLO (modprobe)
+KO_SINGLE="$T/single.ko"; SYSMOD="$T/sysmod"; : > "$KO_SINGLE"; mkdir -p "$SYSMOD/bca_pcie_ipc"
+modinfo() { [ "$1 $2 $3" = "-F srcversion $KO_SINGLE" ] && echo SINGLE; return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; echo SINGLE > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+rc stop; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; touch "$T/loaded"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc start
+check "KO choice: start, the MLO build loaded, no AP MLD in the list: unloaded, the single-radio build loaded (insmod), said" \
+	"0 started|rmmod bca_pcie_ipc|insmod $KO_SINGLE|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'not the build the network list needs' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: a reload, same list: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprobe), said" \
+	"0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
+check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W
+rc stop; unset WIFI_KO; WIFI_BENCH_STA_MLO="$T/stamlo.ko"; : > "$WIFI_BENCH_STA_MLO"; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=password9\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rc start
+check "BENCH STA-MLO: the TEST module loaded (insmod), the generator said -W" "insmod $T/stamlo.ko|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+rm -f "$WIFI_BENCH_STA_MLO"; rc stop; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"; rc start
+check "BENCH STA-MLO: the file missing: ignored, warned, no -W" "yes|no" \
+	"$(grep -q 'WIFI_BENCH_STA_MLO .*no such file' "$T/out" && echo yes || echo no)|$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+unset WIFI_BENCH_STA_MLO
+rc stop; unset WIFI_KO; unset -f modinfo insmod; KO_SINGLE="$T/none.ko"; rm -rf "$SYSMOD"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
 wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
 hap_down_all; : > "$T/iplog"
