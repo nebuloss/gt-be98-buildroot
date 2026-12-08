@@ -174,6 +174,12 @@
 # LED is off (WIFI_LEDS_OFF="bcawlN ..."); gt-be98-leds reads it, and is run
 # after every start and reload.
 #
+# TX power (txpower=N of a radio in the list, plan line "txpower <band>
+# <dev> <dBm>"): `iw dev <dev> set txpower limit <N*100>` after every start
+# and reload (open-wifi .set_tx_power: the firmware qtxpower, still clamped
+# by the regulatory limits); $STATE/txpower lists the radios set, and a
+# radio no longer listed goes back to `auto` (the firmware's own target).
+#
 # Station (Wi-Fi uplink, client mode: a station= block of the list): the
 # radio's netdev bcawlN becomes a STATION run by wpa_supplicant (the
 # firmware's AP+STA model: the station is bsscfg 0, the APs are
@@ -1501,6 +1507,36 @@ write_leds() {
 
 leds_apply() { [ -x /usr/sbin/gt-be98-leds ] && /usr/sbin/gt-be98-leds apply > /dev/null 2>&1; }
 
+# the TX power ceilings of the plan (txpower=N); a radio set before and no
+# longer listed goes back to auto
+txp_apply() {
+	local t b d v rc=0
+	mkdir -p "$STATE"
+	: > "$STATE/txpower.new"
+	while read -r t b d v; do
+		[ "$t" = txpower ] || continue
+		case "$d" in bcawl[0-9]) ;; *) continue ;; esac
+		case "$v" in ''|*[!0-9]*) continue ;; esac
+		if iw dev "$d" set txpower limit "$((v * 100))"; then
+			einfo "TX power $d ($b): at most $v dBm"
+			echo "$d" >> "$STATE/txpower.new"
+		else
+			eerror "TX power $d ($b): set $v dBm failed"
+			rc=1
+		fi
+	done <<-EOF
+	$(awk '$1 == "txpower"' "$STATE/gen/plan" 2>/dev/null)
+	EOF
+	# shellcheck disable=SC2013 # one validated name per line
+	for d in $(cat "$STATE/txpower" 2>/dev/null); do
+		case "$d" in bcawl[0-9]) ;; *) continue ;; esac
+		grep -qx "$d" "$STATE/txpower.new" && continue
+		iw dev "$d" set txpower auto && einfo "TX power $d: auto"
+	done
+	mv -f "$STATE/txpower.new" "$STATE/txpower"
+	return $rc
+}
+
 # the effective L2 settings, for gt-be98-netguard
 write_l2() {
 	local vl is ib
@@ -1994,6 +2030,7 @@ apply_hostapd() {
 		"$WIFI_STA" route || rc=1
 		sta_mon_apply
 		mon_apply || rc=1
+		txp_apply || rc=1
 		members_up
 		ids_prune "$(ids_want "")"
 		mesh_apply || rc=1
@@ -2093,6 +2130,7 @@ apply_hostapd() {
 	sta_mon_apply
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1
+	txp_apply || rc=1
 	members_up
 	ids_prune "$(ids_want "$want")"
 	mesh_apply || rc=1

@@ -360,6 +360,15 @@
 #     led=0|1                       the radio's LED (gt-be98-leds): default
 #                                   1 (radio up + traffic), 0 off; a led
 #                                   line per radio in the plan
+#     txpower=auto|1..31            the radio's TX power ceiling in dBm
+#                                   (open-wifi .set_tx_power -> firmware
+#                                   qtxpower; the firmware still clamps it
+#                                   by its regulatory limits, and the
+#                                   driver by the channel's): default auto
+#                                   (the firmware's own target); a value
+#                                   gives a plan line "txpower <band>
+#                                   <dev> <dBm>", applied by the service
+#                                   (iw dev <dev> set txpower limit)
 #   network=ID                      1..99999: one SSID (its BSS on each
 #                                   radio of bands=); its bridge is its
 #                                   network's (vlan=, -L), else brwifiID
@@ -874,6 +883,7 @@
 #                                               OUTDIR/accept-<ifname>)
 #   monitor <band> <dev> <MHz> <width> <centre MHz>   (monitor=1 radios)
 #   led <band> <dev> 0|1                       (every radio of -d)
+#   txpower <band> <dev> <dBm>                 (a radio with txpower=N)
 #   kv <id> <steer 0|1>                        (kv=1 networks on >= 1 radio,
 #                                               KV=1 only: gt-be98-wifi-steer)
 #   skipped <id>                               (-S: a network left out, see -S)
@@ -992,6 +1002,8 @@ features() {
 	feature zwdfs 1
 	feature monitor 1
 	feature led 1
+	feature txpower 1
+	txpower 1 31
 	feature punct 1
 	feature mbssid 1
 	feature bssid 1
@@ -1694,6 +1706,9 @@ cur == "r" {
 	else if (k == "zwdfs" && (v == "0" || v == "1")) rzw[cr] = v + 0
 	else if (k == "monitor" && (v == "0" || v == "1")) rmon[cr] = v + 0
 	else if (k == "led" && (v == "0" || v == "1")) rled[cr] = v + 0
+	# txpower=auto|1..31 dBm: auto (the default) writes no plan line
+	else if (k == "txpower" && v == "auto") delete rtxp[cr]
+	else if (k == "txpower" && v ~ /^[1-9][0-9]?$/ && v + 0 <= 31) rtxp[cr] = v + 0
 	# [WIFI7] punct=0xHHHH (hostapd punct_bitmap), mbssid=0|1 (6g, hostapd mbssid)
 	else if (k == "punct" && v ~ /^0x[0-9a-fA-F]{1,4}$/) rpunct[cr] = hexval(substr(v, 3))
 	else if (k == "mbssid" && (v == "0" || v == "1")) rmbs[cr] = v + 0
@@ -2798,6 +2813,7 @@ END {
 		if (ismon[b]) print "monitor " b " " dev[b] " " freq(b, rch[b]) " " rw[b] " " cfreq(b, rch[b], rw[b]) > plan
 	}
 	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (b in dev) print "led " b " " dev[b] " " rled[b] > plan }
+	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if ((b in dev) && (b in rtxp)) print "txpower " b " " dev[b] " " rtxp[b] > plan }
 	close(plan)
 	printf "%s", sch > (out "/sched")
 	close(out "/sched")
@@ -2848,7 +2864,7 @@ while read -r t a b c d e f g h; do
 	station) # station <band> <dev> <conf> <first AP ifname or ->
 		echo "station $a $b $c $(sum "$c") $d" >> "$OUT/plan" ;;
 	monitor) echo "$t $a $b $c $d $e" >> "$OUT/plan" ;;
-	led)	echo "$t $a $b $c" >> "$OUT/plan" ;;
+	led|txpower) echo "$t $a $b $c" >> "$OUT/plan" ;;
 	skipped) echo "$t $a" >> "$OUT/plan" ;;
 	kv)	echo "$t $a $b" >> "$OUT/plan" ;;
 	esac
