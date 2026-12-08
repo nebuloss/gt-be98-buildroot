@@ -552,6 +552,17 @@
 #                                   pairs (DSCP 0..63, UP 0..7) then 8
 #                                   low,high ranges for UP 0..7 (0..63,
 #                                   low <= high, or 255,255 = unused)
+#     mscs=0|1                      1: the BSS offers MSCS (Wi-Fi QoS
+#                                   Management, mirrored stream
+#                                   classification: a station asks the AP
+#                                   to send each flow's replies at the user
+#                                   priority it uses for that flow). Written
+#                                   as hostapd ext_capa (Extended
+#                                   Capabilities bit 85), which open-wifi
+#                                   reads to enable it; BENCH builds of the
+#                                   driver only until tested (a shipped
+#                                   driver logs it and leaves it off).
+#                                   Default 0
 #     twt=0|1                       network level: refused (-F: feature
 #                                   twt 0). TWT is radio-wide in hostapd
 #                                   (radio twt=, feature twt_responder)
@@ -1026,6 +1037,7 @@ features() {
 	feature station_roam 1
 	feature qos_map 1
 	feature wmm 1
+	feature mscs 1
 	EOF
 	echo "feature mlo $(mlo_cap)"
 	echo "feature mlo_2g $(mlo2g_cap)"
@@ -1782,6 +1794,8 @@ cur == "n" {
 	else if (k == "qos_map" && v == "off") delete qmap[ci]
 	else if (k == "qos_map" && v == "rfc8325") qmap[ci] = QMAP8325
 	else if (k == "qos_map" && qmapok(v)) qmap[ci] = v
+	# [MSCS] mirrored stream classification: hostapd ext_capa bit 85, the driver enables it
+	else if (k == "mscs" && (v == "0" || v == "1")) mscs[ci] = v + 0
 	else if (k == "schedule" && (v == "" || schedok(v))) nsch[ci] = v
 	else if (k == "airtime_weight" && isnum(v) && v + 0 >= 1 && v + 0 <= 1000) aw[ci] = v + 0
 	else if (k == "airtime_limit" && (v == "0" || v == "1")) alim[ci] = v + 0
@@ -1794,7 +1808,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|steer|max_clients|qos_map|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|steer|max_clients|qos_map|mscs|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2618,6 +2632,9 @@ END {
 			if (iso[i]) print "ap_isolate=1" > f
 			# [QOS] the QoS Map Set (open-wifi carries it to the association response of the firmware)
 			if (i in qmap) print "qos_map_set=" qmap[i] > f
+			# [MSCS] Extended Capabilities bit 85 (octet 10, 0x20): open-wifi enables MSCS on a BSS whose
+			# element carries it (the firmware composes the element on the air; hostapd has no MSCS key)
+			if (mscs[i]) print "ext_capa=0000000000000000000020" > f
 			# 4-address clients: their AP_VLAN into the network bridge
 			if (wds[i] && !bh[i]) { print "multi_ap=3" > f; print "wds_sta=1" > f; print "wds_bridge=" br > f }
 			if (maxc[i] != "") print "max_num_sta=" maxc[i] > f
