@@ -1769,10 +1769,27 @@ gen "$T/s1b" -T '1 12:00'
 check "office back on Monday: same slot and BSSID" "bcawl3-1 1 2 1 $b_office" "$(plan_bss | grep '^bcawl3-1 ' | cut -d' ' -f1-4) $(bssid_of bcawl3-1)"
 bssid_rules "schedules"
 conf_ok "schedules"
-# the anchor scheduled off while another network runs: promotion (one restart)
+# [wifisched] the anchor scheduled off while another network runs: PARKED
+# (kept as slot 0, a park line: the service stops that BSS alone), never
+# promoted (a promotion restarts the radio, twice)
 { net 1 a sae password1 2g 1; printf 'schedule=daily@08:00-20:00\n'; net 2 b sae password2 2g 2; } > "$T/s3"
 rm -f "$T/slots"; gen "$T/s3"; gen "$T/s3" -T '3 21:00'
-check "anchor off at night: b promoted to slot 0 (radio address)" "bcawl3 0 2 0" "$(plan_bss | cut -d' ' -f1-4)"
+check "anchor off at night: parked as slot 0, b keeps slot 1" "bcawl3 0 1 0|bcawl3-1 1 2 1|park 2g bcawl3 bcawl3 1|net 1 off" \
+	"$(plan_bss | cut -d' ' -f1-4 | tr '\n' '|')$(grep '^park ' "$T/o/plan")|$(cat "$T/o/sched")"
+gen "$T/s3" -T '3 21:00'
+check "anchor parked: the same configs as when on (no radio change)" "$(cat "$T/o/hostapd-bcawl3.conf" | sha256sum)" "$(gen "$T/s3" -T '3 12:00'; cat "$T/o/hostapd-bcawl3.conf" | sha256sum)"
+# with a station on the radio, or alone: no park
+{ net 1 a sae password1 2g 1; printf 'schedule=daily@08:00-20:00\n'; } > "$T/s3b"
+rm -f "$T/slots"; gen "$T/s3b"; gen "$T/s3b" -T '3 21:00'
+check "the radio's only network off: not parked, no BSS" "0|" "$(grep -c '^park ' "$T/o/plan")|$(plan_bss)"
+# schedule_default: the state without a trusted time (no -T)
+{ net 1 a sae password1 2g 1; printf 'schedule=daily@08:00-20:00\nschedule_default=off\n'; net 2 b sae password2 2g 2; } > "$T/s3c"
+rm -f "$T/slots"; gen "$T/s3c" -T '3 12:00'; gen "$T/s3c"
+check "schedule_default=off, no time: off (parked)" "net 1 off|park 2g bcawl3 bcawl3 1" "$(cat "$T/o/sched")|$(grep '^park ' "$T/o/plan")"
+gen "$T/s3c" -T '3 12:00'
+check "schedule_default=off, time known, in window: on" "net 1 on|" "$(cat "$T/o/sched")|$(grep '^park ' "$T/o/plan")"
+{ net 1 a sae password1 2g 1; printf 'schedule=daily@08:00-20:00\nschedule_default=maybe\n'; } > "$T/s3d"
+gen "$T/s3d"; check "schedule_default=maybe: refused" "yes" "$(grep -q 'schedule_default=maybe refused' "$T/err" && echo yes || echo no)"
 # the limit counts the networks that are off
 for i in 1 2 3 4 5; do net $i n$i sae password$i 2g $i; [ $i = 5 ] && printf 'schedule=mon@08:00-09:00\n'; done > "$T/r"
 gen "$T/r" -T '2 12:00'; check "5 networks on a 4-BSS radio, one scheduled off: still refused" "1 yes" "$? $(grep -q 'at most 4 per radio' "$T/err" && echo yes || echo no)"

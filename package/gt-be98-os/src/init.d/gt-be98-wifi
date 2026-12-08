@@ -53,9 +53,12 @@
 #
 # Schedules (schedule= of a network or radio in the list): the list is
 # rendered for the current local time (gt-be98-wifi-sched now: only with a
-# synchronised clock, else every schedule counts as on), so a network or
-# radio outside its windows is simply not in the plan; the reload above
-# removes and adds its BSSes. The daemon gt-be98-wifi-sched (started and
+# synchronised clock, else each schedule takes its schedule_default, on by
+# default), so a network or radio outside its windows is simply not in the
+# plan; the reload above removes and adds its BSSes. A network that is its
+# radio's first BSS while another network of the radio runs is PARKED
+# instead (plan park line, park_apply): its BSS alone is stopped (STOP_AP,
+# hostapd patch 0012) and started again (UPDATE_BEACON), never the radio. The daemon gt-be98-wifi-sched (started and
 # stopped with this service, pid /run/gt-be98-wifi-sched.pid) checks at
 # every minute boundary and reloads when the schedule state changed.
 # WIFI_SCHED_TZ (same files): the schedules' POSIX TZ string, empty = UTC.
@@ -1472,7 +1475,7 @@ gen_networks() {
 	# the schedules are read at the current local time, if it can be trusted
 	if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
 		now=$("$WIFI_SCHED" now 2>/dev/null) ||
-			ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, every scheduled network and radio runs"
+			ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
 	fi
 	macs=$(radio_macs)
 	wifi_max_bss
@@ -2322,6 +2325,61 @@ sched_start() {
 		--exec "$WIFI_SCHED" -- run
 }
 
+# [wifisched] hostapd's control socket of BSS $1
+hap_bss() {
+	local i=$1
+	shift
+	hostapd_cli -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -i "$i" "$@" 2>&1
+}
+
+# [wifisched] THE PARKED ANCHORS (plan: park <band> <dev> <ifname> <id>): a
+# network scheduled off that is its radio's first BSS while another network
+# of the radio runs. Its BSS stops ALONE: every station deauthenticated
+# (hostapd's own kick, the PMF order of the driver), then STOP_AP (hostapd
+# patch 0012: it stays stopped until UPDATE_BEACON). The radio, its other
+# BSSes and their clients are not touched (a REMOVE of a first BSS removes
+# the whole radio). Run after every apply: a radio restarted since starts
+# the BSS again, so a parked BSS is parked again (STOP_AP of a BSS not
+# beaconing answers FAIL: harmless). A BSS that left the park list and still
+# runs is started again (UPDATE_BEACON) and its group key re-installed
+# (REKEY_GTK: the driver's stop_ap set the BSS's wsec to 0; an open BSS
+# answers FAIL, harmless). $STATE/parked: what is parked now.
+park_apply() {
+	local plan="$STATE/gen/plan" want='' was live i m n
+	[ -f "$plan" ] && want=$(awk '$1 == "park" { printf "%s ", $4 }' "$plan")
+	was=$(cat "$STATE/parked" 2>/dev/null)
+	live=$(hap_live)
+	for i in $want; do
+		in_list "$live" "$i" || continue
+		n=0
+		for m in $(hap_bss "$i" list_sta | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'); do
+			hap_bss "$i" deauthenticate "$m" reason=3 > /dev/null
+			n=$((n + 1))
+		done
+		if ! in_list " $was " "$i"; then
+			slog "schedule: BSS $i parked (its network is off; the radio's first BSS: stopped alone, $n client(s) deauthenticated)"
+			einfo "hostapd: BSS $i parked (scheduled off)"
+		fi
+		hap_bss "$i" STOP_AP > /dev/null
+	done
+	for i in $was; do
+		in_list " $want " "$i" && continue
+		in_list "$live" "$i" || continue
+		if [ "$(hap_bss "$i" UPDATE_BEACON | tail -n1)" = OK ]; then
+			hap_bss "$i" REKEY_GTK > /dev/null
+			slog "schedule: BSS $i unparked (its network is on again)"
+			einfo "hostapd: BSS $i started again (schedule)"
+		else
+			# hostapd's park mark is cleared even so: its next beacon
+			# update (any) starts it; reported, never retried in a loop
+			ewarn "hostapd: BSS $i: UPDATE_BEACON failed: it stays stopped until its next beacon update or a restart of its radio"
+			slog "schedule: BSS $i: UPDATE_BEACON failed (still stopped)"
+		fi
+	done
+	mkdir -p "$STATE"
+	echo "$want" > "$STATE/parked"
+}
+
 sched_stop() {
 	[ -f "$SCHED_PID" ] || return 0
 	start-stop-daemon --stop --pidfile "$SCHED_PID" --retry TERM/5/KILL/2 > /dev/null 2>&1
@@ -2553,8 +2611,10 @@ start() {
 		# [MLO-REBIND-FUTILE] the driver's dead-member messages so far (gt-be98-wifi-reprobe)
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
+	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
+	park_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
 		# run stop, so nothing of it may stay running
@@ -2640,6 +2700,7 @@ reload() {
 	fi
 	apply_hostapd
 	rc=$?
+	park_apply
 	sched_start
 	reprobe_start
 	steer_apply	# a kv network added or gone
@@ -2733,6 +2794,7 @@ status() {
 		rc=1
 	done
 	[ -s "$STATE/gen/sched" ] && einfo "schedules: $(tr '\n' ' ' < "$STATE/gen/sched")"
+	[ -n "$(tr -d ' \n' < "$STATE/parked" 2>/dev/null)" ] && einfo "parked (scheduled off, the radio's first BSS stopped alone): $(cat "$STATE/parked")"
 	live=$(hap_live)
 	for p in "$STATE"/applied/*; do
 		[ -f "$p" ] || continue
