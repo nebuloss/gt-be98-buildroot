@@ -1665,6 +1665,13 @@ function rmeet(a, s,    t, u, n, j, in_s) {
 	n = split(a, t, " "); for (j = 1; j <= n; j++) if (t[j] in in_s) return 1
 	return 0
 }
+# the rates of space list A that are in space list S, space-separated
+function rint(a, s,    t, u, n, j, in_s, o) {
+	n = split(s, u, " "); for (j = 1; j <= n; j++) in_s[u[j]] = 1
+	n = split(a, t, " "); o = ""
+	for (j = 1; j <= n; j++) if (t[j] in in_s) o = o (o == "" ? "" : " ") t[j]
+	return o
+}
 # the supported_rates / basic_rates / beacon_rate lines of network i on band b (header no_11b=)
 function ratelines(i, b, f,    nb, sup, bas, esup, ebas, nm) {
 	nb = (b == "2g" && n11b[i])
@@ -1673,7 +1680,7 @@ function ratelines(i, b, f,    nb, sup, bas, esup, ebas, nm) {
 	esup = (sup != "") ? sup : (b == "2g" ? "10 20 55 110 60 90 120 180 240 360 480 540" : "60 90 120 180 240 360 480 540")
 	ebas = (bas != "") ? bas : (b == "2g" && !nb ? "10 20 55 110" : "60 120 240")
 	# the 11g default basic set of hostapd is all 11b: none of it is in an OFDM-only set
-	if (bas == "" && !rmeet(ebas, esup)) ebas = "60 120 240"
+	if (bas == "" && !rmeet(ebas, esup)) ebas = rint("60 120 240", esup)
 	nm = (bh[i] ? "backhaul" : "network " net[i]) " on " b
 	if ((srate[i] != "" && sup == "") || !rmeet(ebas, esup)) {
 		warn(nm ": no basic rate among its supported rates: supported_rates / basic_rates left to hostapd")
@@ -3569,6 +3576,7 @@ while read -r t a b c d e f g h; do
 	skipped) echo "$t $a" >> "$OUT/plan" ;;
 	kv)	echo "$t $a $b" >> "$OUT/plan" ;;
 	rate)	echo "$t $a $b $c" >> "$OUT/plan" ;;
+	minrssi) echo "$t $a $b" >> "$OUT/plan" ;;	# [RATES] minrssi <ifname> <dBm>
 	ratesta) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	park)	echo "$t $a $b $c $d" >> "$OUT/plan" ;;	# [wifisched] park <band> <dev> <ifname> <id>
 	esac
