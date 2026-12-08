@@ -142,7 +142,7 @@
 #       station_security <modes>, max_clients <min> <max>) and exit. The web
 #       UI reads it: a feature another change adds to the generator shows up
 #       there by itself. Radio keys: feature he (ax=), eht (be=),
-#       twt_responder (twt=), zwdfs, monitor, led; feature station (station= blocks), routed
+#       twt_responder (twt=), spr (spr_*=), zwdfs, monitor, led; feature station (station= blocks), routed
 #       (routed= networks); feature mesh (the backhaul= block: the mesh root,
 #       and station trunk=1: the mesh leaf; buildroot docs/MESH-BACKHAUL-
 #       DESIGN.md §3.4 C0); feature wds (the network key wds=: 4-address clients);
@@ -327,6 +327,35 @@
 #                                   default; 0 writes he_twt_responder=0.
 #                                   Acts only with HE (hostapd advertises
 #                                   TWT with HE only)
+#     spr_ctrl=0..31                HE spatial reuse (hostapd he_spr_*):
+#                                   the SR Control field, a sum of 1 PSR
+#                                   disallowed, 2 non-SRG OBSS-PD SR
+#                                   disallowed, 4 non-SRG offset present
+#                                   (needs spr_nsrg=), 8 SRG information
+#                                   present (needs spr_srg_min=/max=),
+#                                   16 HESIGA SR value 15 allowed.
+#                                   Default 0: no element, hostapd silent
+#                                   (the driver keeps stock's own OBSS-PD
+#                                   SR, open-wifi TWT-SR). Non-zero writes
+#                                   he_spr_sr_control: hostapd beacons the
+#                                   Spatial Reuse Parameter Set and the
+#                                   driver applies the same thresholds to
+#                                   the radio itself. Acts only with HE:
+#                                   ignored with a warning when ax=0
+#     spr_nsrg=0..20                non-SRG OBSS PD max offset, dB above
+#                                   -82 dBm (he_spr_non_srg_obss_pd_max_
+#                                   offset); only with spr_ctrl 4
+#     spr_srg_min=0..20             SRG OBSS PD min / max offset, dB above
+#     spr_srg_max=0..20             -82 dBm, min <= max; only with
+#                                   spr_ctrl 8 (both needed then)
+#     spr_srg_colors=N,N,...        SRG BSS colour bitmap / partial BSSID
+#     spr_srg_bssid=N,N,...         bitmap: values 0..63 (hostapd
+#                                   he_spr_srg_bss_colors / _partial_
+#                                   bssid); optional, only with spr_ctrl 8.
+#                                   (he_twt_required is not offered: the
+#                                   firmware renders the HE Operation and
+#                                   cannot set TWT Required, open-wifi
+#                                   TWT-SR §3)
 #     zwdfs=0|1                     5gl/5gh: zero-wait DFS, hostapd
 #                                   enable_background_radar=1 (the driver
 #                                   runs the CAC of a DFS channel= in the
@@ -1094,6 +1123,7 @@ features() {
 	feature he 1
 	feature eht 1
 	feature twt_responder 1
+	feature spr 1
 	feature zwdfs 1
 	feature monitor 1
 	feature led 1
@@ -1395,6 +1425,16 @@ function chw5(w) { return w == 160 ? 2 : w == 80 ? 1 : 0 }
 function c5(ch, w) { return w == 160 ? vht160(ch) : vht80(ch) }
 # [WIFI7] a hex string (no 0x) as a number
 function hexval(h,    i, n) { n = 0; h = tolower(h); for (i = 1; i <= length(h); i++) n = n * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return n }
+# [TWT-SR] an SRG list "N,N ..." (0..63) in the space-separated form of hostapd; "x" when invalid
+function srglist(v,    t, n, i, o) {
+	n = split(v, t, /[ \t,]+/); o = ""
+	for (i = 1; i <= n; i++) {
+		if (t[i] == "") continue
+		if (t[i] !~ /^[0-9]+$/ || t[i] + 0 > 63) return "x"
+		o = o (o == "" ? "" : " ") (t[i] + 0)
+	}
+	return o == "" ? "x" : o
+}
 # [WIFI7-PUNCT] why punct_bitmap pm cannot run on radio b, channel ch, width w
 # ("" when it can). The driver advertises puncturing on EHT radios; the
 # firmware (eht dissubchan) validates the bitmap against the chanspec and
@@ -1825,6 +1865,13 @@ cur == "r" {
 	else if (k == "ax" && (v == "0" || v == "1")) rax[cr] = v + 0
 	else if (k == "be" && (v == "0" || v == "1")) rbe[cr] = v + 0
 	else if (k == "twt" && (v == "0" || v == "1")) rtwt[cr] = v + 0
+	# [TWT-SR] HE spatial reuse (hostapd he_spr_*): numbers, checked per radio in END
+	else if (k == "spr_ctrl" && v ~ /^[0-9]+$/ && v + 0 <= 31) rsprc[cr] = v + 0
+	else if (k == "spr_nsrg" && v ~ /^[0-9]+$/ && v + 0 <= 20) rsprn[cr] = v + 0
+	else if (k == "spr_srg_min" && v ~ /^[0-9]+$/ && v + 0 <= 20) rsprlo[cr] = v + 0
+	else if (k == "spr_srg_max" && v ~ /^[0-9]+$/ && v + 0 <= 20) rsprhi[cr] = v + 0
+	else if (k == "spr_srg_colors" && srglist(v) != "x") rsprcol[cr] = srglist(v)
+	else if (k == "spr_srg_bssid" && srglist(v) != "x") rsprpb[cr] = srglist(v)
 	else if (k == "zwdfs" && (v == "0" || v == "1")) rzw[cr] = v + 0
 	else if (k == "monitor" && (v == "0" || v == "1")) rmon[cr] = v + 0
 	else if (k == "led" && (v == "0" || v == "1")) rled[cr] = v + 0
@@ -2248,6 +2295,16 @@ END {
 		if (!(b in rax)) rax[b] = 1
 		if ((b in rbe) && rbe[b] == 1 && rax[b] == 0) err("radio " b ": be=1 refused with ax=0 (EHT needs HE)")
 		if (!(b in rbe)) rbe[b] = (b == "2g") ? 0 : rax[b]
+		# [TWT-SR] spatial reuse: each field only with its SR Control bit
+		# (hostapd sends a field only with its bit; the kernel refuses
+		# min > max); a stored set with ax=0 is dropped, never refused
+		c = (b in rsprc) ? rsprc[b] : 0
+		if (int(c / 4) % 2 && !(b in rsprn)) err("radio " b ": spr_ctrl=" c " has 4 (non-SRG offset present): spr_nsrg= needed")
+		if (!(int(c / 4) % 2) && (b in rsprn)) err("radio " b ": spr_nsrg= needs spr_ctrl with 4 (non-SRG offset present)")
+		if (int(c / 8) % 2 && !((b in rsprlo) && (b in rsprhi))) err("radio " b ": spr_ctrl=" c " has 8 (SRG information present): spr_srg_min= and spr_srg_max= needed")
+		if (!(int(c / 8) % 2) && ((b in rsprlo) || (b in rsprhi) || (b in rsprcol) || (b in rsprpb))) err("radio " b ": spr_srg_*= needs spr_ctrl with 8 (SRG information present)")
+		if ((b in rsprlo) && (b in rsprhi) && rsprlo[b] > rsprhi[b]) err("radio " b ": spr_srg_min=" rsprlo[b] " above spr_srg_max=" rsprhi[b])
+		if (c && !rax[b]) { warn("radio " b ": spr_ctrl=" c " ignored with ax=0 (spatial reuse is HE): he_spr_* not written"); rsprc[b] = 0 }
 		if (b in rch) {
 			if (!chans(b, rch[b])) { err("radio " b ": channel " rch[b] " is not a channel of this radio"); continue }
 		} else rch[b] = (b == "2g") ? 6 : (b == "5gl") ? 36 : (b == "5gh") ? 100 : 37
@@ -2678,6 +2735,18 @@ END {
 		if (acs) print "acs_num_scans=2" > hdr
 		# TWT responder: on by hostapd default; rtwt[] holds numbers
 		if (!rtwt[b]) print "he_twt_responder=0" > hdr
+		# [TWT-SR] HE spatial reuse: hostapd beacons the element, the driver
+		# applies it to the radio (open-wifi TWT-SR); rsprc[] holds numbers
+		if (rsprc[b]) {
+			print "he_spr_sr_control=" rsprc[b] > hdr
+			if (b in rsprn) print "he_spr_non_srg_obss_pd_max_offset=" rsprn[b] > hdr
+			if (int(rsprc[b] / 8) % 2) {
+				print "he_spr_srg_obss_pd_min_offset=" rsprlo[b] > hdr
+				print "he_spr_srg_obss_pd_max_offset=" rsprhi[b] > hdr
+				if (b in rsprcol) print "he_spr_srg_bss_colors=" rsprcol[b] > hdr
+				if (b in rsprpb) print "he_spr_srg_partial_bssid=" rsprpb[b] > hdr
+			}
+		}
 		# [WIFI7-PUNCT] static preamble puncturing (hostapd punct_bitmap,
 		# bit 0 = the lowest 20 MHz): checked at the width in force, dropped
 		# with a warning when it cannot run (a stored bitmap must not keep
