@@ -497,6 +497,34 @@ refuse "one station weighted twice" "$T/r"
 { net 1 a sae password1 2g 1; i=0; while [ $i -lt 65 ]; do printf 'airtime_sta_weight=02:00:5e:00:%02x:%02x 5\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/r"
 refuse "65 station weights in one network" "$T/r"
 
+# ---- 10b1. rate limits (rate_down/rate_up/rate_sta -> plan rate/ratesta, per BSS) ----
+plan_rate() { awk '$1 == "rate" || $1 == "ratesta"' "$T/o/plan" | tr '\n' '|' | sed 's/|$//'; }
+{ net 1 a sae password1 "2g 5gl" 1; printf 'rate_down=20000\nrate_up=5000\nrate_sta=02:00:5E:00:53:01 4000 0\nrate_sta=02:00:5e:00:53:02 0 1000\n'
+  net 2 b sae password2 2g 2; } > "$T/rl"
+rm -f "$T/slots"; gen "$T/rl"; check "rate_down/rate_up + two rate_sta: accepted" 0 $?
+check "rate + ratesta lines on each BSS of network 1 (MAC lower case, in order), none for network 2" \
+	"rate bcawl3 20000 5000|ratesta bcawl3 02:00:5e:00:53:01 4000 0|ratesta bcawl3 02:00:5e:00:53:02 0 1000|rate bcawl0 20000 5000|ratesta bcawl0 02:00:5e:00:53:01 4000 0|ratesta bcawl0 02:00:5e:00:53:02 0 1000" \
+	"$(plan_rate)"
+check "rate limits write nothing into hostapd's configs" "" "$(grep -h '^rate' "$T"/o/sec-* "$T"/o/hdr-*)"
+{ net 1 a sae password1 2g 1; printf 'rate_sta=02:00:5e:00:53:01 64 0\n'; } > "$T/rl"
+rm -f "$T/slots"; gen "$T/rl"; check "rate_sta alone (no network cap): accepted" 0 $?
+check "rate_sta alone -> rate line with 0 0, then the station" "rate bcawl3 0 0|ratesta bcawl3 02:00:5e:00:53:01 64 0" "$(plan_rate)"
+{ net 1 a sae password1 2g 1; printf 'rate_down=0\nrate_up=0\n'; } > "$T/rl"
+rm -f "$T/slots"; gen "$T/rl"; check "rate_down=0 rate_up=0: accepted" 0 $?
+check "rate_down=0 rate_up=0 (the string-truth trap): no rate line" "" "$(plan_rate)"
+for v in 63 10000001 x 064 -5; do
+	{ net 1 a sae password1 2g 1; printf 'rate_down=%s\n' "$v"; } > "$T/r"; refuse "rate_down=$v" "$T/r"
+	{ net 1 a sae password1 2g 1; printf 'rate_up=%s\n' "$v"; } > "$T/r"; refuse "rate_up=$v" "$T/r"
+done
+for v in "02:00:5e:00:53:01 0 0" "02:00:5e:00:53:01 63 0" "02:00:5e:00:53:01 100" "03:00:5e:00:53:01 100 100" "02:00:5e:00:53:01 100 100 1"; do
+	{ net 1 a sae password1 2g 1; printf 'rate_sta=%s\n' "$v"; } > "$T/r"; refuse "rate_sta=$v" "$T/r"
+done
+{ net 1 a sae password1 2g 1; printf 'rate_sta=02:00:5e:00:53:01 100 0\nrate_sta=02:00:5E:00:53:01 200 0\n'; } > "$T/r"
+refuse "one station rate-limited twice" "$T/r"
+{ net 1 a sae password1 2g 1; printf 'wds=1\nrate_down=1000\n'; } > "$T/r"; refuse "rate_down on a wds=1 network" "$T/r"
+{ net 1 a sae password1 2g 1; i=0; while [ $i -lt 65 ]; do printf 'rate_sta=02:00:5e:00:%02x:%02x 100 0\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/r"
+refuse "65 rate_sta in one network" "$T/r"
+
 # ---- 10b2. OWE: no PMKSA caching (open-wifi ledger FSEC-N2) ----
 { printf 'network=1\nssid=o\nsecurity=owe\nbands=2g 6g\nvlan=1\n'
   printf 'network=2\nssid=oo\nsecurity=open-owe\nbands=2g 6g\nvlan=2\n'

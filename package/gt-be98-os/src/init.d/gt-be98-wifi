@@ -252,6 +252,21 @@
 # 0.0.0.0 query can win the IGMP querier election against the LAN router's and
 # silence it. The repeated network's bridge never queries (the uplink LAN
 # does). gt-be98-netguard keeps the port flags too.
+# Rate limits (network rate_down/rate_up/rate_sta, gt-be98-wifi-gen; plan
+# lines "rate <ifname> <down> <up>" and "ratesta <ifname> <mac> <down> <up>",
+# kbit/s, 0 = none) are set on each BSS netdev once its BSS runs: the
+# download (to the clients) by an HTB root, class 1:1 = the network's cap
+# (10 Gbit/s when it has none), a class per rate_sta under it (flower
+# dst_mac) and the default class 1:ffff, every leaf fq_codel; the upload by
+# an ingress qdisc: per rate_sta a flower src_mac police that drops what
+# exceeds and lets the rest CONTINUE to the network's police (prio 2, every
+# frame). The open driver offers no frame of a netdev with an ingress hook
+# to the Runner (open-wifi ATF-RATE), and the Runner's download comes back
+# through the root qdisc, so offloaded flows are limited too. What this
+# service set is recorded in $STATE/rate/<ifname> (the plan lines); a
+# netdev whose record matches and whose qdiscs are still there is left
+# alone, one hostapd re-created (qdiscs gone) or whose lines changed is
+# set again, and a netdev no longer listed is cleared. Stop clears them all.
 # Firmware: /lib/firmware/brcm/bca (gt-be98-vendor-firmware).
 # shellcheck disable=SC2034 # read by openrc-run
 description="Open Wi-Fi driver + hostapd (optional)"
@@ -269,6 +284,7 @@ WIFI_STEER=${GT_BE98_WIFI_STEER:-/usr/sbin/gt-be98-wifi-steer}
 WIFI_RFSCAN=${GT_BE98_WIFI_RFSCAN:-/usr/sbin/gt-be98-rfscan}
 WIFI_L2=${GT_BE98_L2:-/usr/sbin/gt-be98-l2}
 WIFI_MESH=${GT_BE98_WIFI_MESH:-/usr/sbin/gt-be98-mesh}
+TC=${GT_BE98_TC:-tc}
 # the network objects (the web UI's list): the bridges of the SSIDs' networks
 NETWORKS_FILE=${GT_BE98_NETWORKS:-/etc/gt-be98-networks.conf}
 # after a reload the wired LAN's VLAN jacks re-resolve their networks (a
@@ -462,6 +478,116 @@ mcast_ports() {
 			[ -e "$SYSNET/$p/brport/multicast_to_unicast" ] &&
 				echo "$f" > "$SYSNET/$p/brport/multicast_to_unicast" 2>/dev/null
 		done
+	done
+	return 0
+}
+
+# ---- rate limits (header; plan: rate / ratesta) ----
+
+# the rate/ratesta lines of the plan for BSS netdev $1
+rate_lines() { awk -v i="$1" '($1 == "rate" || $1 == "ratesta") && $2 == i' "$STATE/gen/plan" 2>/dev/null; }
+
+# the BSS netdevs the plan limits, one per line
+rate_ifs() { awk '$1 == "rate" { print $2 }' "$STATE/gen/plan" 2>/dev/null; }
+
+# the police burst of $1 kbit/s, bytes: 50 ms of it, at least 16000
+rate_burst() { local b=$(($1 * 125 / 20)); [ "$b" -lt 16000 ] && b=16000; echo "$b"; }
+
+# remove what rate_set put on $1 (absent qdiscs are not an error)
+rate_clear() {
+	"$TC" qdisc del dev "$1" root > /dev/null 2>&1
+	"$TC" qdisc del dev "$1" ingress > /dev/null 2>&1
+	rm -f "$STATE/rate/$1"
+}
+
+# the qdiscs of netdev $1 that the lines of rate_set ask for are there
+rate_present() {
+	local q
+	q=$("$TC" qdisc show dev "$1" 2> /dev/null) || return 1
+	if awk '$1 == "rate" && $3 > 0 { f = 1 } $1 == "ratesta" && $4 > 0 { f = 1 } END { exit !f }' "$STATE/rate/$1"; then
+		case "$q" in *"qdisc htb 1: root"*) ;; *) return 1 ;; esac
+	fi
+	if awk '$1 == "rate" && $4 > 0 { f = 1 } $1 == "ratesta" && $5 > 0 { f = 1 } END { exit !f }' "$STATE/rate/$1"; then
+		case "$q" in *"qdisc ingress ffff:"*) ;; *) return 1 ;; esac
+	fi
+	return 0
+}
+
+# set the limits of lines file $2 on netdev $1; 1 when a tc command failed
+rate_set() {
+	local i=$1 f=$2 cap d u n=16 c t m sd su rc=0
+	read -r t _ d u < "$f"
+	if [ "$d" -gt 0 ] || awk '$1 == "ratesta" && $4 > 0 { f = 1 } END { exit !f }' "$f"; then
+		cap=$d; [ "$cap" -gt 0 ] || cap=10000000
+		"$TC" qdisc replace dev "$i" root handle 1: htb default ffff || rc=1
+		"$TC" class add dev "$i" parent 1: classid 1:1 htb rate "${cap}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
+		"$TC" class add dev "$i" parent 1:1 classid 1:ffff htb rate "${cap}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
+		"$TC" qdisc add dev "$i" parent 1:ffff fq_codel || rc=1
+		while read -r t _ m sd su; do
+			[ "$t" = ratesta ] && [ "$sd" -gt 0 ] || continue
+			[ "$sd" -gt "$cap" ] && sd=$cap
+			n=$((n + 1)); c=$(printf '%x' "$n")
+			"$TC" class add dev "$i" parent 1:1 classid "1:$c" htb rate "${sd}kbit" ceil "${sd}kbit" quantum 1514 || rc=1
+			"$TC" qdisc add dev "$i" parent "1:$c" fq_codel || rc=1
+			"$TC" filter add dev "$i" parent 1: protocol all prio 1 flower dst_mac "$m" classid "1:$c" || rc=1
+		done < "$f"
+	fi
+	if [ "$u" -gt 0 ] || awk '$1 == "ratesta" && $5 > 0 { f = 1 } END { exit !f }' "$f"; then
+		"$TC" qdisc add dev "$i" ingress || rc=1
+		while read -r t _ m sd su; do
+			[ "$t" = ratesta ] && [ "$su" -gt 0 ] || continue
+			"$TC" filter add dev "$i" parent ffff: protocol all prio 1 flower src_mac "$m" \
+				action police rate "${su}kbit" burst "$(rate_burst "$su")" conform-exceed drop/continue || rc=1
+		done < "$f"
+		if [ "$u" -gt 0 ]; then
+			"$TC" filter add dev "$i" parent ffff: protocol all prio 2 flower \
+				action police rate "${u}kbit" burst "$(rate_burst "$u")" conform-exceed drop/ok || rc=1
+		fi
+	fi
+	return $rc
+}
+
+# make the BSS netdevs' limits what the plan says (header); 1 when one failed
+rate_apply() {
+	local i rc=0
+	mkdir -p "$STATE/rate"
+	for i in "$STATE"/rate/*; do
+		[ -f "$i" ] || continue
+		i=${i##*/}
+		case " $(rate_ifs | tr '\n' ' ') " in *" $i "*) continue ;; esac
+		if [ -e "$SYSNET/$i" ]; then
+			ebegin "Rate limits off on $i"
+			rate_clear "$i"
+			eend 0
+		fi
+		rm -f "$STATE/rate/$i"
+	done
+	for i in $(rate_ifs); do
+		[ -e "$SYSNET/$i" ] || { rm -f "$STATE/rate/$i"; continue; }
+		rate_lines "$i" > "$STATE/rate/.$i"
+		if cmp -s "$STATE/rate/.$i" "$STATE/rate/$i" && rate_present "$i"; then
+			rm -f "$STATE/rate/.$i"; continue
+		fi
+		rate_clear "$i"
+		ebegin "Rate limits on $i ($(awk '$1 == "rate" { printf "down %s up %s kbit/s", $3, $4 } $1 == "ratesta" { n++ } END { if (n) printf ", %d client(s)", n }' "$STATE/rate/.$i"))"
+		if rate_set "$i" "$STATE/rate/.$i"; then
+			mv -f "$STATE/rate/.$i" "$STATE/rate/$i"; eend 0
+		else
+			# half-set limits are worse than none: cleared, retried on the next apply
+			rate_clear "$i"; rm -f "$STATE/rate/.$i"; eend 1 "tc refused a rate limit on $i (sch_htb/sch_ingress/cls_flower/act_police?)"; rc=1
+		fi
+	done
+	return $rc
+}
+
+# every limit this service set (stop)
+rate_stop() {
+	local i
+	for i in "$STATE"/rate/*; do
+		[ -f "$i" ] || continue
+		i=${i##*/}
+		[ -e "$SYSNET/$i" ] && rate_clear "$i"
+		rm -f "$STATE/rate/$i"
 	done
 	return 0
 }
@@ -1942,6 +2068,7 @@ apply_hostapd() {
 	fi
 	isolate_ports "$brs"
 	mcast_ports "$brs"
+	rate_apply || rc=1
 	# virtual interfaces, VLANs and bridges no longer listed, now that no BSS
 	# uses them
 	vif_prune "${STA_FIRSTS:-}"
@@ -2200,6 +2327,7 @@ orphans_stop() {
 stop_hostapd() {
 	local d
 	stop_legacy
+	rate_stop
 	hap_daemon_stop
 	mesh_stop
 	# the stations after the APs, then their routing and interfaces
