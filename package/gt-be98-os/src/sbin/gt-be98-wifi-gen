@@ -662,6 +662,41 @@
 #                                   as a WPA2-PSK credential). The agent is
 #                                   still admitted to the backhaul BSS only
 #                                   as its leaf= address
+#     dpp=0|1                       Wi-Fi Easy Connect (DPP, lane dpp 12-08),
+#                                   default 0. 1: hostapd is the DPP
+#                                   configurator of this network: a phone
+#                                   that scans the network's DPP QR code
+#                                   (the web UI's Wi-Fi QR page; the URI in
+#                                   /run/gt-be98-wifi/dpp/<id>.uri) or
+#                                   enters its dpp_pkex= code is given the
+#                                   network's credentials. Only security=
+#                                   psk2, psk2sae or sae (not SAE-PK, not a
+#                                   raw 64-hex key except on psk2), not on
+#                                   the MLO network. The bootstrap runs on
+#                                   ONE BSS of the network (2.4 GHz, else
+#                                   5 GHz low, 5 GHz high, 6 GHz): its MAC
+#                                   address and channel are in the URI;
+#                                   every BSS of the network hands out the
+#                                   same configuration. The configurator
+#                                   and bootstrap keys are generated on the
+#                                   box once and kept in /etc/hostapd/dpp
+#                                   (saved with /etc/hostapd), so a printed
+#                                   QR code and every Connector stay valid
+#     dpp_akm=0|1                   with dpp=1 (lane dpp), default 0. 1: the
+#                                   network also runs the DPP AKM (hostapd
+#                                   wpa_key_mgmt ... DPP): an enrollee gets
+#                                   a DPP Connector beside the passphrase
+#                                   (psk-sae-dpp / sae-dpp) and joins with
+#                                   the DPP Network Introduction; the AP
+#                                   signs its own Connector at every start
+#                                   (hostapd patch 0013). Only on psk2sae
+#                                   and sae (hostapd's configurator has no
+#                                   DPP+PSK credential)
+#     dpp_pkex=CODE                 with dpp=1 (lane dpp): a PKEX code (8-64
+#                                   letters and digits) that bootstraps an
+#                                   enrollee without the QR code (hostapd
+#                                   dpp_pkex_add on the bootstrap BSS). A
+#                                   secret: never echoed in an error
 #     steer=0|1                     client steering by 802.11v BSS
 #                                   transition requests (gt-be98-wifi-steer:
 #                                   2.4 GHz -> 5/6 GHz band upgrade of
@@ -1161,6 +1196,13 @@
 #   park <band> <dev> <ifname> <id>            (a scheduled-off network kept as
 #                                               its radio's anchor: the service
 #                                               stops that BSS alone, see Schedules)
+#   dpp <ifname> <id> <conf> <ssid hex> <cred> <akm> <anchor> <pkex|->
+#                                              (a BSS of a dpp=1 network: hostapd's
+#                                               configurator parameters, conf
+#                                               psk|psk-sae|sae|psk-sae-dpp|sae-dpp,
+#                                               cred pass=<hex> or psk=<hex>; akm 1 =
+#                                               sign its own Connector; anchor 1 = the
+#                                               bootstrap (QR URI, PKEX) BSS)
 # and sched (also -Q's output), one line per network/radio that has a
 # schedule, in list/band order: net <id> on|off, radio <band> on|off
 # Exit 1 with the reasons on stderr when the list is refused: then nothing
@@ -1310,6 +1352,7 @@ features() {
 	feature shared_vlan 1
 	acs 2g 5gl 5gh
 	feature wps 1
+	feature dpp 1
 	station_security psk2 psk2sae sae
 	feature station_fallback 1
 	feature station_roam 1
@@ -1569,6 +1612,14 @@ function hexs(s,    i, h) {
 	h = ""
 	for (i = 1; i <= length(s); i++) h = h hex2(ord[substr(s, i, 1)])
 	return h
+}
+# [DPP] the configuration object the configurator of hostapd hands out for network i
+# (dpp_configurator_params conf=sta-<this>)
+function dppconf(i,    s) {
+	s = sec[i]
+	if (s == "psk2") return "psk"
+	if (s == "psk2sae") return dpak[i] ? "psk-sae-dpp" : "psk-sae"
+	return dpak[i] ? "sae-dpp" : "sae"
 }
 # [802.11r] the mobility domain of an SSID: a 16-bit polynomial hash of its bytes,
 # four hex digits (the same SSID gives the same MDID on every radio and every box;
@@ -1987,6 +2038,7 @@ function newnet(v) {
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
+	dpp[ci] = 0; dpak[ci] = 0; dpk[ci] = ""
 }
 k == "network" {
 	if (!isnum(v) || v + 0 < 1 || v + 0 > 99999) { err("line " FNR ": network id 1..99999"); cur = "x"; next }
@@ -2142,6 +2194,10 @@ cur == "n" {
 	else if (k == "kv" && (v == "0" || v == "1")) kv[ci] = v + 0
 	else if (k == "ft" && (v == "0" || v == "1")) ft[ci] = v + 0
 	else if (k == "wps" && (v == "0" || v == "1")) wps[ci] = v + 0
+	# [DPP] Wi-Fi Easy Connect (header dpp=); dpp_pkex is a secret: checked in END
+	else if (k == "dpp" && (v == "0" || v == "1")) dpp[ci] = v + 0
+	else if (k == "dpp_akm" && (v == "0" || v == "1")) dpak[ci] = v + 0
+	else if (k == "dpp_pkex") dpk[ci] = v
 	# [open-wifi MC2UC] airtime: multicast to unicast, proxy ARP / ND, DTIM (the hostapd names)
 	else if (k == "multicast_to_unicast" && (v == "0" || v == "1")) mcu[ci] = v + 0
 	else if (k == "proxy_arp" && (v == "0" || v == "1")) parp[ci] = v + 0
@@ -2182,7 +2238,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2305,6 +2361,22 @@ END {
 			if (s != "psk2" && s != "psk2sae") nerrf(i, tag ": wps=1 refused with security " s ": WPS runs only on psk2 (WPA2) or psk2sae (WPA2/WPA3); WPA3-only, OWE, open and Enterprise networks never run WPS")
 			else if (nb[i] == 1 && ((i, "6g") in hasb)) nerrf(i, tag ": wps=1 refused: the network is on 6 GHz only, which is WPA3-only (no WPS)")
 			if (hid[i]) nerrf(i, tag ": wps=1 refused with hidden=1 (hostapd turns WPS off on a hidden SSID)")
+		}
+		# [DPP] Wi-Fi Easy Connect (header dpp=, dpp_akm=, dpp_pkex=)
+		if (dpp[i]) {
+			if (s != "psk2" && s != "psk2sae" && s != "sae") nerrf(i, tag ": dpp=1 refused with security " s ": the configurator hands out a passphrase (psk2, psk2sae, sae)")
+			else if (sepk[i] != "") nerrf(i, tag ": dpp=1 refused with sae_pk= (an SAE-PK password needs its key, which a DPP configuration object does not carry)")
+			else if (s != "psk2" && ishex64(pass[i])) nerrf(i, tag ": dpp=1 with a raw 64-hex key needs security=psk2 (SAE needs the passphrase)")
+			if (mld[i]) nerrf(i, tag ": dpp=1 refused with mld_ap=1 (the driver carries DPP frames on a plain BSS only)")
+			if (bh[i]) nerrf(i, tag ": dpp=1 refused on the backhaul")
+		}
+		if (dpak[i]) {
+			if (!dpp[i]) nerrf(i, tag ": dpp_akm=1 needs dpp=1")
+			else if (s != "psk2sae" && s != "sae") nerrf(i, tag ": dpp_akm=1 refused with security " s ": the DPP AKM runs beside SAE (psk2sae, sae): the configurator of hostapd has no DPP+PSK credential")
+		}
+		if (dpk[i] != "") {
+			if (!dpp[i]) nerrf(i, tag ": dpp_pkex= needs dpp=1")
+			else if (dpk[i] !~ /^[A-Za-z0-9]+$/ || length(dpk[i]) < 8 || length(dpk[i]) > 64) nerrf(i, tag ": dpp_pkex= must be 8 to 64 letters and digits")
 		}
 		# [open-wifi MC2UC] (header): not on the MLO network (its mld0 transmits per link, unconverted;
 		# proxy ARP there is unmeasured), proxy ARP not with 4-address clients (their AP_VLAN ports
@@ -3242,7 +3314,7 @@ END {
 				# data and group, BIP-GMAC-256 (the driver stamps it as the firmware `bip`)
 				else if (s == "wpa3-eap-192") { print "wpa_key_mgmt=WPA-EAP-SUITE-B-192" > f; print "ieee80211w=2" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
 				# [MLO-SEC] the SAE of an MLD link is H2E only (as sae below): sae_pwe=1 there
-				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK " (ft[i] ? "FT-PSK " : "") "SAE" > f; print "ieee80211w=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
+				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK " (ft[i] ? "FT-PSK " : "") "SAE" (dpak[i] ? " DPP" : "") > f; print "ieee80211w=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
 				# [MLO-SEC] SAE-EXT-KEY (AKM 24, 802.11-2024 12.4): H2E only; groups 19 (P-256) and
 				# 20 (P-384), whose longer key the AKM exists for; the driver maps AKM 24 to the
 				# firmware wpa_auth bit 23 (bca_cfg80211_ap_crypto.c AP AKM table)
@@ -3250,7 +3322,7 @@ END {
 				# sae-ext-only: BIP-GMAC-256 as the group-management cipher (the driver stamps it as the
 				# firmware `bip`, so the beacon RSN element names it as M3 of hostapd does)
 				else if (s == "sae-ext-only") { print "wpa_key_mgmt=SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
-				else { print "wpa_key_mgmt=SAE" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i] || h2e[i] || sepk[i] != "") ? 1 : 2) > f }
+				else { print "wpa_key_mgmt=SAE" (dpak[i] ? " DPP" : "") > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i] || h2e[i] || sepk[i] != "") ? 1 : 2) > f }
 				# 802.11r (ft=1, header): FT-PSK over the air, the PMK-R1 derived
 				# locally from the passphrase; one mobility domain per SSID
 				if (ft[i] && (s == "psk2" || s == "psk2sae")) {
@@ -3315,6 +3387,8 @@ END {
 			}
 			close(f)
 			print "bss " d " " ifn " " k " " id " " mi[b, id] " " a " " br " " out "/bss-" (mlk[i] ? d "-" : "") ifn ".conf" > plan
+			# [DPP] the configurator parameters of the BSS for hostapd (gt-be98-wifi dpp_apply)
+			if (dpp[i] && !mlk[i]) print "dpp " ifn " " id " " dppconf(i) " " hexs(ssid[i]) " " (ishex64(pass[i]) ? "psk=" tolower(pass[i]) : "pass=" hexs(pass[i])) " " dpak[i] " " (dpdone[i]++ ? 0 : 1) " " (dpk[i] != "" ? dpk[i] : "-") > plan
 			# rate limits of the network, on this BSS netdev (gt-be98-wifi rate_apply)
 			if (rdn[i] || rup[i] || nrs[i]) {
 				print "rate " ifn " " (rdn[i] + 0) " " (rup[i] + 0) > plan
@@ -3472,6 +3546,7 @@ while read -r t a b c d e f g h; do
 	rate)	echo "$t $a $b $c" >> "$OUT/plan" ;;
 	ratesta) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	park)	echo "$t $a $b $c $d" >> "$OUT/plan" ;;	# [wifisched] park <band> <dev> <ifname> <id>
+	dpp)	echo "$t $a $b $c $d $e $f $g $h" >> "$OUT/plan" ;;	# [DPP] dpp <ifname> <id> <conf> <ssid> <cred> <akm> <anchor> <pkex>
 	esac
 done < "$OUT/plan.raw"
 rm -f "$OUT/plan.raw"
