@@ -17,6 +17,7 @@
 #                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
 #                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
+#                    [-Y BAND] [-W]
 #   gt-be98-wifi-gen -F
 #
 #   -n  the network list (format below)          -o  output dir (created)
@@ -87,6 +88,16 @@
 #       service passes what wpa_supplicant reports (gt-be98-wifi-sta freq)
 #   -X  ctrl_interface of the station's wpa_supplicant (default
 #       /run/wpa_supplicant)
+#   -W  BENCH ONLY (the service passes it when conf.d WIFI_BENCH_STA_MLO
+#       names the client-side MLO TEST module, never in a shipped setup): the
+#       station joins as a Wi-Fi 7 MLD. It must run on 6g or 5gh (an MLO
+#       group member), and no network may have a BSS on 5gh or 6g: each
+#       member radio carries a link of the station (open-wifi STA-MLO
+#       companions need a radio with no AP). Such a network is refused.
+#   -Y  the band the station runs on NOW (2g|5gl|5gh|6g): the station= band
+#       or one of its fallback= bands (the service passes the band chosen by
+#       gt-be98-wifi-sta's band step, $STATE/sta-band). Another band, or none:
+#       the station= band (a warning when another band was given)
 #   -6  the highest 6 GHz channel the country allows (the service reads it
 #       from the 6 GHz radio's `iw phy` channel list, e.g. 93 in DE/FR:
 #       5945-6425 MHz). A 320 MHz block must end inside it. Default: 233
@@ -549,13 +560,40 @@
 #                                   radio is AP-only (no station)
 #     ssid=...                      1-32 bytes; empty or absent: the station
 #                                   runs with no network (it only scans)
-#     security=psk2|sae             psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
+#     security=psk2|psk2sae|sae     psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
 #                                   or hunting-and-pecking, PMF required);
-#                                   6g: sae only
+#                                   psk2sae: WPA2 or WPA3, whichever the AP
+#                                   offers (SAE preferred, PMF optional; a
+#                                   WPA2/WPA3 transition AP). 6g: sae only
+#                                   (psk2sae is written as sae there)
 #     passphrase=...                psk2: 8-63 printable ASCII (not both '"'
 #                                   and '#': wpa_supplicant's comment rule)
-#                                   or 64 hex; sae: 8-63 printable ASCII
-#     bssid=aa:bb:cc:dd:ee:ff       optional: join this AP only
+#                                   or 64 hex; sae: 8-63 printable ASCII;
+#                                   psk2sae: both rules (no 64 hex)
+#     bssid=aa:bb:cc:dd:ee:ff       optional: join this AP only (no roaming:
+#                                   no bgscan; refused with fallback=)
+#     fallback=<band> [<band> ...]  the CLIENT Wi-Fi's BAND ORDER (owner plan
+#                                   client bridge): the bands tried after the
+#                                   station= band, in this order, each once,
+#                                   none the station= band. gt-be98-wifi-sta
+#                                   moves the station to the next band of
+#                                   the order (station=, then fallback=, then
+#                                   station= again) when it stays unassociated
+#                                   STA_BAND_WAIT s, or its signal stays
+#                                   weaker than -STA_BAND_WEAK dBm for
+#                                   STA_BAND_WEAK_TIME s; on a fallback band
+#                                   it tries the station= band again
+#                                   STA_BAND_RETURN s later. Each band of the
+#                                   order is checked like the station= band
+#                                   (6g: sae or psk2sae; not an MLO link
+#                                   radio of an mld_ap=1 network, not the
+#                                   backhaul= radio) and its radio carries
+#                                   one network less (the station may take
+#                                   its slot 0). Plan line staband. Without
+#                                   fallback= the station stays on its band.
+#                                   Within a band the station roams between
+#                                   the BSSes of its SSID (wpa_supplicant
+#                                   bgscan simple:30:-70:3600, unless bssid=)
 #     repeater=0|4addr|multiap      the station's uplink mode: 0 (default)
 #                                   3-address, its networks are routed=;
 #                                   4addr: nl80211 4-address mode on before
@@ -724,6 +762,8 @@
 #                                              (an enabled station on a live radio;
 #                                               conf: sta-<dev>.conf, wpa_supplicant)
 #   repeated <id> <bridge> <isolate 0|1>       (the repeated=1 network, on >= 1 radio)
+#   staband <band> <band,band,...>             (a live station with fallback=: the
+#                                               band it runs on, then the band order)
 #   repeater <dev> <4addr|multiap> <bridge or ->   (a live station with repeater= set:
 #                                               the bridge it joins, - when no
 #                                               repeated network is rendered)
@@ -777,7 +817,7 @@ KV=${GT_BE98_KV:-0}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
-NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD=''
+NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD='' STABAND='' STAMLO=0
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 usage() { sed -n '/^#   gt-be98-wifi-gen -n/,/^#   -F  /p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 # what this generator supports (-F): keep it in line with the checks below
@@ -852,21 +892,23 @@ features() {
 	feature shared_vlan 1
 	acs 2g 5gl 5gh
 	feature wps 1
-	station_security psk2 sae
+	station_security psk2 psk2sae sae
+	feature station_fallback 1
+	feature station_roam 1
 	EOF
 	echo "feature mlo $(mlo_cap)"
 	echo "feature ht40_2g $HT40_2G"
 	echo "feature kv $KV"
 	echo "feature steer $KV"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z: o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:Y:W o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; Y) STABAND=$OPTARG ;; W) STAMLO=1 ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
@@ -881,6 +923,7 @@ case "$HT40_2G" in 0|1) ;; *) echo "gt-be98-wifi-gen: HT40_2G=$HT40_2G: 0 or 1" 
 case "$SIXTOP" in ''|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-2][0-9]|23[0-3]) ;; *) echo "gt-be98-wifi-gen: -6 $SIXTOP: a 6 GHz channel 1..233" >&2; exit 1 ;; esac
 case "$KV" in 0|1) ;; *) echo "gt-be98-wifi-gen: KV=$KV: 0 or 1" >&2; exit 1 ;; esac
 case "$MLOCAP" in ''|0|1) ;; *) echo "gt-be98-wifi-gen: -M $MLOCAP: 0 or 1" >&2; exit 1 ;; esac
+case "$STABAND" in ''|2g|5gl|5gh|6g) ;; *) echo "gt-be98-wifi-gen: -Y $STABAND: 2g, 5gl, 5gh or 6g" >&2; exit 1 ;; esac
 case "$CTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -x must be absolute" >&2; exit 1 ;; esac
 case "$CTRL" in *[!A-Za-z0-9/_.-]*) echo "gt-be98-wifi-gen: -x $CTRL refused" >&2; exit 1 ;; esac
 case "$STACTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -X must be absolute" >&2; exit 1 ;; esac
@@ -909,7 +952,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" -v stamlo="$STAMLO" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -1267,7 +1310,7 @@ function mldcheck(i, tag,    b, li, n, j, ch, w) {
 		if (renab[b] == "0") { nerrf(i, tag ": mld_ap=1 needs radio " b " enabled (a link radio of the multi-link device)"); return }
 		# (monitor=1 on a member: refused on the MLO build whatever the list, radio checks)
 		if (rsch[b] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio " b " (an MLO group member stays up)"); return }
-		if (nsta && stenab && stab == b) { nerrf(i, tag ": mld_ap=1 refused with the station (Wi-Fi uplink) on radio " b " (an MLO group member)"); return }
+		if (nsta && stenab && (b in storder)) { nerrf(i, tag ": mld_ap=1 refused with the station (Wi-Fi uplink) on radio " b (b == stprim ? "" : " (a fallback= band)") " (an MLO group member)"); return }
 	}
 	for (n = 1; n <= 2; n++) {
 		b = li[n]
@@ -1420,7 +1463,7 @@ k == "station" {
 	if (!validband(v)) { err("line " FNR ": station 2g|5gl|5gh|6g"); cur = "x"; next }
 	if (nsta) { err("station " v ": one station= block only (station " stab " is listed)"); cur = "x"; next }
 	nsta = 1; stab = v; cur = "s"; stenab = 1; stssid = ""; stsec = ""; stpass = ""; stbssid = ""
-	strep = "0"; sttrunk = 0; stmgmt = ""; stvlan = ""; stcarry = ""
+	strep = "0"; sttrunk = 0; stmgmt = ""; stvlan = ""; stcarry = ""; stfbl = ""
 	next
 }
 cur == "" {
@@ -1445,6 +1488,7 @@ cur == "s" {
 	else if (k == "vlan" && isnum(v) && v + 0 >= 2 && v + 0 <= 4094) stvlan = v + 0
 	else if (k == "vlan") err("station " stab ": vlan=" v " refused (2..4094)")
 	else if (k == "carry") stcarry = v
+	else if (k == "fallback") stfbl = v
 	else err("station " stab ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -1530,6 +1574,31 @@ cur == "n" {
 	next
 }
 END {
+	# ---- the band order of the station (header fallback=, -Y) ----
+	# storder[b]: a band the station may run on (its radio: one network less,
+	# no MLO link, no backhaul); stord: "station=,fallback=..." (plan staband);
+	# stab: the band it runs on now (-Y when it is one of the order)
+	stprim = stab; stord = ""
+	if (nsta) {
+		storder[stab] = 1; stord = stab
+		nf = split(stfbl, ft, /[ ,]+/)
+		for (j = 1; j <= nf; j++) {
+			if (ft[j] == "") continue
+			if (!validband(ft[j])) { err("station " stprim ": fallback=" ft[j] " refused (2g, 5gl, 5gh or 6g)"); continue }
+			if (ft[j] in storder) { err("station " stprim ": fallback= band " ft[j] " listed twice (or the station= band)"); continue }
+			storder[ft[j]] = 1; stord = stord "," ft[j]
+		}
+		if (staband != "" && staband != stab) {
+			if (staband in storder) stab = staband
+			else warn("-Y " staband ": not a band of the station (" stord "): the station runs on " stab)
+		}
+	}
+	# ---- [BENCH STA-MLO] -W: the client-side MLO TEST module (bench only) ----
+	if (stamlo) {
+		if (!nsta || !stenab) err("-W (bench station MLO): it needs an enabled station= block")
+		else if (stab != "6g" && stab != "5gh") err("-W (bench station MLO): the station must run on 6g or 5gh (an MLO group member), not " stab)
+		else warn("BENCH station MLO (-W): the station on " stab " joins as a Wi-Fi 7 MLD (the MLO TEST module); radios 5gh and 6g carry no AP")
+	}
 	# the top 6 GHz channel a 320 MHz block may reach (-6, else by country)
 	T6 = (sixtop != "") ? sixtop + 0 : (country == "US") ? 233 : 93
 	# ---- validate each network ----
@@ -1548,7 +1617,7 @@ END {
 			if (!(printable(pass[i]) && length(pass[i]) >= 8 && length(pass[i]) <= 63))
 				nerrf(i, tag ": the backhaul passphrase must be 8-63 printable ASCII characters (SAE)")
 			if (nsta && sttrunk) nerrf(i, tag ": a backhaul= block and a station trunk=1 exclude each other (the box is the mesh root or a leaf: a chain of leaves is not offered)")
-			else if (nsta && stenab && stab == bhband) nerrf(i, tag ": the radio of the station= (the backhaul BSS needs a radio of its own)")
+			else if (nsta && stenab && (bhband in storder)) nerrf(i, tag ": the radio of the station= " (bhband == stprim ? "" : "fallback= band ") "(the backhaul BSS needs a radio of its own)")
 			if (nbhleaf != 1) nerrf(i, tag ": leaf=<the leaf station address> is required (one leaf per backhaul BSS)")
 			continue
 		}
@@ -1628,6 +1697,9 @@ END {
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		if (mld[i]) mldcheck(i, tag)
+		# [BENCH STA-MLO] -W: each member radio carries a link of the station MLD
+		if (stamlo && (((i, "5gh") in hasb) || ((i, "6g") in hasb)))
+			nerrf(i, tag ": -W (bench station MLO) refuses a BSS on radio 5gh or 6g (each MLO group member carries a link of the station MLD and runs no AP)")
 	}
 	# one MLO network per list: one multi-link device (mld0)
 	nml = 0
@@ -1686,7 +1758,7 @@ END {
 	}
 	# the station (uplink): never echo its passphrase
 	if (nsta) {
-		tag = "station " stab
+		tag = "station " stprim
 		if (stssid != "") {
 			if (length(stssid) > 32 || stssid ~ /[\001-\037\177]/) err(tag ": ssid must be 1-32 bytes, no control characters")
 			if (stsec == "psk2") {
@@ -1697,12 +1769,21 @@ END {
 			} else if (stsec == "sae") {
 				if (!(printable(stpass) && length(stpass) >= 8 && length(stpass) <= 63))
 					err(tag ": the WPA3 (SAE) passphrase must be 8-63 printable ASCII characters")
-			} else err(tag ": security must be psk2 or sae")
-			if (stab == "6g" && stsec != "sae") err(tag ": 6 GHz needs WPA3 (security=sae)")
+			} else if (stsec == "psk2sae") {
+				# both a WPA2 psk= (quoted: the comment rule) and an SAE password
+				if (!(printable(stpass) && length(stpass) >= 8 && length(stpass) <= 63))
+					err(tag ": the WPA2/WPA3 passphrase must be 8-63 printable ASCII characters")
+				else if (index(stpass, "\"") && index(stpass, "#"))
+					err(tag ": a WPA2/WPA3 passphrase with both a double quote and # cannot be given to wpa_supplicant (its comment rule)")
+			} else err(tag ": security must be psk2, psk2sae or sae")
+			for (sb in storder) if (sb == "6g" && stsec == "psk2")
+				err(tag ": 6 GHz needs WPA3 (security=sae or psk2sae)" (stprim == "6g" ? "" : " (6g is a fallback= band)"))
 		} else if (stsec != "" || stpass != "") err(tag ": security/passphrase given without an ssid")
 		if (stbssid != "") {
 			if (!parsemac(stbssid, o) || o[0] % 2) err(tag ": bssid " stbssid ": a unicast MAC address")
 			else stbssid = tolower(stbssid)
+			# one BSSID is one radio of one AP: one band
+			if (stord != stprim) err(tag ": bssid= and fallback= exclude each other (a BSSID is one band of one AP)")
 		}
 		# the CLIENT Wi-Fi bound to a network object (header vlan=): bridged
 		# into that network bridge (repeater=4addr|multiap), never a repeated=1
@@ -1879,9 +1960,9 @@ END {
 		b = BANDS[bi]
 		live[b] = (renab[b] != "0") && (b in bmac) && !roff[b] && !rmon[b]
 		# an enabled station takes slot 0 (the radio netdev) and the radio address:
-		# stw (whatever the time: the limit) and ista (now)
-		stw[b] = (nsta && stab == b && stenab && renab[b] != "0" && (b in bmac) && !rmon[b]) ? 1 : 0
-		ista[b] = (stw[b] && live[b]) ? 1 : 0
+		# stw (whatever the time: the limit; every band of its order) and ista (now: its band)
+		stw[b] = (nsta && (b in storder) && stenab && renab[b] != "0" && (b in bmac) && !rmon[b]) ? 1 : 0
+		ista[b] = (stw[b] && live[b] && b == stab) ? 1 : 0
 		# a monitor radio carries no BSS (the driver refuses a monitor while
 		# the primary netdev of the radio is up); its networks keep their slots
 		ismon[b] = rmon[b] && (renab[b] != "0") && (b in bmac) && !roff[b]
@@ -2393,11 +2474,20 @@ END {
 			# a Multi-AP backhaul STA: wpa_supplicant asks for the backhaul BSS
 			# and turns nl80211 4addr on from the association response of the AP
 			if (strep == "multiap") print "\tmulti_ap_backhaul_sta=1" > f
+			# roaming between the BSSes of the SSID on this band (header fallback=):
+			# a scan every 30 s below -70 dBm, every 3600 s above
+			if (stbssid == "") print "\tbgscan=\"simple:30:-70:3600\"" > f
 			if (stsec == "psk2") {
 				print "\tkey_mgmt=WPA-PSK" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
 				print "\tieee80211w=0" > f
 				if (ishex64(stpass)) print "\tpsk=" tolower(stpass) > f
 				else print "\tpsk=\"" stpass "\"" > f
+			} else if (stsec == "psk2sae" && b != "6g") {
+				# WPA2 or WPA3, whichever the AP offers: PMF optional, SAE H2E or HnP
+				print "\tkey_mgmt=WPA-PSK SAE" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
+				print "\tieee80211w=1" > f; print "\tsae_pwe=2" > f
+				print "\tpsk=\"" stpass "\"" > f
+				print "\tsae_password=" hexs(stpass) > f
 			} else {
 				# SAE: H2E or hunting-and-pecking, PMF required (the box-verified set)
 				print "\tkey_mgmt=SAE" > f; print "\tieee80211w=2" > f; print "\tsae_pwe=2" > f
@@ -2408,6 +2498,7 @@ END {
 		close(f)
 		for (k = 1; k < cap; k++) if (used[b, k] != "") break
 		print "station " b " " d " " f " " ((k < cap && live[b]) ? d "-" k : "-") > plan
+		if (stord != stprim) print "staband " b " " stord > plan
 		if (strep != "0") print "repeater " d " " strep " " ((stvlan != "") ? objbr[stvlan + 0] : (nrep && (repid in onradio)) ? "brwifi" repid : "-") > plan
 		if (sttrunk) {
 			tv = ""
@@ -2479,7 +2570,7 @@ while read -r t a b c d e f g h; do
 	net|routed) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	repeated|repeater) echo "$t $a $b $c" >> "$OUT/plan" ;;
 	backhaul) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
-	bhtrunk|bhmgmt|carry) echo "$t $a $b" >> "$OUT/plan" ;;
+	bhtrunk|bhmgmt|carry|staband) echo "$t $a $b" >> "$OUT/plan" ;;
 	station) # station <band> <dev> <conf> <first AP ifname or ->
 		echo "station $a $b $c $(sum "$c") $d" >> "$OUT/plan" ;;
 	monitor) echo "$t $a $b $c $d $e" >> "$OUT/plan" ;;

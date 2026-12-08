@@ -122,6 +122,33 @@
 # gt-be98-wifi-reprobe runs the due reloads (and one when the hostapd
 # process died).
 #
+# Previous settings (RESTORE-LAST-GOOD, RC17; docs/WIFI-PREVIOUS-SETTINGS.md):
+# the settings a radio was last started with are kept ($STATE/cand/<dev>) and
+# become its last good settings ($STATE/good/<dev>) once it is seen ENABLED
+# with them. When settings never tried before fail (ADD-FAILED, or DISABLED
+# after the ADD) and the radio has last good settings that differ, their
+# bridges exist and their AP MLD is the plan's own (a restore never adds or
+# removes an MLD), those are put back ONCE instead of the bounded retries:
+# the radio alone (REMOVE + ADD), or for an AP MLD link radio the whole
+# hostapd (MLD-RADIO-RESTART) with both links on their previous settings.
+# The failed settings are retried ONCE, WIFI_PREV_RETRY_S (600) s later
+# (a passing firmware fault), never on an AP MLD link radio (that retry
+# would restart the whole hostapd, dropping the clients on the MLD); that
+# retry failing too, the previous settings come back for good (both
+# logged). $STATE/previous/<dev> records it (key=value: dev band since
+# state reason saved running saved_key running_key retry retry_at
+# retry_note; saved/running = "country=XX <the radio block's key=value
+# lines>" of the network list). The start/reload that put the previous
+# settings back ends with the error "radio <dev> (<band>): previous
+# settings running (...); the saved settings (...) failed: <reason>" and
+# returns non-zero; later ones say the same line as a warning and return 0
+# (a standing condition, not a failure of that apply); `status` says it as
+# an error and answers non-zero. A new save of other settings
+# (another radio key) tries them; saving the running ones again clears it;
+# the record goes with the radio from the plan and on stop. If the previous
+# settings stop running too, they are forgotten and the saved ones retried
+# (bounded, as above).
+#
 # Lifecycle (img41; img40 measured: daemons running under a service OpenRC
 # called stopped, a stop that stopped nothing, reloads refused forever):
 #   - start succeeds whenever this service runs something: a radio, a
@@ -159,7 +186,11 @@
 # address, DHCP/DNS, NAT out of the station) are run by gt-be98-wifi-sta;
 # its monitor daemon (pid /run/gt-be98-wifi-sta.pid, started and stopped
 # with this service) restarts a dead process and reloads this service when
-# the uplink moved the radio to another channel. $STATE/stations lists the
+# the uplink moved the radio to another channel, and moves a station with a
+# band order (generator fallback=, plan staband) to its next band: it writes
+# $STATE/sta-band and reloads this service, which renders the list with -Y
+# (the station leaves the old radio first, as any station no longer
+# planned; a stop forgets the choice). $STATE/stations lists the
 # station netdevs (gt-be98-netguard never lets one into a bridge: a
 # 3-address station cannot be bridged), $STATE/repeaters the 4-address
 # stations of a repeated network and their bridge (the one bridge netguard
@@ -267,6 +298,49 @@ depend() {
 }
 
 wifi_loaded() { grep -q '^bca_pcie_ipc ' /proc/modules; }
+
+# ---- the module build for the network list [STA-MLO-MEMBER] ----
+# An MLO image (gt-be98-open-wifi MLO) carries the single-radio build too
+# (KO_SINGLE). The firmware fixes the MLO group's members (5 GHz-high, 6 GHz)
+# at its download, and a station on a member radio finds no network: the MLO
+# build is loaded only for a network list with an AP MLD (a mld_ap=1 line),
+# else the single-radio build (insmod KO_SINGLE), whose radios all take a
+# station. WIFI_KO (conf.d) overrides both. A list that moves across that
+# line reloads the module (start: unloaded first; reload: stop + start).
+KO_SINGLE=${GT_BE98_WIFI_KO_SINGLE:-/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko}
+SYSMOD=${GT_BE98_SYSMODULE:-/sys/module}
+ko_mlo_wanted() { grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null; }
+# the module file the list wants ("" = modprobe, the image's own build)
+ko_for_list() {
+	if bench_sta_mlo; then echo "$WIFI_BENCH_STA_MLO"; return 0; fi
+	if [ -n "${WIFI_KO:-}" ]; then echo "$WIFI_KO"; return 0; fi
+	[ -f "$KO_SINGLE" ] || return 0
+	ko_mlo_wanted || echo "$KO_SINGLE"
+}
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the client-side MLO TEST module
+# (bench only; a missing file is ignored with a warning, the image's builds run)
+bench_sta_mlo() {
+	[ -n "${WIFI_BENCH_STA_MLO:-}" ] || return 1
+	[ -f "$WIFI_BENCH_STA_MLO" ] && return 0
+	ewarn "WIFI_BENCH_STA_MLO $WIFI_BENCH_STA_MLO: no such file (the bench station-MLO module): ignored"
+	return 1
+}
+# 0 = the loaded module is not the build the list wants (an MLO image only)
+ko_mismatch() {
+	local have single
+	if bench_sta_mlo; then
+		wifi_loaded || return 1
+		have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+		single=$(modinfo -F srcversion "$WIFI_BENCH_STA_MLO" 2>/dev/null)
+		[ -n "$have" ] && [ -n "$single" ] && [ "$have" != "$single" ]
+		return
+	fi
+	[ -z "${WIFI_KO:-}" ] && [ -f "$KO_SINGLE" ] && wifi_loaded || return 1
+	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+	single=$(modinfo -F srcversion "$KO_SINGLE" 2>/dev/null)
+	[ -n "$have" ] && [ -n "$single" ] || return 1
+	if ko_mlo_wanted; then [ "$have" = "$single" ]; else [ "$have" != "$single" ]; fi
+}
 
 # the web UI's settings (parsed, not sourced); WIFI_TRUNK defaults to rnr0
 ap_override() {
@@ -666,6 +740,11 @@ ids_prune() {
 		[ -f "$f" ] || continue
 		in_list " $1 " "${f##*/}" || rm -f "$f"
 	done
+	# previous-settings records of radios no longer planned
+	for f in "$STATE"/previous/*; do
+		[ -f "$f" ] || continue
+		in_list " $1 " "${f##*/}" || rm -f "$f"
+	done
 	# failure records of radios no longer planned
 	for f in "$STATE"/failed/*; do
 		[ -f "$f" ] || continue
@@ -777,6 +856,9 @@ fail_note() {
 	local d=$1 st=$2 why=$3 key t tries next gu since
 	key=$(unit_line "$STATE/want/$d" radio); t=$(now_s)
 	if [ ! -f "$STATE/failed/$d" ] || [ "$(fail_get "$d" key)" != "$key" ]; then
+		# [RESTORE-LAST-GOOD] a config never tried before failed: the radio's
+		# previous settings are put back once, the failed one not retried
+		if prev_restore "$d" "$st" "$why"; then rm -f "$STATE/failed/$d"; return 1; fi
 		next=$((t + $(fail_backoff 0)))
 		fail_write "$d" "$key" "$st" "$why" 0 "$next" 0 "$t"
 		slog "radio $d FAILED to start (hostapd: $st): ${why:-no reason in hostapd.log}; retry 1/3 in $(fail_backoff 0) s"
@@ -821,9 +903,199 @@ fail_clear() {
 	rm -f "$STATE/failed/$1"
 }
 
-# (re)start radio $1 with all its BSSes
+# ---- the previous settings (RESTORE-LAST-GOOD, header; docs/WIFI-PREVIOUS-SETTINGS.md) ----
+# $STATE/cand/<dev>: the settings a radio was last started with (a copy of its
+# unit and its generated configs, their paths already those of good/<dev>);
+# promoted to $STATE/good/<dev> once the radio is seen ENABLED with them.
+# $STATE/previous/<dev>: the radio runs good/<dev> because its saved settings
+# failed (the interface the web UI reads)
+
+# field $2 of the previous-settings record of radio $1
+prev_get() { sed -n "s/^$2=//p" "$STATE/previous/$1" 2>/dev/null | head -n1; }
+
+# the band of radio netdev $1 in the plan ("" = none)
+band_of() { awk -v d="$1" '$1 == "radio" && $3 == d { print $2; exit }' "$STATE/gen/plan" 2>/dev/null; }
+
+# the settings of band $1 as the network list stores them, one line:
+# "country=XX <the radio=<band> block's key=value lines>" (no secret: a
+# radio block holds none)
+radio_block() {
+	awk -v b="$1" '
+		/^[ \t]*(#|$)/ { next }
+		/^country=/ && !inb { c = $0; next }
+		/^(network|radio|station|backhaul)=/ { inb = ($0 == "radio=" b); next }
+		inb && /=/ { s = s " " $0 }
+		END { print (c == "" ? "country=FR" : c) s }' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null |
+		tr -d '\000-\037' | cut -c1-240
+}
+
+# the applied unit of radio $1 as a candidate (generated radios only)
+cand_save() {
+	local d=$1 u="$STATE/applied/$1" c t g f
+	c=$(unit_line "$u" conf)
+	t="$STATE/cand/$d"; g="$STATE/good/$d"
+	rm -rf "$t"
+	case "$c" in "$STATE"/gen/*) ;; *) return 0 ;; esac
+	mkdir -p "$t" || return 0
+	for f in "$c" $(unit_line "$u" bss | awk '{ print $3 }'); do
+		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
+	done
+	# shellcheck disable=SC2013 # generated paths: no whitespace
+	for f in $(sed -n 's/^accept_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
+	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
+	f=$(band_of "$d"); echo "$f" > "$t/band"
+	radio_block "$f" > "$t/settings"
+	if mld_radio "$d" && [ -n "$(mld_want)" ]; then mld_want > "$t/mld"; fi
+}
+
+# radio $1 runs its candidate ENABLED: the candidate is its last good settings
+good_promote() {
+	[ -d "$STATE/cand/$1" ] || return 0
+	rm -rf "$STATE/good/$1"; mkdir -p "$STATE/good"
+	mv "$STATE/cand/$1" "$STATE/good/$1"
+}
+
+# can radio $1's previous settings be put back? Sets PREV_LINK (1: an AP MLD
+# link radio, put back with its MLD: a full hostapd restart)
+prev_restorable() {
+	local d=$1 g="$STATE/good/$1" w="$STATE/want/$1" m o c
+	PREV_LINK=0
+	[ -f "$g/unit" ] || return 1
+	# generated radios only, never a station radio (its first BSS a virtual interface)
+	case "$(unit_line "$w" conf)" in "$STATE"/gen/*) ;; *) return 1 ;; esac
+	[ "$(unit_first "$g/unit" "$d")" = "$d" ] && [ "$(unit_first "$w" "$d")" = "$d" ] || return 1
+	# other settings than the failed ones, else nothing to put back
+	[ "$(unit_line "$g/unit" radio)" != "$(unit_line "$w" radio)" ] || return 1
+	# every bridge its BSSes join exists (an SSID's network deleted since: not put back)
+	for c in "$(unit_line "$g/unit" conf)" $(unit_line "$g/unit" bss | awk '{ print $3 }'); do
+		[ -f "$c" ] || return 1
+		# shellcheck disable=SC2013 # bridge names: no whitespace
+		for o in $(sed -n 's/^bridge=//p' "$c"); do in_list " ${brs:-} " "$o" || return 1; done
+	done
+	# the AP MLD: never added or removed by a restore; a link radio comes
+	# back with the plan's own MLD, both links from their previous settings
+	m=$(mld_want)
+	if [ -n "$m" ] && mld_radio "$d"; then
+		set -- $m
+		for o in "$3" "$4"; do
+			[ -f "$STATE/good/$o/unit" ] && [ "$(cat "$STATE/good/$o/mld" 2>/dev/null)" = "$m" ] || return 1
+		done
+		PREV_LINK=1
+	else
+		[ ! -f "$g/mld" ] || return 1
+	fi
+	return 0
+}
+
+# the previous-settings record of radio $1: failed state $2, reason $3, the
+# automatic retry $4 (pending|running|failed|skipped), due at $5, note $6
+prev_write() {
+	local d=$1 b
+	b=$(cat "$STATE/good/$d/band" 2>/dev/null); [ -n "$b" ] || b=$(band_of "$d")
+	mkdir -p "$STATE/previous"
+	{
+		echo "dev=$d"; echo "band=$b"; echo "since=$(now_s)"
+		echo "state=$2"; echo "reason=$3"
+		echo "saved=$(radio_block "$b")"; echo "running=$(cat "$STATE/good/$d/settings" 2>/dev/null)"
+		echo "saved_key=$(unit_line "$STATE/want/$d" radio)"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
+		echo "retry=${4:-skipped}"; echo "retry_at=${5:-}"; echo "retry_note=${6:-}"
+	} > "$STATE/previous/$d.new" && mv -f "$STATE/previous/$d.new" "$STATE/previous/$d"
+	# restored by this start/reload (prev_report: an error, not a warning)
+	PREV_NEW="${PREV_NEW:-} $d"
+}
+# set field $2 of radio $1's previous-settings record to $3
+prev_set() {
+	[ -f "$STATE/previous/$1" ] || return 0
+	sed "s#^$2=.*#$2=$3#" "$STATE/previous/$1" > "$STATE/previous/$1.new" && mv -f "$STATE/previous/$1.new" "$STATE/previous/$1"
+}
+
+# radio $1 (not an MLD link) back on its previous settings
+restore_radio() {
+	local d=$1 g="$STATE/good/$1/unit" o phy
+	o=$(unit_first "$STATE/applied/$d" "$d")
+	if in_list "$(hap_live)" "$o"; then hap_ok REMOVE "$o"; fi
+	rm -f "$STATE/applied/$d"
+	phy=$(hap_key "$d") || return 1
+	ebegin "hostapd: radio $d back on its previous settings ($(unit_line "$g" conf))"
+	hap_ok ADD "bss_config=$phy:$(unit_line "$g" conf)"
+	eend $? || return 1
+	cp "$g" "$STATE/applied/$d"
+	id_record "$d"
+}
+
+# radio $1's saved settings failed (state $2, reason $3) at their first try:
+# 0 = its previous settings run (or will: PREV_LINK, after the radio loop),
+# the failed ones are not retried; 1 = no previous settings to put back
+prev_restore() {
+	local d=$1 rs=pending ra note=''
+	prev_restorable "$d" || return 1
+	rm -rf "$STATE/cand/$d"
+	# the ONE automatic retry of the failed settings (owner/coordinator
+	# 2026-12-07): after WIFI_PREV_RETRY_S (600) s; it failed: none more; an
+	# AP MLD link radio: none (it would restart the whole hostapd, dropping
+	# the clients on the MLD)
+	ra=$(( $(now_s) + ${WIFI_PREV_RETRY_S:-600} ))
+	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$STATE/want/$d" radio)" ]; then
+		rs=failed; ra=''; note="the automatic retry failed too: the previous settings stay until the settings are saved again"
+		slog "radio $d: the automatic retry of its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; back on its previous settings, no further retry"
+	elif [ "$PREV_LINK" = 1 ]; then
+		rs=skipped; ra=''; note="an AP MLD link radio: no automatic retry (it would restart the whole hostapd and drop the clients on the MLD); save the settings again to retry"
+	fi
+	prev_write "$d" "$2" "$3" "$rs" "$ra" "$note"
+	slog "radio $d: its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; running its previous settings (RESTORE-LAST-GOOD)$([ "$rs" = pending ] && echo "; one retry of the saved settings at $ra")"
+	ewarn "radio $d: its saved settings failed ($2): ${3:-see $HAP_LOG}; its previous settings are put back"
+	# a link radio: the whole hostapd with the links' previous settings, once (apply_hostapd)
+	if [ "$PREV_LINK" = 1 ]; then MLD_RESTORE=1; return 0; fi
+	restore_radio "$d" && return 0
+	eerror "radio $d: its previous settings could not be put back either"
+	rm -f "$STATE/previous/$d"; rm -rf "$STATE/good/$d"
+	return 1
+}
+
+# the radios running their previous settings, said last (the web UI shows a
+# reload's last line)
+prev_report() {
+	local p d
+	for p in "$STATE"/previous/*; do
+		[ -f "$p" ] || continue
+		d=${p##*/}
+		if in_list " ${PREV_NEW:-} " "$d"; then
+			eerror "radio $d ($(prev_get "$d" band)): previous settings running ($(prev_get "$d" running)); the saved settings ($(prev_get "$d" saved)) failed: $(prev_get "$d" reason)"
+		else
+			ewarn "radio $d ($(prev_get "$d" band)): previous settings running ($(prev_get "$d" running)); the saved settings ($(prev_get "$d" saved)) failed: $(prev_get "$d" reason)"
+		fi
+	done
+}
+
+# [LAB FAULT HOOK] (docs/WIFI-PREVIOUS-SETTINGS.md; the RESTORE-LAST-GOOD box
+# arm): $WIFI_FAULT_FILE (/etc/gt-be98-wifi-fault, never shipped) holds lines
+# "<dev> <key>=<value>". When radio <dev>'s config $1 holds the line
+# <key>=<value>, the line gt_be98_fault_injected=1 is appended to it, which
+# hostapd refuses ("unknown configuration item"): a real failed ADD of those
+# settings, said loudly. A release image (/etc/gt-be98-release:
+# "release-mode yes") honours no such file.
+fault_inject() {
+	local c=$1 d=$2 f="${WIFI_FAULT_FILE:-/etc/gt-be98-wifi-fault}" x k
+	[ -f "$f" ] || return 0
+	if grep -q 'release-mode yes' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; then
+		ewarn "$f ignored: a release image honours no fault hook"
+		return 0
+	fi
+	while read -r x k; do
+		[ "$x" = "$d" ] || continue
+		case "$k" in *=*) ;; *) continue ;; esac
+		grep -qxF -- "$k" "$c" 2>/dev/null || continue
+		grep -qx 'gt_be98_fault_injected=1' "$c" || echo 'gt_be98_fault_injected=1' >> "$c"
+		ewarn "radio $d: LAB FAULT HOOK ($f): its config made invalid ($k)"
+		slog "radio $d: LAB FAULT HOOK: its config made invalid ($k)"
+	done < "$f"
+}
+
+# (re)start radio $1 with all its BSSes; $2: another unit file than its
+# wanted one (RESTORE-LAST-GOOD: its previous settings, no failure noted)
 unit_restart() {
-	local d=$1 w="$STATE/want/$1" c phy f o
+	local d=$1 w="${2:-$STATE/want/$1}" c phy f o
 	# [MLD-RADIO-RESTART] a link radio of the AP MLD is never restarted alone
 	# (a re-added link gets a new link id, which the driver refuses: q467 RR):
 	# the whole hostapd instead, once per apply (apply_hostapd)
@@ -845,9 +1117,11 @@ unit_restart() {
 	# a station radio: hostapd starts its first AP on a virtual interface
 	# that must exist (gone with an earlier REMOVE when hostapd had made it)
 	if [ "$f" != "$d" ]; then vif_add "$d" "$f" || return 1; fi
+	[ -n "${2:-}" ] || fault_inject "$c" "$d"
 	ebegin "hostapd: starting radio $d ($c)"
 	if ! hap_ok ADD "bss_config=$phy:$c"; then
 		eend 1
+		[ -n "${2:-}" ] && return 1
 		# a setup that failed inside the ADD: a failure of this radio too
 		fail_note "$d" ADD-FAILED "$(hap_reason "$f")"
 		return 1
@@ -855,6 +1129,7 @@ unit_restart() {
 	eend 0
 	cp "$w" "$STATE/applied/$d"
 	id_record "$d"
+	[ -n "${2:-}" ] || cand_save "$d"
 }
 
 # bring radio $1 in line with its unit, per BSS where hostapd allows it
@@ -867,6 +1142,51 @@ unit_apply() {
 		unit_restart "$d"
 		return
 	fi
+	# [RESTORE-LAST-GOOD] the saved settings failed and the previous ones run:
+	# kept, not retried, until a new save (other settings) or until they stop
+	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ] &&
+	   [ "$(prev_get "$d" retry)" = running ]; then
+		# the automatic retry of the saved settings runs: ENABLED, it worked
+		# (the record goes); DISABLED or lost, the normal path notes the
+		# failure and the previous settings come back (prev_restore: no more
+		# retry); still starting: left
+		s=$(bss_state "$(unit_first "$a" "$d")")
+		if [ "$s" = ENABLED ]; then
+			slog "radio $d: the automatic retry of its saved settings worked (ENABLED)"
+			einfo "radio $d: its saved settings run after the automatic retry"
+			rm -f "$STATE/previous/$d"
+		elif [ "$s" != DISABLED ] && in_list "$(hap_live)" "$(unit_first "$a" "$d")"; then
+			return 0
+		fi
+	elif [ -f "$STATE/previous/$d" ]; then
+		if [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ]; then
+			s=$(bss_state "$(unit_first "$a" "$d")")
+			if in_list "$(hap_live)" "$(unit_first "$a" "$d")" && [ "$s" != DISABLED ]; then
+				p=$(prev_get "$d" retry_at)
+				if [ "$(prev_get "$d" retry)" = pending ] && [ -n "$p" ] && [ "$(now_s)" -ge "$p" ]; then
+					slog "radio $d: the automatic retry of its saved settings (once)"
+					ewarn "radio $d: retrying its saved settings once (they failed $(( $(now_s) - $(prev_get "$d" since) )) s ago)"
+					prev_set "$d" retry running
+					unit_restart "$d"
+					return
+				fi
+				# a standing condition, not a failure of this apply (said as a warning; status says it)
+				ewarn "radio $d: previous settings running (its saved settings failed: $(prev_get "$d" reason))"
+				return 0
+			fi
+			ewarn "radio $d: its previous settings stopped running (${s:-gone}): its saved settings are tried again"
+			slog "radio $d: its previous settings stopped running (${s:-gone}): its saved settings tried again"
+			rm -f "$STATE/applied/$d"; rm -rf "$STATE/good/$d"
+		fi
+		rm -f "$STATE/previous/$d"
+	fi
+	# running its previous settings, and those are saved again (a revert): the
+	# same radio, nothing restarted; its unit read with the generated paths
+	if [ -f "$a" ] && [ "$(unit_line "$a" radio)" = "$(unit_line "$w" radio)" ]; then
+		case "$(unit_line "$a" conf)" in "$STATE/good/$d/"*) sed -i "s#$STATE/good/$d/#$STATE/gen/#g" "$a" ;; esac
+	fi
+	# the settings it runs are good once seen ENABLED (before a change replaces them)
+	if [ -f "$a" ] && [ -d "$STATE/cand/$d" ] && [ "$(bss_state "$(unit_first "$a" "$d")")" = ENABLED ]; then good_promote "$d"; fi
 	if [ ! -f "$a" ] || [ "$(unit_line "$a" conf)" != "$(unit_line "$w" conf)" ] ||
 	   [ "$(unit_line "$a" radio)" != "$(unit_line "$w" radio)" ]; then
 		# a failed start of this same config: restarted only when its retry
@@ -923,6 +1243,7 @@ unit_apply() {
 	EOF
 	if [ $ok = 1 ]; then
 		cp "$w" "$a"
+		cand_save "$d"
 		return 0
 	fi
 	ewarn "hostapd on $d: per-BSS change failed, restarting the radio"
@@ -1013,7 +1334,7 @@ six_top() {
 # $1 = "again": the same list rendered once more with the stations'
 # frequencies (-U) that changed since; the bridges/VLANs are not re-read
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb sm
 	WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1029,14 +1350,18 @@ gen_networks() {
 	up=$(sta_freqs)
 	bp=$(bcnprot_bands)
 	st=$(six_top)
+	sb=$(sta_band)
+	# [BENCH STA-MLO] the station joins as an MLD (gt-be98-wifi-gen -W)
+	sm=
+	bench_sta_mlo 2>/dev/null && sm=-W
 	# the AP MLD addresses of this module load (MLO-STALE-MLD-DELETE-TRAP)
 	[ -f "$STATE/mld.load" ] && mz=$(tr '\n' ' ' < "$STATE/mld.load") && mz=${mz% }
 	# shellcheck disable=SC2086 # $cc: an option or nothing
 	"$WIFI_GEN" -n "$n" -o "$STATE/gen.new" -s "${WIFI_SLOTS:-/etc/hostapd/wifi-slots}" -m "$macs" \
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
-		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} \
-		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ||
+		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
+		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run
@@ -1215,6 +1540,16 @@ stop_legacy() {
 # ---- the station (uplink) of a radio (plan: station <band> <dev> <conf> <sum> <first>) ----
 
 sta_plan() { awk '$1 == "station" { print $2, $3, $4, $5, $6 }' "$STATE/gen/plan" 2>/dev/null; }
+
+# the band the client Wi-Fi runs on (generator -Y): the one gt-be98-wifi-sta's
+# band step chose ($STATE/sta-band), while the plan has a band order
+# (staband: a station with fallback=); nothing = the station= band
+sta_band() {
+	local b
+	grep -q '^staband ' "$STATE/gen/plan" 2>/dev/null || return 0
+	b=$(cat "$STATE/sta-band" 2>/dev/null)
+	case "$b" in 2g|5gl|5gh|6g) echo "$b" ;; esac
+}
 
 # the frequencies of the associated stations, "band=MHz ..." (generator -U)
 sta_freqs() {
@@ -1450,6 +1785,13 @@ mld_sum() {
 	set -- $m
 	{ echo "$m"; cat "$STATE/want/$3" "$STATE/want/$4" 2>/dev/null; } | sha256sum | cut -d' ' -f1
 }
+# the other link radio of the planned AP MLD than $1
+mld_links_other() {
+	local m
+	m=$(mld_want)
+	set -- "$1" $m
+	if [ "$1" = "$4" ]; then echo "$5"; else echo "$4"; fi
+}
 # the order the radios are added in: the MAP (6 GHz link) radio first, then
 # the 2.4 GHz member, then the 5 GHz-high link (hostapd numbers the MLD
 # links in parse order; MLO-PROD2 19 rule 1), then the others
@@ -1584,7 +1926,7 @@ apply_hostapd() {
 	# restarted whole, the old process awaited (hap_daemon_stop)
 	# (mld.tried: the MLD last attempted; a link radio that keeps failing is
 	# retried by its own bounded backoff, each due retry one full restart)
-	MLD_FULL_DONE=0 MLD_NEED_FULL=0
+	MLD_FULL_DONE=0 MLD_NEED_FULL=0 MLD_RESTORE=0 PREV_NEW=''
 	m=$(mld_want)
 	if [ -n "$m" ] || [ -f "$STATE/mld" ]; then
 		if [ -z "$m" ] || [ "$(mld_sum)" != "$(cat "$STATE/mld.tried" 2>/dev/null)" ] || [ ! -e "$SYSNET/mld0" ]; then
@@ -1612,6 +1954,37 @@ apply_hostapd() {
 	for d in $(mld_order "$want"); do
 		unit_apply "$d" || rc=1
 	done
+	# [RESTORE-LAST-GOOD] an AP MLD link radio's saved settings failed: the
+	# whole hostapd again, the MLD (the plan's own) and both links from their
+	# previous settings, the other radios as wanted; once
+	if [ "$MLD_RESTORE" = 1 ]; then
+		einfo "an AP MLD link radio failed with its saved settings: full hostapd restart, the links on their previous settings (RESTORE-LAST-GOOD)"
+		MLD_FULL_DONE=1 MLD_NEED_FULL=0
+		hap_daemon_stop
+		hap_daemon_start || { APPLY_HARD=1; return 1; }
+		mld_create || rc=1
+		for d in $(mld_order "$want"); do
+			if mld_radio "$d" && [ -f "$STATE/good/$d/unit" ] &&
+			   { [ -f "$STATE/previous/$d" ] || [ "$(unit_line "$STATE/good/$d/unit" radio)" != "$(unit_line "$STATE/want/$d" radio)" ]; }; then
+				# a link whose settings changed: back on its previous ones (the
+				# other link's failure is its reason); unchanged: as wanted
+				rm -f "$STATE/applied/$d"; rm -rf "$STATE/cand/$d"
+				[ -f "$STATE/previous/$d" ] ||
+					prev_write "$d" "$(prev_get "$(mld_links_other "$d")" state)" "its AP MLD link $(mld_links_other "$d") failed: $(prev_get "$(mld_links_other "$d")" reason)" skipped '' \
+						"an AP MLD link radio: no automatic retry (it would restart the whole hostapd and drop the clients on the MLD); save the settings again to retry"
+				if ! unit_restart "$d" "$STATE/good/$d/unit"; then
+					eerror "radio $d: its previous settings could not be put back either"
+					rm -f "$STATE/previous/$d"; rm -rf "$STATE/good/$d"
+				fi
+			elif mld_radio "$d"; then
+				rm -f "$STATE/applied/$d"
+				unit_restart "$d" || rc=1
+			else
+				unit_apply "$d" || rc=1
+			fi
+		done
+		rc=1
+	fi
 	# a link radio that needed a restart of its own: hostapd whole, once
 	if [ "$MLD_NEED_FULL" = 1 ] && [ "$MLD_FULL_DONE" != 1 ]; then
 		einfo "full hostapd restart for the AP MLD (MLD-RADIO-RESTART)"
@@ -1893,7 +2266,7 @@ stop_hostapd() {
 	# the stations after the APs, then their routing and interfaces
 	# shellcheck disable=SC2013 # one validated name per line
 	for d in $(cat "$STATE/stations" 2>/dev/null); do "$WIFI_STA" down "$d"; done
-	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed"
+	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band"
 	sta_mon_apply
 	"$WIFI_STA" unroute
 	vif_prune ""
@@ -1903,10 +2276,11 @@ stop_hostapd() {
 	br_prune ""
 	net_prune ""
 	rm -f "$STATE/l2.conf"
-	rm -rf "$STATE/ids" "$STATE/reprobe" "$STATE/failed"
+	rm -rf "$STATE/ids" "$STATE/reprobe" "$STATE/failed" "$STATE/previous" "$STATE/cand"
 }
 
 start() {
+	local k
 	svc_lock
 	# what an earlier failed start, or anything else, left running
 	orphans_stop
@@ -1922,7 +2296,14 @@ start() {
 	fi
 	# [MLO-STALE-MLD-DELETE-TRAP] (mld_stale): a module that held an AP MLD
 	# the list no longer has is unloaded first (a stop that kept it loaded)
-	if wifi_loaded && mld_stale; then
+	if wifi_loaded && ko_mismatch; then
+		ewarn "the loaded Wi-Fi module is not the build the network list needs (an AP MLD: the MLO build; none: the single-radio build): reloading it"
+		slog "start: reloading the Wi-Fi module: $( ko_mlo_wanted && echo 'the list has an AP MLD (the MLO build)' || echo 'the list has no AP MLD (the single-radio build)')"
+		ebegin "Unloading bca_pcie_ipc"
+		rmmod bca_pcie_ipc
+		eend $?
+		rm -f "$STATE/radio-macs"
+	elif wifi_loaded && mld_stale; then
 		ewarn "the loaded Wi-Fi module held an AP MLD the network list no longer has: reloading it (MLO-STALE-MLD-DELETE-TRAP)"
 		slog "start: reloading the Wi-Fi module: it held an AP MLD the network list no longer has (MLO-STALE-MLD-DELETE-TRAP)"
 		ebegin "Unloading bca_pcie_ipc"
@@ -1935,7 +2316,8 @@ start() {
 		rm -f "$STATE/mld.load"
 		ebegin "Loading bca_pcie_ipc ${WIFI_ARGS}"
 		# shellcheck disable=SC2086 # WIFI_ARGS: module parameters
-		if [ -n "${WIFI_KO:-}" ]; then insmod "$WIFI_KO" $WIFI_ARGS
+		k=$(ko_for_list)
+		if [ -n "$k" ]; then insmod "$k" $WIFI_ARGS
 		else modprobe bca_pcie_ipc $WIFI_ARGS; fi
 		eend $? || { svc_unlock; return 1; }
 		# [MLO-REBIND-FUTILE] the driver's dead-member messages so far (gt-be98-wifi-reprobe)
@@ -1975,6 +2357,7 @@ start() {
 	# a restart re-made the SSIDs' bridges: the gateway addresses follow
 	# shellcheck disable=SC2086 # a command line
 	[ -n "$GW_FOLLOW" ] && $GW_FOLLOW > /dev/null 2>&1
+	prev_report
 	svc_unlock
 	return 0
 }
@@ -1994,6 +2377,17 @@ reload() {
 	# [MLO-STALE-MLD-DELETE-TRAP] the last AP MLD of this module load is
 	# gone: the module reloaded (stop with it unloaded, then start), not a
 	# reload; only on that transition (mld_stale)
+	if ko_mismatch; then
+		ewarn "the network list needs the other Wi-Fi module build (an AP MLD: the MLO build; none: the single-radio build): reloading the Wi-Fi module"
+		slog "reload: the network list needs the other Wi-Fi module build: reloading the Wi-Fi module"
+		svc_unlock
+		WIFI_UNLOAD_ON_STOP=yes stop
+		start
+		rc=$?
+		# shellcheck disable=SC2086 # a command line
+		[ -n "$LAN_FOLLOW" ] && $LAN_FOLLOW > /dev/null 2>&1
+		return $rc
+	fi
 	if mld_stale; then
 		ewarn "the last MLO network is gone: reloading the Wi-Fi module (the firmware keeps the AP MLD's tables until it reloads: MLO-STALE-MLD-DELETE-TRAP)"
 		slog "reload: the last MLO network is gone: reloading the Wi-Fi module (MLO-STALE-MLD-DELETE-TRAP)"
@@ -2016,6 +2410,7 @@ reload() {
 	# shellcheck disable=SC2086 # a command line
 	[ -n "$GW_FOLLOW" ] && $GW_FOLLOW > /dev/null 2>&1
 	leds_apply	# led= of the list may have changed
+	prev_report
 	svc_unlock
 	return $rc
 }
@@ -2090,6 +2485,12 @@ status() {
 		else
 			eerror "radio $d FAILED to start ($(fail_get "$d" state)), retry $(( $(fail_get "$d" tries) + 1 ))/3 pending: $(fail_get "$d" reason)"
 		fi
+		rc=1
+	done
+	for p in "$STATE"/previous/*; do
+		[ -f "$p" ] || continue
+		d=${p##*/}
+		eerror "radio $d ($(prev_get "$d" band)): previous settings running ($(prev_get "$d" running)); the saved settings ($(prev_get "$d" saved)) failed: $(prev_get "$d" reason)"
 		rc=1
 	done
 	[ -s "$STATE/gen/sched" ] && einfo "schedules: $(tr '\n' ' ' < "$STATE/gen/sched")"

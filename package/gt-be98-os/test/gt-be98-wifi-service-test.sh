@@ -73,6 +73,8 @@ PING) echo PONG ;;
 INTERFACES) awk '{ for (i = 2; i <= NF; i++) print $i }' "$S" ;;
 ADD)	a=${2#bss_config=}; phy=${a%%:*}; f=${a#*:}
 	[ -f "$f" ] || { echo FAIL; exit 0; }
+	# hostapd refuses a config with an unknown item (the service's lab fault hook)
+	grep -qx 'gt_be98_fault_injected=1' "$f" && { echo FAIL; exit 0; }
 	names=$(sed -n 's/^\(interface\|bss\)=//p' "$f")
 	for n in $names; do case $n in mld*) continue ;; esac; inuse "$n" && { echo FAIL; exit 0; }; done
 	if grep -q "^$phy " "$S"; then
@@ -482,6 +484,19 @@ check "station off: no station, no vif" "|" "$(cat "$T/run/gt-be98-wifi/stations
 check "station only: hostapd stopped, the station up" "0 stop sta up bcawl0" "$rc $(tail -n1 "$T/daemon") $(tr '\n' '|' < "$T/seq" | grep -o 'sta up bcawl0')"
 ( stop_hostapd ) >> "$T/out" 2>&1
 check "stop: the station down, routing undone" "down bcawl0 unroute" "$(grep -E '^(down|unroute)' "$T/stalog" | tail -n2 | cut -d' ' -f1,2 | tr '\n' ' ' | sed 's/ *$//')"
+# the client Wi-Fi's band order (station fallback=): the band gt-be98-wifi-sta chose ($STATE/sta-band, generator -Y)
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'fallback=2g\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+: > "$T/seq"; apply
+check "fallback=2g: the station on its station= band, the plan's band order" "0 bcawl0 staband 5gl 5gl,2g" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 2g > "$T/run/gt-be98-wifi/sta-band"; : > "$T/seq"; apply
+check "sta-band 2g: the 5gl station down first, the station up on bcawl3, staband 2g" "0 yes yes bcawl3 staband 2g 5gl,2g" \
+	"$rc $(grep -q 'sta down bcawl0' "$T/seq" && echo yes || echo no) $(grep -q 'sta up bcawl3' "$T/seq" && echo yes || echo no) $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 6g > "$T/run/gt-be98-wifi/sta-band"; apply
+check "sta-band 6g (not in the order): the station= band, warned" "0 bcawl0 yes" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep -q -- '-Y 6g: not a band of the station' "$T/out" && echo yes || echo no)"
+( stop_hostapd ) >> "$T/out" 2>&1
+check "stop: the band choice forgotten (a start begins on the station= band)" "no" "$([ -f "$T/run/gt-be98-wifi/sta-band" ] && echo yes || echo no)"
 : > "$T/nets"; apply
 
 # 18. beacon protection: the radios whose driver advertises it (iw phy info
@@ -602,7 +617,9 @@ check "given up: no second syslog line" "1" "$(grep -c 'after 3 retries' "$T/slo
 : > "$T/out"; ( status ) >> "$T/out" 2>&1; src=$?
 check "status: an error naming bcawl0, given up, the reason; non-zero" "yes 1" \
 	"$(grep -q ' E radio bcawl0 FAILED to start (DISABLED), given up after 3 retries: .*interface state COUNTRY_UPDATE->DISABLED' "$T/out" && echo yes || echo no) $src"
-# a new config of that radio: a new count, restarted at once
+# a new config of that radio: a new count, restarted at once (no previous
+# settings kept: the bounded retries; RESTORE-LAST-GOOD has its own checks)
+rm -rf "$T/run/gt-be98-wifi/good"
 sed -i '1i radio=5gl\nchannel=44' "$T/nets"
 at 9001
 check "5gl channel changed: restarted at once" "REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf" "$(echo "$cmds" | tr '\n' '|' | sed 's/|$//')"
@@ -612,6 +629,7 @@ rm -f "$T/state-bcawl0"; at 9003
 check "ENABLED: the record goes, recovered said, rc 0" "0 no 1" "$rc $([ -f "$F" ] && echo yes || echo no) $(grep -c 'radio bcawl0 recovered (ENABLED)' "$T/slog")"
 # a failure INSIDE the ADD (hostapd answers FAIL): the same budget
 sed -i '/^radio=5gl$/d; /^channel=44$/d' "$T/nets"
+rm -rf "$T/run/gt-be98-wifi/good"
 echo 'hostapd-bcawl0' > "$T/fail"; at 9100
 check "ADD FAIL: rc 1, recorded ADD-FAILED, retry at +30" "1 state=ADD-FAILED next=9130" "$rc $(grep '^state=' "$F") $(grep '^next=' "$F")"
 at 9110; check "  9110: held (no ADD for bcawl0)" "0" "$(echo "$cmds" | grep -c 'ADD bss_config=phy0')"
@@ -760,6 +778,154 @@ else
 	check "lock: svc_lock exists" "yes" "no"
 fi
 kill $(fakes pids) 2>/dev/null
+
+# 25b. RESTORE-LAST-GOOD (RC17, docs/WIFI-PREVIOUS-SETTINGS.md): settings never
+# tried before fail -> the radio's last good settings put back once, not retried;
+# $STATE/previous/<dev> says so; a revert restarts nothing
+P0="$T/run/gt-be98-wifi/previous/bcawl0"; GD="$T/run/gt-be98-wifi/good"
+rm -rf "$T/slots" "$T"/state-* "$T/fail" "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+{ net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"; export GT_BE98_LOG="$T/slog"; : > "$T/slog"
+at 3000; at 3001
+check "RLG control: both radios run, ENABLED settings kept as good (5gl, 2g), no record" "0 yes yes no" \
+	"$rc $([ -f "$GD/bcawl0/unit" ] && echo yes || echo no) $([ -f "$GD/bcawl3/unit" ] && echo yes || echo no) $([ -f "$P0" ] && echo yes || echo no)"
+check "RLG: the good copy points at its own files (not the generated ones)" "0 yes" \
+	"$(grep -c "$G/" "$GD/bcawl0/unit") $(grep -q "^conf $GD/bcawl0/hostapd-bcawl0.conf\$" "$GD/bcawl0/unit" && echo yes || echo no)"
+# R1: new settings hostapd refuses (ADD FAIL): the previous ones put back at once
+sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; : > "$T/slog"
+at 3002
+check "R1 ADD-FAILED: rc 1; REMOVE, the new ADD (FAIL), the previous ADD; 2g untouched" \
+	"1 REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf 0" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(echo "$cmds" | grep -c bcawl3)"
+check "R1: previous record (state, saved with channel 44, running without), no failed record, bcawl0 runs" \
+	"dev=bcawl0 band=5gl state=ADD-FAILED yes yes no phy3 bcawl3|phy0 bcawl0" \
+	"$(grep -E '^(dev|band|state)=' "$P0" | tr '\n' ' ')$(grep -q '^saved=country=FR channel=44 width=40$' "$P0" && echo yes || echo no) $(grep -q '^running=country=FR$' "$P0" && echo yes || echo no) $([ -f "$F" ] && echo yes || echo no) $(hapd | tr '\n' '|' | sed 's/|$//')"
+check "R1: syslog says it once" "1" "$(grep -c 'radio bcawl0: its saved settings failed (hostapd: ADD-FAILED): .*running its previous settings (RESTORE-LAST-GOOD)' "$T/slog")"
+at 3003
+check "R1: the next apply: not retried (no command), rc 0 (a standing condition), said as a warning" "0 - yes" "$rc -$cmds $(grep -q '! radio bcawl0: previous settings running' "$T/out" && echo yes || echo no)"
+check "R1: the record: one automatic retry pending at +600 s" "retry=pending retry_at=3602 retry_note=" "$(grep -E '^retry' "$P0" | tr '\n' ' ' | sed 's/ $//')"
+at 3200
+check "R1: 200 s later: still not retried (no 30/120 s retry)" "0 -" "$rc -$cmds"
+: > "$T/out"; ( status ) >> "$T/out" 2>&1; src=$?
+check "R1 status: the previous-settings line, non-zero" "yes 1" \
+	"$(grep -q ' E radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed: ' "$T/out" && echo yes || echo no) $src"
+: > "$T/out"; ( prev_report ) >> "$T/out" 2>&1
+check "R1 prev_report outside the apply that restored: the same line, a warning" "1" "$(grep -c '! radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed' "$T/out")"
+# R1b: another new save that fails too: tried once, the previous ones back again, a new record
+sed -i 's/^channel=44$/channel=48/' "$T/nets"; at 3300
+check "R1b another new save (48): tried, failed, previous back; the record names 48" \
+	"1 2 yes" "$rc $(echo "$cmds" | grep -c '^ADD') $(grep -q '^saved=country=FR channel=48 width=40$' "$P0" && echo yes || echo no)"
+# R1c revert: the running settings saved again: the record goes, nothing restarted
+sed -i '/^radio=5gl$/d; /^channel=48$/d; /^width=40$/d' "$T/nets"; rm -f "$T/fail"; at 3400
+check "R1c revert: rc 0, no command, no record, its unit on the generated files again" "0 - no yes" \
+	"$rc -$cmds $([ -f "$P0" ] && echo yes || echo no) $(grep -q "^conf $G/hostapd-bcawl0.conf\$" "$T/run/gt-be98-wifi/applied/bcawl0" && echo yes || echo no)"
+at 3401; check "R1c: then unchanged" "0 -" "$rc -$cmds"
+# R2: new settings that fail AFTER the ADD (DISABLED): the previous ones put back at the failure
+sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; at 3500
+check "R2 control: the new settings started (REMOVE + ADD)" "0 REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf" "$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//')"
+echo DISABLED > "$T/state-bcawl0"; printf '3500.5: bcawl0: interface state HT_SCAN->DISABLED\n' >> "$T/hostapd.log"; at 3501
+check "R2 DISABLED: rc 1, REMOVE + the previous ADD, record state DISABLED with hostapd's reason" \
+	"1 REMOVE bcawl0|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf state=DISABLED yes no" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(grep '^state=' "$P0") $(grep -q '^reason=.*HT_SCAN->DISABLED' "$P0" && echo yes || echo no) $([ -f "$F" ] && echo yes || echo no)"
+rm -f "$T/state-bcawl0"; at 3502
+check "R2: the previous settings run: kept, not retried, rc 0" "0 -" "$rc -$cmds"
+# R3: the previous settings stop running too: forgotten, the saved ones tried again (bounded retries)
+echo DISABLED > "$T/state-bcawl0"; at 3600
+check "R3 previous DISABLED too: record and good copy gone, the saved settings tried again" \
+	"no no ADD bss_config=phy0:$G/hostapd-bcawl0.conf" \
+	"$([ -f "$P0" ] && echo yes || echo no) $([ -d "$GD/bcawl0" ] && echo yes || echo no) $(echo "$cmds" | grep '^ADD')"
+at 3601
+check "R3: still DISABLED: the bounded retries (a failed record, retry at +30)" "yes next=3631" "$([ -f "$F" ] && echo yes || echo no) $(grep '^next=' "$F")"
+rm -f "$T/state-bcawl0"; at 3602; at 3603
+check "R3: ENABLED: the failed record goes, those settings are the good ones now" "0 no yes" \
+	"$rc $([ -f "$F" ] && echo yes || echo no) $([ "$(cat "$GD/bcawl0/settings" 2>/dev/null)" = 'country=FR channel=44 width=40' ] && echo yes || echo no)"
+# R4 guards: the same settings failing (nothing else to put back): the bounded retries
+echo DISABLED > "$T/state-bcawl0"; at 3700; at 3701
+check "R4 the good settings themselves fail: no restore, a failed record" "no yes" "$([ -f "$P0" ] && echo yes || echo no) $([ -f "$F" ] && echo yes || echo no)"
+rm -f "$T/state-bcawl0"; at 3702; at 3703
+# R5 guard: the previous settings' bridge is gone (their network deleted, another one instead): not put back
+{ printf 'radio=5gl\nchannel=36\nwidth=20\n'; net 2 a sae password1 "2g 5gl" 2; } > "$T/nets"
+echo '/gen/hostapd-bcawl0' > "$T/fail"; at 3800
+check "R5 the previous settings' bridge gone: not put back (one ADD), a failed record" "1 no yes" \
+	"$(echo "$cmds" | grep -c '^ADD bss_config=phy0') $([ -f "$P0" ] && echo yes || echo no) $([ -f "$F" ] && echo yes || echo no)"
+rm -f "$T/fail"
+# R6 a reload ends with the line, non-zero (the web UI shows the last line)
+{ net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"; at 3900; at 3901; at 3902
+sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"
+RCS=started; : > "$T/out"; rc reload
+check "R6 reload: non-zero, its last line the previous-settings line (an error)" "1 started|yes" \
+	"$RC|$(tail -n1 "$T/out" | grep -q 'E radio bcawl0 (5gl): previous settings running' && echo yes || echo no)"
+: > "$T/out"; rc reload
+check "R6 the next reload (an unrelated apply): rc 0, the line as a warning, no error" "0 started|yes 0" \
+	"$RC|$(tail -n1 "$T/out" | grep -q '! radio bcawl0 (5gl): previous settings running' && echo yes || echo no) $(grep -c ' E ' "$T/out")"
+# R8 the one automatic retry, failing again: back on the previous settings, no further retry
+rm -f "$T/fail"; at 4000; at 4001
+sed -i 's/^channel=44$/channel=48/' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4100
+T8=$(grep '^since=' "$P0" | cut -d= -f2)
+check "R8 control: restored at 4100 (a fresh baseline)" "4100 retry=pending" "$T8 $(grep '^retry=' "$P0")"
+at $((T8 + 599))
+check "R8 599 s after the restore: no retry yet" "0 -" "$rc -$cmds"
+: > "$T/slog"; at $((T8 + 600))
+check "R8 at +600: the saved settings retried once (REMOVE, ADD: FAIL), the previous ones back; rc 1" \
+	"1 REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//')"
+check "R8: the record says the retry failed, no further one; both logged" "retry=failed retry_at= 1 1 1" \
+	"$(grep -E '^retry(_at)?=' "$P0" | tr '\n' ' ')$(grep -c '^retry_note=the automatic retry failed too' "$P0") $(grep -c 'radio bcawl0: the automatic retry of its saved settings (once)' "$T/slog") $(grep -c 'radio bcawl0: the automatic retry of its saved settings failed .*no further retry' "$T/slog")"
+at $((T8 + 1300)); at $((T8 + 5000))
+check "R8: later: never retried again, rc 0" "0 -" "$rc -$cmds"
+# R9 the retry works: the saved settings run, the record goes, they are the good ones then
+sed -i 's/^channel=48$/channel=52/' "$T/nets"; at 6000
+T9=$(grep '^since=' "$P0" | cut -d= -f2)
+check "R9 another failing save (52): restored, retry pending" "6000 retry=pending" "$T9 $(grep '^retry=' "$P0")"
+rm -f "$T/fail"; : > "$T/slog"; at 6600
+check "R9 at +600: the retry (REMOVE + ADD of the saved settings, accepted), rc 0, record retry=running" \
+	"0 REMOVE bcawl0|ADD bss_config=phy0:$G/hostapd-bcawl0.conf retry=running" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(grep '^retry=' "$P0")"
+at 6601
+check "R9 ENABLED: the record goes, said; the saved settings are the good ones" "0 no 1 yes" \
+	"$rc $([ -f "$P0" ] && echo yes || echo no) $(grep -c 'the automatic retry of its saved settings worked (ENABLED)' "$T/slog") $([ "$(cat "$GD/bcawl0/settings" 2>/dev/null)" = 'country=FR channel=52 width=40' ] && echo yes || echo no)"
+# R10 the retry starts, then goes DISABLED: the previous settings back, no further retry
+sed -i 's/^channel=52$/channel=56/' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 7000
+rm -f "$T/fail"; at 7600
+check "R10 control: the retry started" "retry=running" "$(grep '^retry=' "$P0")"
+echo DISABLED > "$T/state-bcawl0"; at 7601; rm -f "$T/state-bcawl0"
+check "R10 the retry DISABLED: REMOVE + the previous ADD, rc 1, retry=failed" \
+	"1 REMOVE bcawl0|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf retry=failed" \
+	"$rc $(echo "$cmds" | tr '\n' '|' | sed 's/|$//') $(grep '^retry=' "$P0")"
+at 8500; check "R10: no further retry" "0 -" "$rc -$cmds"
+# H the lab fault hook: settings the generator takes, made invalid for hostapd on the named radio only
+export WIFI_FAULT_FILE="$T/fault" GT_BE98_RELEASE_FILE="$T/release"; echo 'release-mode no' > "$T/release"
+sed -i 's/^channel=56$/channel=36/' "$T/nets"; at 9000; at 9001; rm -f "$P0"
+# another radio's fault line, matching this radio's config: nothing for this radio
+echo 'bcawl3 channel=40' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; at 9050
+check "H control: a fault line naming another radio does not touch bcawl0 (accepted, no record)" "0 0 no" \
+	"$rc $(grep -c 'gt_be98_fault_injected' "$G/hostapd-bcawl0.conf") $([ -f "$P0" ] && echo yes || echo no)"
+sed -i 's/^channel=40$/channel=36/' "$T/nets"; at 9060; at 9061
+printf 'bcawl3 channel=11
+bcawl0 channel=40
+' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; : > "$T/slog"; at 9100
+check "H lab image: the radio started with channel=40 made invalid, hostapd refuses it, the previous settings back; said" \
+	"1 yes yes 1 0" \
+	"$rc $(grep -qx 'gt_be98_fault_injected=1' "$G/hostapd-bcawl0.conf" && echo yes || echo no) $([ -f "$P0" ] && echo yes || echo no) $(grep -c 'radio bcawl0: LAB FAULT HOOK: its config made invalid (channel=40)' "$T/slog") $(grep -c 'gt_be98_fault_injected' "$G/hostapd-bcawl3.conf")"
+check "H: the previous settings' copy never carries the fault line" "0" "$(cat "$GD"/bcawl0/*.conf | grep -c gt_be98_fault_injected)"
+sed -i 's/^channel=40$/channel=36/' "$T/nets"; at 9200; rm -f "$P0"; at 9201
+# a fault line both the saved and the previous settings hold: only the saved ones are hooked (the previous come back)
+echo 'bcawl0 hw_mode=a' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; at 9250
+check "H: the hook applies to the saved settings only: the previous settings (same line) put back, running" "1 yes phy0 bcawl0" \
+	"$rc $([ -f "$P0" ] && echo yes || echo no) $(hapd | grep '^phy0 ')"
+sed -i 's/^channel=40$/channel=36/' "$T/nets"; rm -f "$T/fault"; at 9260; rm -f "$P0"; at 9261
+echo 'release-mode yes' > "$T/release"; echo 'bcawl0 channel=40' > "$T/fault"; sed -i 's/^channel=36$/channel=40/' "$T/nets"; : > "$T/out"; at 9300
+check "H release image: the hook ignored (said), the settings started, no record" "0 0 yes no" \
+	"$rc $(grep -c 'gt_be98_fault_injected' "$G/hostapd-bcawl0.conf") $(grep -q 'fault ignored: a release image honours no fault hook\|gt-be98-wifi-fault ignored\|fault ignored' "$T/out" && echo yes || echo no) $([ -f "$P0" ] && echo yes || echo no)"
+rm -f "$T/fault" "$T/release"; unset WIFI_FAULT_FILE GT_BE98_RELEASE_FILE
+# R7 the radio leaves the plan: its record goes; stop: no record, the good copies kept
+sed -i 's/^channel=40$/channel=44/' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 9400
+check "R7 control: bcawl0 runs its previous settings (a record)" "yes" "$([ -f "$P0" ] && echo yes || echo no)"
+{ net 1 a sae password1 2g 1; } > "$T/nets"; rm -f "$T/fail"; at 9401
+check "R7 5gl out of the plan: its record gone" "no" "$([ -f "$P0" ] && echo yes || echo no)"
+( stop_hostapd ) >> "$T/out" 2>&1; RCS=stopped
+check "R7 stop: no previous dir, no candidates, the good copies kept" "no no yes" \
+	"$([ -d "$T/run/gt-be98-wifi/previous" ] && echo yes || echo no) $([ -d "$T/run/gt-be98-wifi/cand" ] && echo yes || echo no) $([ -d "$GD/bcawl3" ] && echo yes || echo no)"
+unset GT_BE98_NOW GT_BE98_LOG; kill $(fakes pids) 2>/dev/null; rm -f "$T/fail" "$T"/state-*; : > "$T/nets"; apply
 
 # 26. multicast (owner batch 1): the bridge's snooping/querier, multicast-to-
 # unicast on the BSS ports only (never a trunk VLAN, never a station), on a
@@ -968,6 +1134,77 @@ printf 'country=FR\nnetwork=2\nssid=plain\nsecurity=sae\npassphrase=password2\nb
 ZB=$(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "bcawl2-1" { print $7 }' "$G/plan")
 hap_down_all; rm -f "$T/slots"; echo "$ZB" > "$T/run/gt-be98-wifi/mld.load"; apply
 check "MLD-STALE: the service passes the recorded MLD addresses (-Z): no BSS on $ZB" "0 no" "$rc $(awk -v a="$ZB" '$1 == "bss" && $7 == a' "$G/plan" | grep -q . && echo yes || echo no)"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+# RESTORE-LAST-GOOD on the MLO build: a link radio's new settings fail -> the whole hostapd, the plan's
+# own MLD, both links on their previous settings (an unchanged link as wanted); never across an MLD change
+GD="$T/run/gt-be98-wifi/good"; PV="$T/run/gt-be98-wifi/previous"
+rm -rf "$GD" "$PV" "$T/run/gt-be98-wifi/cand" "$T/slots" "$T/fail"; touch "$T/loaded"; : > "$T/modlog"
+mlo_nets > "$T/nets"; apply; apply
+L6=$(awk '$1 == "mld" { print $3 }' "$G/plan")
+check "MLO RLG control: rc 0, good copies of both links with the MLD line" "0 yes yes" \
+	"$rc $([ -f "$GD/bcawl2/mld" ] && echo yes || echo no) $([ -f "$GD/bcawl1/mld" ] && echo yes || echo no)"
+: > "$T/daemon"; : > "$T/iwlog"; : > "$T/seq"; echo '/gen/hostapd-bcawl2' > "$T/fail"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG 6 GHz new settings refused: rc 1, two full restarts (the MLD change, then the restore)" "1 stop|start|stop|start" \
+	"$rc $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//')"
+check "MLO RLG: mld0 made again with the same address, the MAP first on its previous settings, the unchanged 5gh link as wanted" \
+	"phy phy9 interface add mld0 type __ap addr $L6 radios 0x6|ADD bss_config=bcawl2:$GD/bcawl2/hostapd-bcawl2.conf|ADD bss_config=bcawl1:$G/hostapd-bcawl1.conf" \
+	"$(grep 'interface add mld0' "$T/iwlog" | tail -n1)|$(awk '/^iw add mld0/ { l = "" ; next } /^hapd ADD bss_config=bcawl[12]:/ { sub(/^hapd /, ""); l = l (l == "" ? "" : "|") $0 } END { print l }' "$T/seq")"
+check "MLO RLG: a record for the 6 GHz link only (ADD-FAILED, the saved channel 53)" "yes no yes" \
+	"$([ -f "$PV/bcawl2" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -q '^saved=country=FR channel=53 width=160$' "$PV/bcawl2" && echo yes || echo no)"
+check "MLO RLG: no automatic retry for an AP MLD link, the record says why" "retry=skipped retry_at= 1" \
+	"$(grep -E '^retry(_at)?=' "$PV/bcawl2" | tr '\n' ' ')$(grep -c '^retry_note=an AP MLD link radio: no automatic retry (it would restart the whole hostapd and drop the clients on the MLD)' "$PV/bcawl2")"
+: > "$T/daemon"; GT_BE98_NOW=$(( $(grep '^since=' "$PV/bcawl2" | cut -d= -f2) + 700 )) apply
+check "MLO RLG: 700 s later: no retry, no restart" "-|" "-$cmds|$(cat "$T/daemon")"
+: > "$T/daemon"; apply
+check "MLO RLG: the next apply: no restart, no command, rc 0 (a standing condition)" "0 -|" "$rc -$cmds|$(cat "$T/daemon")"
+: > "$T/daemon"; rm -f "$T/fail"; mlo_nets > "$T/nets"; apply
+check "MLO RLG revert: rc 0, the record gone" "0 no" "$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no)"
+apply; apply
+# the lab fault hook on an MLD link: a line both its saved and its previous settings hold; only the saved ones
+# hooked, so the links come back on their previous settings (the hook never touches a restore)
+WIFI_FAULT_FILE="$T/fault" GT_BE98_RELEASE_FILE="$T/release"; export WIFI_FAULT_FILE GT_BE98_RELEASE_FILE
+echo 'release-mode no' > "$T/release"; echo 'bcawl2 hw_mode=a' > "$T/fault"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG hook: the 6 GHz link's saved settings hooked, its previous settings put back unhooked, running" "1 yes 0 yes" \
+	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(cat "$GD"/bcawl2/*.conf | grep -c gt_be98_fault_injected) $(hapd | grep -qw bcawl2 && echo yes || echo no)"
+rm -f "$T/fault" "$T/release"; unset WIFI_FAULT_FILE GT_BE98_RELEASE_FILE; mlo_nets > "$T/nets"; apply; apply
+# RC16 interaction: the last MLO network deleted (the module reloaded) and the 5 GHz-high radio's new
+# settings refused: its previous settings carried the MLD, so they are NOT put back (no MLD re-made)
+echo '/gen/hostapd-bcawl1' > "$T/fail"; mlo_nets 37 0 > "$T/nets"; RCS=started; : > "$T/modlog"; : > "$T/iwlog"; rc reload
+check "MLO RLG x MLD-STALE: module reloaded; 5gh refused: a failed record, no previous record, no mld0 made" \
+	"rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes no 0" \
+	"$(tr '\n' '|' < "$T/modlog")$([ -f "$T/run/gt-be98-wifi/failed/bcawl1" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -c 'interface add mld0' "$T/iwlog")"
+rm -f "$T/fail"; rc stop; rm -rf "$GD" "$PV"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+# [STA-MLO-MEMBER] an MLO image carries the single-radio build too: it is loaded for a list without an AP
+# MLD (a station on 5gh/6g finds networks there), the MLO build for a list with one; a list that moves across
+# that line reloads the module. Fakes: srcversion SINGLE (KO_SINGLE) / MLO (modprobe)
+KO_SINGLE="$T/single.ko"; SYSMOD="$T/sysmod"; : > "$KO_SINGLE"; mkdir -p "$SYSMOD/bca_pcie_ipc"
+modinfo() { [ "$1 $2 $3" = "-F srcversion $KO_SINGLE" ] && echo SINGLE; return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; echo SINGLE > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+rc stop; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; touch "$T/loaded"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc start
+check "KO choice: start, the MLO build loaded, no AP MLD in the list: unloaded, the single-radio build loaded (insmod), said" \
+	"0 started|rmmod bca_pcie_ipc|insmod $KO_SINGLE|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'not the build the network list needs' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: a reload, same list: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprobe), said" \
+	"0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
+check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W
+rc stop; unset WIFI_KO; WIFI_BENCH_STA_MLO="$T/stamlo.ko"; : > "$WIFI_BENCH_STA_MLO"; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=password9\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rc start
+check "BENCH STA-MLO: the TEST module loaded (insmod), the generator said -W" "insmod $T/stamlo.ko|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+rm -f "$WIFI_BENCH_STA_MLO"; rc stop; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"; rc start
+check "BENCH STA-MLO: the file missing: ignored, warned, no -W" "yes|no" \
+	"$(grep -q 'WIFI_BENCH_STA_MLO .*no such file' "$T/out" && echo yes || echo no)|$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+unset WIFI_BENCH_STA_MLO
+rc stop; unset WIFI_KO; unset -f modinfo insmod; KO_SINGLE="$T/none.ko"; rm -rf "$SYSMOD"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
 wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
