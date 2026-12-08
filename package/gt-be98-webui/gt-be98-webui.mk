@@ -13,6 +13,9 @@
 # dev-int 2026-12-08 (imgdev2+): wu-features-2026-12-08 2e8e4e3df83dff8216510c6bfa6774978400fcad,
 #  --version gt-be98-rc16-20-g2e8e4e3, delivery webui.dev-int-2e8e4e3,
 #  webui sha256 6177d6e296400324b4af5cce901f2c92a3e5b0fcf16060993b5d9a0f2831e244 (RC17: 5c69a41, 5efeaba6...)
+# dev-int 2026-12-08 (imgdev3): wu-dev-int-2026-12-08 1804186f5b1c6b61469973f2a78de726b3e19266 = wu-features 2e8e4e3
+#  + wu-stastats d999a48 + wu-wifisched 0ef4352, --version gt-be98-rc16-25-g1804186, delivery webui.dev-int3-1804186,
+#  webui sha256 c269021578268016a1bef462884ab3ac54471798a24c260cf7ecacc829055b54
 GT_BE98_WEBUI_SOURCE =
 GT_BE98_WEBUI_LICENSE = see gt-be98-webui-go
 GT_BE98_WEBUI_DIR_SRC = $(call qstrip,$(BR2_PACKAGE_GT_BE98_WEBUI_DIR))
