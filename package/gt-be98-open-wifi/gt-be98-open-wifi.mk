@@ -85,7 +85,10 @@
 # om-mlo-product-2026-11-26 b1572415 (int lane 17i): c204efd1 + CAC-RERUN 90ce8123 (the host CAC proof and deadline
 #  follow a firmware re-entry into PREISM_CAC after a whole-group cycle); b1572415 adds gate declarations only
 #  (driver/ identical to 90ce8123)
-GT_BE98_OPEN_WIFI_VERSION = b1572415dc6647930efc69a1283d593440f0b5a1
+# om-mlo-rc17-2026-12-07 d7402ec5 (int lane 18c, RC17): b1572415 + S16-TAKEOVER r2 (the takeover gate compares with the
+#  rows the firmware keeps; DFS state and beacon read after the takeover) + MLO-STALE-MLD-DELETE-TRAP fix (an MLD link's
+#  bsscfg is freed with interface_remove), rebased on main d936b346 (RC16)
+GT_BE98_OPEN_WIFI_VERSION = d7402ec55e5d43c042148aaf6a7153f0c26305f3
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
