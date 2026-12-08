@@ -88,6 +88,11 @@
 # om-mlo-rc17-2026-12-07 d7402ec5 (int lane 18c, RC17): b1572415 + S16-TAKEOVER r2 (the takeover gate compares with the
 #  rows the firmware keeps; DFS state and beacon read after the takeover) + MLO-STALE-MLD-DELETE-TRAP fix (an MLD link's
 #  bsscfg is freed with interface_remove), rebased on main d936b346 (RC16)
+# om-mlo-rc17d-2026-12-08 b40f1242 (int lane 18d, RC17 d): d7402ec5 + PMF-DEAUTH-ORDER on an MLD (q532 C6U: no firmware
+#  DEAUTHORIZE before the deauth of an MLD station) + bca_wait_abort aborts a wait on a FATAL signal only; b40f1242 adds
+#  gate declarations
+# [dev-int 12-08] RC17 d's two driver fixes (b436ad58, 4b0d1ace) are ports of om-mlo-linkloss 8868acf2 and d066d6a9, already in
+#  om-dev-int (every added line present); the dev line keeps its own pin.
 # dev-int 2026-12-08 (imgdev1): om-dev-int-2026-12-08 e4973120 = RC17 d7402ec5 + MLO 4-addr (D1-D3, AAP),
 #  MLO link loss (C6U, wait-abort), MLO security modes (+ 3-link 2.4 GHz, Suite-B-192), Wi-Fi 7 (a, b),
 #  cfgpass, fast roaming, STA lane (5c597142), multi-MLD 77628887, gate declarations. Feature integration for the test
