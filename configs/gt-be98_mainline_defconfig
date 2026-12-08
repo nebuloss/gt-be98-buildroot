@@ -140,6 +140,9 @@ BR2_PACKAGE_GT_BE98_OS_HOSTAPD_SUITEB192=y
 # MBO (CONFIG_MBO; Buildroot has no switch for it, see
 # package/gt-be98-os/Config.in). Off unless a hostapd config sets mbo=1.
 BR2_PACKAGE_GT_BE98_OS_HOSTAPD_MBO=y
+# WNM (CONFIG_WNM: bss_transition=, 802.11v) — the generator's kv=1 needs it;
+# flipped with KV=1 once the driver pin passed the RRM/WNM action frames.
+BR2_PACKAGE_GT_BE98_OS_HOSTAPD_WNM=y
 # FILS discovery frames for 6 GHz (CONFIG_FILS; package/gt-be98-os/Config.in).
 BR2_PACKAGE_GT_BE98_OS_HOSTAPD_FILS=y
 # airtime policy (CONFIG_AIRTIME_POLICY: airtime_mode, per-station weights the

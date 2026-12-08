@@ -1,0 +1,291 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] FT (802.11r) on a device-SME AP: the firmware answers the FT Authentication from the keys
+
+gt-be98 (lane fastroam, 2026-12-08). On this AP the radios run Broadcom's FBT engine (open-wifi bca_pcie_ipc,
+bca_ft.c, WIPHY_FLAG_HAVE_AP_SME): the firmware parses a station's FT Authentication, hands it to hostapd
+(WLC_E_FBT -> an Authentication frame) and keeps the station in an FT-pending state; it answers it, and later
+writes the Reassociation Response's FTE (MIC, GTK) itself, from PMKR1Name + PTK (KCK, KEK, TK) + GTK. An
+Authentication frame cannot carry those, so stock Broadcom hostapd sends `fbt_auth_resp` (wlc_fbt_auth_resp_t,
+wpa_auth_brcm.c) instead of the frame. This patch does the same through the driver's vendor commands
+(OUI 00:10:18): FT_AUTH_RESP / FT_DS_ADD_STA carry that struct, FT_CONF names R1KH-ID / R0KH-ID (mainline hostapd
+puts no FTE in the beacon, which is where stock's driver read them). Device SME only
+(!(drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME)); an own-MLME driver is untouched:
+  - handle_auth_ft_finish() / hostapd_notify_auth_ft_finish(): wpa_ft_fbt_send() instead of the frame;
+  - wpa_ft_send_rrb_auth_resp() (target AP, over the DS): FT_DS_ADD_STA on status 0 (stock brcm_add_ft_ds_sta);
+  - wpa_ft_install_ptk(): no pre-association set_key (the station is not in the driver yet); the PTK is set
+    after the reassociation (WPA_ASSOC_FT, retry=1), as stock ("reinstall same key since driver clears the key");
+  - hostapd_notif_assoc(): the driver's NEW_STATION does not say "reassociation" — an FT-authenticated station
+    whose request carries an FTE is one (so WPA_ASSOC_FT runs, not a 4-way); without an FTE its auth_alg is reset
+    to Open (an FT Authentication that was never used);
+  - hostapd_setup_wpa(): FT_CONF with r1_key_holder (default: own address) and nas_identifier (R0KH-ID).
+Inferred, unmeasured on air: the firmware's FTE matching hostapd's EAPOL-Key 3/4 FTE on the initial mobility
+domain association; IGTK (the struct carries none) for a PMF station.
+
+--- a/src/ap/wpa_auth.h
++++ b/src/ap/wpa_auth.h
+@@ -222,6 +222,9 @@
+ 	struct ft_remote_r1kh **r1kh_list;
+ 	int pmk_r1_push;
+ 	int ft_over_ds;
++	/* gt-be98: a device-SME driver (no WPA_DRIVER_FLAGS2_AP_SME) whose firmware runs the FT
++	 * frames: the FT Authentication answer and its keys go to the driver (ft_fbt_resp) */
++	int ft_device_sme;
+ 	int ft_psk_generate_local;
+ #endif /* CONFIG_IEEE80211R_AP */
+ 	int disable_gtk;
+@@ -419,6 +422,8 @@
+ 				   const u8 *eapol, size_t eapol_len);
+ #ifdef CONFIG_IEEE80211R_AP
+ 	struct wpa_state_machine * (*add_sta)(void *ctx, const u8 *sta_addr);
++	/* gt-be98: hand the firmware the FT answer + keys (wlc_fbt_auth_resp_t); ds = over the DS */
++	int (*ft_fbt_resp)(void *ctx, int ds, const u8 *data, size_t data_len);
+ 	int (*add_sta_ft)(void *ctx, const u8 *sta_addr);
+ 	int (*set_vlan)(void *ctx, const u8 *sta_addr,
+ 			struct vlan_description *vlan);
+@@ -701,6 +706,8 @@
+ 				int encrypt);
+ void wpa_auth_set_ptk_rekey_timer(struct wpa_state_machine *sm);
+ void wpa_auth_set_ft_rsnxe_used(struct wpa_authenticator *wpa_auth, int val);
++int wpa_ft_fbt_send(struct wpa_state_machine *sm, int ds, u16 status,
++		    const u8 *ies, size_t ies_len);
+ 
+ enum wpa_auth_ocv_override_frame {
+ 	WPA_AUTH_OCV_OVERRIDE_EAPOL_M3,
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2874,6 +2874,67 @@
+ }
+ 
+ 
++/* gt-be98 (device SME): the firmware answers the FT Authentication itself and writes the
++ * Reassociation Response's FTE, so it needs what the frame cannot carry — PMKR1Name, the PTK
++ * (KCK, KEK, TK) and the GTK. Stock Broadcom hostapd sends that as `fbt_auth_resp`
++ * (wlc_fbt_auth_resp_t, wpa_auth_brcm.c brcm_build_ft_auth_resp_send); the open-wifi driver takes
++ * the same struct as a vendor command (bca_ft.c). Layout: mac[6] pad[2] pmk_r1_name[16]
++ * kck[16] kek[16] tk1[16] tk2[16] le32 gtk_idx le32 gtk_len gtk[32] le32 ie_len u8 status ies[]. */
++#define FBT_AR_IES 0x85
++int wpa_ft_fbt_send(struct wpa_state_machine *sm, int ds, u16 status,
++		    const u8 *ies, size_t ies_len)
++{
++	struct wpa_authenticator *wpa_auth;
++	struct wpa_group *gsm;
++	size_t len;
++	u8 *buf;
++	int res;
++
++	if (!sm || !sm->wpa_auth || !sm->wpa_auth->cb->ft_fbt_resp)
++		return -1;
++	wpa_auth = sm->wpa_auth;
++	gsm = sm->group;
++	len = FBT_AR_IES + ies_len;
++	buf = os_zalloc(len);
++	if (!buf)
++		return -1;
++	os_memcpy(buf, sm->addr, ETH_ALEN);
++	if (status == WLAN_STATUS_SUCCESS) {
++		if (sm->PTK.kck_len > 16 || sm->PTK.kek_len > 16 ||
++		    sm->PTK.tk_len > 32) {
++			wpa_printf(MSG_INFO,
++				   "FT: device SME - KCK %zu / KEK %zu / TK %zu B do not fit the firmware's FT answer (16/16/32)",
++				   sm->PTK.kck_len, sm->PTK.kek_len,
++				   sm->PTK.tk_len);
++			os_free(buf);
++			return -1;
++		}
++		os_memcpy(buf + 0x08, sm->pmk_r1_name, WPA_PMK_NAME_LEN);
++		os_memcpy(buf + 0x18, sm->PTK.kck, sm->PTK.kck_len);
++		os_memcpy(buf + 0x28, sm->PTK.kek, sm->PTK.kek_len);
++		os_memcpy(buf + 0x38, sm->PTK.tk, sm->PTK.tk_len);
++		if (gsm && gsm->GN >= 1 && gsm->GN <= 2 &&
++		    gsm->GTK_len > 0 && gsm->GTK_len <= 32) {
++			WPA_PUT_LE32(buf + 0x58, gsm->GN);
++			WPA_PUT_LE32(buf + 0x5c, gsm->GTK_len);
++			os_memcpy(buf + 0x60, gsm->GTK[gsm->GN - 1],
++				  gsm->GTK_len);
++		}
++	}
++	WPA_PUT_LE32(buf + 0x80, ies_len);
++	buf[0x84] = status > 0xff ? 0xff : (u8) status;
++	if (ies_len)
++		os_memcpy(buf + FBT_AR_IES, ies, ies_len);
++	res = wpa_auth->cb->ft_fbt_resp(wpa_auth->cb_ctx, ds, buf, len);
++	bin_clear_free(buf, len);
++	wpa_printf(MSG_DEBUG, "FT: device SME - %s for " MACSTR
++		   " status=%u ies=%zu -> %d",
++		   ds ? "FT_DS_ADD_STA" : "FT_AUTH_RESP", MAC2STR(sm->addr),
++		   status, ies_len, res);
++	return res;
++}
++
++
+ void wpa_ft_install_ptk(struct wpa_state_machine *sm, int retry)
+ {
+ 	enum wpa_alg alg;
+@@ -2899,6 +2960,16 @@
+ 	if (!retry)
+ 		wpa_auth_add_sta_ft(sm->wpa_auth, sm->addr);
+ 
++	/* gt-be98 (device SME): before the reassociation the station exists only in the
++	 * firmware's FT-pending state; the PTK reaches it in the FT answer (wpa_ft_fbt_send) and
++	 * is set here after the reassociation (WPA_ASSOC_FT, retry=1) — what stock Broadcom
++	 * hostapd does ("reinstall same key since driver clears the key"). */
++	if (!retry && sm->wpa_auth->conf.ft_device_sme) {
++		wpa_printf(MSG_DEBUG,
++			   "FT: device SME - PTK set after the reassociation");
++		return;
++	}
++
+ 	/* FIX: add STA entry to kernel/driver here? The set_key will fail
+ 	 * most likely without this.. At the moment, STA entry is added only
+ 	 * after association has been completed. This function will be called
+@@ -3852,6 +3923,11 @@
+ 	struct ft_rrb_frame *frame;
+ 	u8 *pos;
+ 
++	/* gt-be98 (device SME): over the DS the station reassociates straight to this AP — the
++	 * firmware gets its keys now (stock brcm_add_ft_ds_sta, `fbt_ds_add_sta`) */
++	if (status == WLAN_STATUS_SUCCESS && wpa_auth->conf.ft_device_sme)
++		wpa_ft_fbt_send(sm, 1, status, resp_ies, resp_ies_len);
++
+ 	wpa_printf(MSG_DEBUG, "FT: RRB authentication response: STA=" MACSTR
+ 		   " CurrentAP=" MACSTR " status=%u (%s)",
+ 		   MAC2STR(sm->addr), MAC2STR(current_ap), status,
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -550,9 +550,18 @@
+ 	struct sta_info *sta;
+ 	int reply_res;
+ 
++	if (!(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME)) {
++		/* gt-be98 (device SME): the firmware holds the station in its FT-pending state
++		 * and answers it from the keys (wpa_ft_fbt_send), not from a frame */
++		sta = ap_get_sta(hapd, dst);
++		reply_res = (sta && wpa_ft_fbt_send(sta->wpa_sm, 0, status, ies,
++						    ies_len) == 0) ?
++			WLAN_STATUS_SUCCESS : WLAN_STATUS_UNSPECIFIED_FAILURE;
++	} else {
+ 	reply_res = send_auth_reply(hapd, NULL, dst, WLAN_AUTH_FT,
+ 				    auth_transaction, status, ies, ies_len,
+ 				    "auth-ft-finish");
++	}
+ 
+ 	sta = ap_get_sta(hapd, dst);
+ 	if (sta == NULL)
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -423,6 +423,21 @@
+ 		}
+ 	}
+ 
++#ifdef CONFIG_IEEE80211R_AP
++	/* gt-be98 (device SME): the driver's NEW_STATION does not say "reassociation", and an
++	 * FT association is always one. sta->auth_alg is FT only after an FT Authentication this
++	 * hostapd answered: a request carrying an FTE completes it (FT protocol); one without is a
++	 * plain (re)association after an FT Authentication that was never used. */
++	if (!(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME) &&
++	    sta->auth_alg == WLAN_AUTH_FT) {
++		if (req_ies && get_ie(req_ies, req_ies_len,
++				      WLAN_EID_FAST_BSS_TRANSITION))
++			reassoc = 1;
++		else
++			sta->auth_alg = WLAN_AUTH_OPEN;
++	}
++#endif /* CONFIG_IEEE80211R_AP */
++
+ 	if (hapd->conf->wpa && check_sa_query_need(hapd, sta)) {
+ 		status = WLAN_STATUS_ASSOC_REJECTED_TEMPORARILY;
+ 		p = hostapd_eid_assoc_comeback_time(hapd, sta, p);
+@@ -1719,6 +1734,11 @@
+ 		       HOSTAPD_LEVEL_DEBUG, "authentication OK (FT)");
+ 	sta->flags |= WLAN_STA_AUTH;
+ 
++	/* gt-be98 (device SME): the firmware answers from the keys (wpa_ft_fbt_send) */
++	if (!(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME)) {
++		wpa_ft_fbt_send(sta->wpa_sm, 0, status, ies, ies_len);
++		return;
++	}
+ 	hostapd_sta_auth(hapd, dst, auth_transaction, status, ies, ies_len);
+ }
+ #endif /* CONFIG_IEEE80211R_AP */
+--- a/src/ap/wpa_auth_glue.c
++++ b/src/ap/wpa_auth_glue.c
+@@ -41,6 +41,9 @@
+ 	struct hostapd_data *tx_bss;
+ 
+ 	_conf->msg_ctx = hapd->msg_ctx;
++	/* gt-be98: a device-SME driver (open-wifi bca_pcie_ipc) */
++	_conf->ft_device_sme =
++		!(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME);
+ 	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	if (tx_bss != hapd)
+ 		_conf->tx_bss_auth = tx_bss->wpa_auth;
+@@ -1228,6 +1231,52 @@
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+ 
++/* gt-be98 (device SME): the open-wifi driver's 802.11r vendor commands (bca_ft.c) */
++#define GT_BE98_VNDR_OUI		0x001018
++#define GT_BE98_VNDR_FT_AUTH_RESP	0x4601
++#define GT_BE98_VNDR_FT_DS_ADD_STA	0x4602
++#define GT_BE98_VNDR_FT_CONF		0x4603
++
++static int hostapd_wpa_auth_ft_fbt_resp(void *ctx, int ds, const u8 *data,
++					size_t data_len)
++{
++	struct hostapd_data *hapd = ctx;
++
++	return hostapd_drv_vendor_cmd(hapd, GT_BE98_VNDR_OUI,
++				      ds ? GT_BE98_VNDR_FT_DS_ADD_STA :
++				      GT_BE98_VNDR_FT_AUTH_RESP,
++				      data, data_len, NESTED_ATTR_NOT_USED,
++				      NULL);
++}
++
++
++/* the key-holder identities the firmware writes into every FTE of the mobility domain:
++ * mainline hostapd puts no FTE in the beacon, which is where stock's driver read them */
++static void hostapd_wpa_auth_ft_conf(struct hostapd_data *hapd)
++{
++	u8 buf[ETH_ALEN + 1 + FT_R0KH_ID_MAX_LEN];
++	size_t r0 = hapd->conf->nas_identifier ?
++		os_strlen(hapd->conf->nas_identifier) : 0;
++	int res;
++
++	if (r0 > FT_R0KH_ID_MAX_LEN)
++		r0 = FT_R0KH_ID_MAX_LEN;
++	if (is_zero_ether_addr(hapd->conf->r1_key_holder))
++		os_memcpy(buf, hapd->own_addr, ETH_ALEN);
++	else
++		os_memcpy(buf, hapd->conf->r1_key_holder, ETH_ALEN);
++	buf[ETH_ALEN] = r0;
++	if (r0)
++		os_memcpy(buf + ETH_ALEN + 1, hapd->conf->nas_identifier, r0);
++	res = hostapd_drv_vendor_cmd(hapd, GT_BE98_VNDR_OUI,
++				     GT_BE98_VNDR_FT_CONF, buf,
++				     ETH_ALEN + 1 + r0, NESTED_ATTR_NOT_USED,
++				     NULL);
++	wpa_printf(MSG_DEBUG, "FT: device SME - FT_CONF (R0KH-ID %zu B) -> %d",
++		   r0, res);
++}
++
++
+ static int hostapd_wpa_auth_send_ft_action(void *ctx, const u8 *dst,
+ 					   const u8 *data, size_t data_len)
+ {
+@@ -1852,6 +1901,7 @@
+ 		.send_ft_action = hostapd_wpa_auth_send_ft_action,
+ 		.add_sta = hostapd_wpa_auth_add_sta,
+ 		.add_sta_ft = hostapd_wpa_auth_add_sta_ft,
++		.ft_fbt_resp = hostapd_wpa_auth_ft_fbt_resp,
+ 		.set_vlan = hostapd_wpa_auth_set_vlan,
+ 		.get_vlan = hostapd_wpa_auth_get_vlan,
+ 		.set_identity = hostapd_wpa_auth_set_identity,
+@@ -1933,6 +1983,8 @@
+ 				   "Failed to open ETH_P_OUI interface");
+ 			return -1;
+ 		}
++		if (!(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME))
++			hostapd_wpa_auth_ft_conf(hapd);
+ 	}
+ #endif /* CONFIG_IEEE80211R_AP */
+ 
