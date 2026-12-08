@@ -2863,5 +2863,42 @@ check "dpp refused: the PKEX code is never echoed" "0" "$(grep -c 'Code;1234' "$
 dppref "dpp=2" "network 1: dpp=2 refused" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=2
 dppref "raw key on psk2sae" "dpp=1 with a raw 64-hex key needs security=psk2" network=1 ssid=a security=psk2sae passphrase=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef bands=2g vlan=1 dpp=1
 
+# ---- [HS20] 802.11u interworking + Hotspot 2.0 (network interworking=, hs20=, ant=,
+# internet=, venue=, venue_name=, hessid=, roaming_consortium=, nai_realm=, domain=) ----
+check "-F: feature interworking 1, hs20 1" "1 1" "$($SH "$G" -F | awk '$2 == "interworking" || $2 == "hs20" { printf "%s ", $3 }' | sed 's/ $//')"
+printf '%s\n' network=1 ssid=hotspot security=wpa2-eap radius_server=192.0.2.1 radius_secret=s 'bands=2g 5gl' vlan=10 \
+	interworking=1 hs20=1 ant=2 internet=1 venue=2.8 'venue_name=Gare du Nord, hall 2' hessid=02:00:5E:00:53:10 \
+	roaming_consortium=5A03BA,001BC50460 nai_realm=example.com,example.net domain=Example.com > "$T/hs"
+rm -f "$T/slots"; gen "$T/hs"; check "interworking=1 hs20=1 on wpa2-eap: accepted" 0 $?
+for l in interworking=1 access_network_type=2 internet=1 asra=0 venue_group=2 venue_type=8 'venue_name=eng:Gare du Nord, hall 2' \
+	hessid=02:00:5e:00:53:10 roaming_consortium=5a03ba roaming_consortium=001bc50460 \
+	domain_name=example.com hs20=1 ieee80211w=1; do
+	check "hs20: $l on both BSSes" "yes yes" "$(has bcawl3 "$l") $(has bcawl0 "$l")"
+done
+check "hs20: the NAI realms with EAP-TLS, TTLS/MSCHAPv2, PEAP/MSCHAPv2 on both BSSes" "1 1" \
+	"$(grep -cxF 'nai_realm=0,example.com;example.net,13[5:6],21[2:4][5:7],25[3:26][5:7]' "$T/o/sec-bcawl3") $(grep -cxF 'nai_realm=0,example.com;example.net,13[5:6],21[2:4][5:7],25[3:26][5:7]' "$T/o/sec-bcawl0")"
+conf_ok "interworking=1 hs20=1"
+{ net 1 w psk2sae password1 2g 10; printf 'interworking=1\n'; } > "$T/hs2"
+rm -f "$T/slots"; gen "$T/hs2"; check "interworking=1 alone (psk2sae): defaults ant 0, internet 1, venue 0.0, no hs20, no ANQP lists" "0 yes yes yes yes no no" \
+	"$? $(has bcawl3 access_network_type=0) $(has bcawl3 internet=1) $(has bcawl3 venue_group=0) $(has bcawl3 venue_type=0) $(has bcawl3 hs20=1) $(grep -c '^nai_realm\|^roaming_consortium' "$T/o/sec-bcawl3" | sed 's/^0$/no/')"
+conf_ok "interworking=1 alone"
+net 1 w psk2sae password1 2g 10 > "$T/hs0"
+rm -f "$T/slots"; gen "$T/hs0"; check "control: no interworking= key = no 802.11u line" "0 0" "$? $(cat "$T"/o/sec-* | grep -c '^interworking\|^hs20\|^venue_\|^access_network_type')"
+hsref() {	# name expected-message list-lines
+	hn=$1 hm=$2; shift 2
+	printf '%s\n' "$@" > "$T/hr"
+	rm -f "$T/slots"; gen "$T/hr"
+	check "hs20 refused: $hn" "1 yes" "$? $(grep -qF "$hm" "$T/err" && echo yes || echo no)"
+}
+hsref "hs20 on psk2sae" "hs20=1 refused with security psk2sae" network=1 ssid=a security=psk2sae passphrase=password1 bands=2g vlan=1 interworking=1 hs20=1
+hsref "hs20 without interworking" "hs20=1 needs interworking=1" network=1 ssid=a security=wpa2-eap radius_server=192.0.2.1 radius_secret=s bands=2g vlan=1 hs20=1
+hsref "realm without interworking" "need interworking=1" network=1 ssid=a security=wpa2-eap radius_server=192.0.2.1 radius_secret=s bands=2g vlan=1 nai_realm=example.com
+hsref "ant=16" "network 1: ant=16 refused" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 interworking=1 ant=16
+hsref "venue 12.0" "network 1: venue=12.0 refused" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 interworking=1 venue=12.0
+hsref "roaming consortium of 4 hex" "network 1: roaming_consortium=abcd refused" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 interworking=1 roaming_consortium=abcd
+hsref "four roaming consortium OIs" "roaming_consortium=" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 interworking=1 roaming_consortium=5a03ba,5a03bb,5a03bc,5a03bd
+hsref "a realm with a ;" "network 1: nai_realm=" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 interworking=1 'nai_realm=a;b.com'
+hsref "a venue name with a newline-free control char" "network 1: venue_name=" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 interworking=1 "venue_name=$(printf 'a\tb')"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
