@@ -41,6 +41,10 @@ IMAGE=netroot
 ROOTFS_URL=
 PAD_TOTAL_MB=30
 NAND=off
+# the FIT header signature (the STIF record the Broadcom TPL checks on a
+# secure unit, fithdrsig.py): an RSA private key, kept outside git (the
+# PUBLIC Broadcom demo key Krot-fld.pem, local.conf.example); empty: unsigned
+BOOTFS_SIGN_KEY=
 [ -n "$LOCAL_CONF" ] && . "$LOCAL_CONF"
 SHARE=$HOST_DIR/share/gt-be98-mainline/mainline-boot
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -54,6 +58,16 @@ die() { echo "post-image: $*" >&2; exit 1; }
 [ -f "$SHARE/mkbootfs.py" ] || die "$SHARE missing (gt-be98-open-ethernet)"
 [ -n "$STOCK_BOOTFS" ] || die "STOCK_BOOTFS not set in the local configuration ($LOCAL_CONF)"
 [ -f "$STOCK_BOOTFS" ] || die "STOCK_BOOTFS $STOCK_BOOTFS missing"
+if [ -n "$BOOTFS_SIGN_KEY" ]; then
+	[ -f "$BOOTFS_SIGN_KEY" ] || die "BOOTFS_SIGN_KEY $BOOTFS_SIGN_KEY missing"
+	[ -f "$SHARE/fithdrsig.py" ] || die "$SHARE/fithdrsig.py missing (gt-be98-open-ethernet too old)"
+	# a pinned.sha256 next to the key (the fetched input's pin): must match
+	k=$(dirname "$BOOTFS_SIGN_KEY")/pinned.sha256
+	if [ -f "$k" ]; then
+		(cd "$(dirname "$BOOTFS_SIGN_KEY")" && grep " \*\{0,1\}$(basename "$BOOTFS_SIGN_KEY")\$" pinned.sha256 | sha256sum -c --status) ||
+			die "BOOTFS_SIGN_KEY $BOOTFS_SIGN_KEY does not match $k"
+	fi
+fi
 case "$RESCUE" in 0|1) ;; *) die "RESCUE must be 0 or 1" ;; esac
 case "$IMAGE" in netroot|initrd) ;; *) die "IMAGE must be netroot or initrd" ;; esac
 case "$NAND" in off|ro|rw-jffs) ;; *) die "NAND must be off, ro or rw-jffs" ;; esac
@@ -259,6 +273,12 @@ mkfit() {
 		shift 3
 	done
 	[ $n = 0 ] || mkimage -E -p "$BASE" -f "$its" "$out" >/dev/null
+	# last: any mkimage run rewrites the padding the record lives in
+	if [ -n "$BOOTFS_SIGN_KEY" ]; then
+		python3 "$SHARE/fithdrsig.py" sign "$BOOTFS_SIGN_KEY" "$out" >/dev/null || die "$out: FIT header not signed"
+		python3 "$SHARE/fithdrsig.py" verify "$BOOTFS_SIGN_KEY" "$out" >/dev/null || die "$out: FIT header signature does not verify"
+	fi
+	return 0
 }
 
 rm -f "$B/ml-bootfs.itb" "$B/ml-bootfs-pad30.itb" "$B/ml-bootfs-pad"*.itb
@@ -319,11 +339,16 @@ mksquashfs "$B/rootfs1-stub.d" "$B/rootfs1-stub.squashfs" -noappend -all-root \
 # ---- 4. size checks ---------------------------------------------------------------
 # README.md, "Size limits": the kernel (image_size incl. BSS, le64 at
 # offset 16) must end below the FIT at 0x2000000; the bootfs itself: the
-# 14.7 MB diagnostic images boot, a 46 MB one did not reach the kernel
-# (2026-10-08), so the netroot FIT stays under 16 MiB.
+# TPL loads the whole bootfs volume (ubispl, CONFIG_SPL_UBI_MAX_VOL_LEBS
+# 256, bcm96813.h; the compiled 6813 TPL: cmp w4,#0xff) and refuses LEB
+# 256 and up: at most 256 LEBs of 126 976 B = 32 505 856 B (the 46 MB
+# image of 2026-10-08 = 363 LEBs did not boot). The RT-BE86U's TPL is not
+# dumped: the same config and LEB size assumed (a 256 KiB-block NAND would
+# double it). The netroot FIT stays under 16 MiB (its own margin).
 isz=$(od -A n -t u8 -j 16 -N 8 "$B/Image" | tr -d ' ')
 lim=$((0x2000000 - 0x200000))
 fsz=$(stat -c %s "$B/ml-bootfs.itb")
+FIT_MAX=$((256 * 126976))
 ssz=$(stat -c %s "$STOCK_BOOTFS")
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 {
@@ -334,7 +359,12 @@ sha() { sha256sum "$1" | cut -d' ' -f1; }
 	sed 's/^/release: /' "$TARGET_DIR/etc/gt-be98-release" 2>/dev/null || true
 	echo "Image file: $(stat -c %s "$B/Image") B, image_size (incl. BSS) $isz B (limit $lim B)"
 	echo "Image.lzo: $(stat -c %s "$B/Image.lzo") B"
-	echo "ml-bootfs.itb: $fsz B (stock bootfs $ssz B) sha256 $(sha "$B/ml-bootfs.itb")"
+	echo "ml-bootfs.itb: $fsz B (stock bootfs $ssz B, TPL limit $FIT_MAX B) sha256 $(sha "$B/ml-bootfs.itb")"
+	if [ -n "$BOOTFS_SIGN_KEY" ]; then
+		echo "FIT header signature (STIF): signed, key sha256 $(sha "$BOOTFS_SIGN_KEY")"
+	else
+		echo "FIT header signature (STIF): none"
+	fi
 	[ ! -f "$B/ml-bootfs-pad$PAD_TOTAL_MB.itb" ] ||
 		echo "ml-bootfs-pad$PAD_TOTAL_MB.itb: $(stat -c %s "$B/ml-bootfs-pad$PAD_TOTAL_MB.itb") B sha256 $(sha "$B/ml-bootfs-pad$PAD_TOTAL_MB.itb")"
 	echo "rootfs.squashfs: $(stat -c %s "$B/rootfs.squashfs") B sha256 $(sha "$B/rootfs.squashfs")"
@@ -349,6 +379,7 @@ sha() { sha256sum "$1" | cut -d' ' -f1; }
 } > "$B/ml-bootfs.info"
 cat "$B/ml-bootfs.info"
 [ "$isz" -lt "$lim" ] || die "Image image_size $isz B >= $lim B: does not fit below the FIT"
+[ "$fsz" -le "$FIT_MAX" ] || die "ml-bootfs.itb $fsz B > $FIT_MAX B (256 LEBs): the TPL refuses it"
 if [ "$IMAGE" = netroot ]; then
 	[ "$fsz" -le $((16 * 1048576)) ] || die "netroot FIT $fsz B > 16 MiB"
 fi

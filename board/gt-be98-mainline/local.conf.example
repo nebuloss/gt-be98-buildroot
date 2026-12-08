@@ -19,6 +19,14 @@ BR2_DL_DIR=$HOME/be98/buildroot/dl
 # the stock bootfs FIT (dumpimage -p 0 of a stock .pkgtb): ATF, U-Boot and
 # the vendor DTBs are reused unchanged
 STOCK_BOOTFS=
+# the FIT header signature (the "STIF" record after the FIT header, which
+# the Broadcom TPL checks only on an OTP-secure unit; a normal unit never
+# reads it): the private key, outside git. Use Broadcom's PUBLIC demo key
+# Krot-fld.pem (targets/keys/demo/GEN3/ of the vendor GPL tree; the stock
+# GT-BE98 and RT-BE86U bootfs verify against it), fetched from its public
+# source with a pinned.sha256 next to it (checked when present). Empty:
+# unsigned. The size does not change.
+BOOTFS_SIGN_KEY=
 
 # --- vendor firmware (gt-be98-vendor-firmware; sha256-checked) -------------------
 # bcm4916-runner-microcode.bin, merlin16-shortfin.bin

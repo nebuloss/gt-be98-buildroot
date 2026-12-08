@@ -119,6 +119,7 @@ VLANCFG=${GT_BE98_VLANCFG:-/proc/net/vlan/config}
 PROCNET=${GT_BE98_PROCNET:-/proc/sys/net}
 NETWORKS=${GT_BE98_NETWORKS:-/etc/gt-be98-networks.conf}
 GW_HOLD=${GT_BE98_GW_HOLD:-$RUNDIR/gt-be98-gw/hold}
+WIFI_PLAN=${GT_BE98_WIFI_PLAN:-$RUNDIR/gt-be98-wifi/gen/plan}
 
 err() { echo "gt-be98-l2: $*" >&2; logger -t gt-be98-l2 -- "$*" 2>/dev/null; return 1; }
 
@@ -126,7 +127,9 @@ valid_bridge() {
 	case "$1" in brwifi[0-9]*) ;; *) return 1 ;; esac
 	case "${1#brwifi}" in *[!0-9]*) return 1 ;; esac
 }
-valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; *) return 1 ;; esac; }
+# rnr0..rnr3, bhs; rnr4..rnr6 only where the board has the netdev (the
+# RT-BE86U's jacks 3..1)
+valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
 # a mesh link netdev: an AP_VLAN (<bss>.sta<aid>) or a Wi-Fi station
 valid_link() {
 	case "$1" in bcawl[0-9]*|wlan[0-9]*) ;; *) return 1 ;; esac
@@ -267,24 +270,40 @@ sub_drop() {
 # reaches its LAN through the station, so the wired trunk VLAN would close a
 # loop through that LAN, netguard rule 4); else vlan. Keys in any order,
 # unknown keys ignored; read with `read` (no fork).
+# A CLIENT BRIDGE's network (the Wi-Fi plan names bridge $2 on a "repeater
+# <dev> <mode> <bridge>" line: a station of the list is a port of it) is
+# gateway too, from the plan, i.e. before the station joins and while it
+# has fallen back to 3-address (the hold above covers only the joined
+# station): its LAN reaches the upstream through the Wi-Fi, a wired trunk
+# VLAN would close a loop through that LAN. Opt-in: wired_trunk=1 on the
+# network's line of the network list carries the trunk VLAN anyway.
 vid_mode() {
-	local l w v m
+	local l w v m k rep= opt=
 	MODE=vlan
 	[ -n "${2:-}" ] && [ -e "$GW_HOLD/$2" ] && { MODE=gateway; return 0; }
 	[ -n "${2:-}" ] && [ -e "$L2/uplink-wifi/$2" ] && { MODE=gateway; return 0; }
+	if [ -n "${2:-}" ] && [ -r "$WIFI_PLAN" ]; then
+		while read -r k w m l _; do
+			[ "$k" = repeater ] && [ "$l" = "$2" ] && { rep=1; break; }
+		done < "$WIFI_PLAN"
+	fi
 	case "$1" in 1) return 0 ;; esac
-	[ -r "$NETWORKS" ] || return 0
-	set -f
-	while IFS= read -r l || [ -n "$l" ]; do
-		case "$l" in ''|'#'*) continue ;; esac
-		v= m=
-		# shellcheck disable=SC2086 # word split, no glob
-		for w in $l; do
-			case "$w" in vlan=*) v=${w#vlan=} ;; mode=*) m=${w#mode=} ;; esac
-		done
-		[ "$v" = "$1" ] && [ "$m" = gateway ] && { MODE=gateway; break; }
-	done < "$NETWORKS"
-	set +f
+	if [ -r "$NETWORKS" ]; then
+		set -f
+		while IFS= read -r l || [ -n "$l" ]; do
+			case "$l" in ''|'#'*) continue ;; esac
+			v= m= k=
+			# shellcheck disable=SC2086 # word split, no glob
+			for w in $l; do
+				case "$w" in vlan=*) v=${w#vlan=} ;; mode=*) m=${w#mode=} ;; wired_trunk=*) k=${w#wired_trunk=} ;; esac
+			done
+			[ "$v" = "$1" ] || continue
+			[ "$m" = gateway ] && { MODE=gateway; set +f; return 0; }
+			[ "$k" = 1 ] && opt=1
+		done < "$NETWORKS"
+		set +f
+	fi
+	[ -n "$rep" ] && [ -z "$opt" ] && MODE=gateway
 	return 0
 }
 
@@ -522,7 +541,7 @@ cmd_up() {
 	shift 4
 	valid_user "$u" || { err "user '$u' refused"; return 1; }
 	valid_bridge "$b" || { err "bridge '$b' refused (brwifiN only)"; return 1; }
-	valid_trunk "$t" || { err "trunk '$t' refused (rnr0..rnr3, bhs)"; return 1; }
+	valid_trunk "$t" || { err "trunk '$t' refused (rnr0..rnr3, bhs; rnr4..rnr6 where present)"; return 1; }
 	valid_vid "$v" || { err "VLAN '$v' refused (1-4094)"; return 1; }
 	for w; do
 		valid_wired "$w" "$t" || { err "wired port '$w' refused (rnr1..rnr6; rnr0 on a mesh leaf's bridge, trunk bhs, only)"; return 1; }

@@ -31,13 +31,21 @@ step 2).
 | diagnostic image (lab build, `NAND=off`, rootfs over the USB lifeline) | build host, `~/orch/lanes/rtbe86u/out/images/` (+ `ml-bootfs.info`) | built 2026-12-07 (buildroot `4dd428d`: with the leaf LAN port; open-wifi `bf8b35ab`, open-ethernet `ba37ea58`; build id `20261207T173855Z-bd266c6eb6af-off`; `ROOTFS_URL` = the lab host's `rt-be86u/`): `ml-bootfs.itb` sha256 `b9d300ca...` 16 140 300 B, `rootfs.squashfs` sha256 `13db27b0...`; flash kit and stock-side NAND tools beside it; never booted |
 | firmware comparison RT-BE86U vs GT-BE98 (6726b0 builds, `.nvm`, Ethernet blobs, the quad PHY) | buildroot `br-rtbe86u-fw-2026-12-07`, `docs/RT-BE86U-FIRMWARE.md` (the firmware RE lane) | static analysis; its day-1 checks are folded in below |
 
-⚠**The FIT is 16.1 MB**: under the post-image limit (16 MiB) but larger than
-the 14.7 MB GT-BE98 images proven to boot (a 46 MB one did not; the limit in
-between is unknown). The RT-BE86U's own stock bootfs is 13.2 MB (the
-GT-BE98's 39274 one is smaller). If the boot never reaches the first
-post-code (`00`, step 9), the FIT size is the first suspect: report it, do
-not retry with a bigger image. `ml-bootfs-pad30.itb` is the size probe, for
-later.
+**The FIT size limit is 256 LEBs = 32 505 856 B** (2026-12-08, static
+analysis): the first-stage loader (TPL) loads the whole bootfs volume to
+0x07000000 with ubispl and refuses LEB 256 and up (`ubispl.c:133`,
+`CONFIG_SPL_UBI_MAX_VOL_LEBS 256` in `bcm96813.h:97`; in the compiled 6813
+TPL `cmp w4,#0xff`, then "Vol: %u LEB %d > %d" and -EINVAL). The 46 MB FIT
+that did not boot on the GT-BE98 needed 363 LEBs. U-Boot proper's second
+read (to 0x02000000) has no size check; the kernel must end below it
+(post-image's existing Image check). The 16.1 MB FIT uses 128 of 256 LEBs
+(stock RT-BE86U 13.2 MB = 104): ~15.6 MiB of margin, so nothing was cut
+from the image. [inferred] The RT-BE86U's own TPL is not dumped (it is not
+in the pkgtb): the same 6813 TPL config and the 126 976 B LEB are assumed
+(a 256 KiB-block NAND would double the limit). post-image now refuses a
+FIT over 32 505 856 B. If the boot never reaches the first post-code (`00`,
+step 9), report it; `ml-bootfs-pad30.itb` (31.45 MB, 248 LEBs) is the size
+probe, for later.
 
 Confirmed (read in ASUS's official RT-BE86U 3.0.0.6.102_39444 image, zip
 sha256 = ASUS's published `94BF2D0C...A23CD6`):
@@ -537,11 +545,16 @@ finalize hook) make that the mode the box boots in:
   BPDU entering a jack latches it off until `rc-service gt-be98-lan
   restart`) and netguard's checks, as the GT-BE98's rnr2/rnr3. A jack set
   to `enabled=0` (web UI) leaves the bridge.
-- ⚠The network bridge also carries VLAN 10 tagged on the 10G port
-  (`rnr0.10`: every network of the list has its trunk VLAN, the GT-BE98's
-  design). Do not connect the 10G port to a switch port that carries VLAN
-  10 into the upstream AP's LAN: that closes a loop through the Wi-Fi.
-  The lab switch's untagged access port (management) is fine.
+- The client bridge's network is **not trunked on the 10G port** (owner
+  2026-12-08): a network whose bridge a station feeds (the Wi-Fi plan's
+  `repeater <dev> 4addr <bridge>` line) is a gateway-mode network for
+  gt-be98-l2 from the plan on, before the station joins and while it has
+  fallen back, so `rnr0.10` is never created (the wired VLAN would close a
+  loop through the upstream AP's LAN). Opt-in: `wired_trunk=1` on the
+  network's line of `/etc/gt-be98-networks.conf` carries VLAN 10 tagged on
+  the trunk anyway (then never into a switch port that reaches the upstream
+  LAN). The jacks are untouched (native VLAN 10). Check: `ip link show
+  rnr0.10` = does not exist; `gt-be98-l2 mode 10 brwifi100001` = gateway.
 - Day-1 checks, after 7.9: `cat /run/gt-be98-wifi/stations` = `bcawl1`;
   `cat /run/gt-be98-wifi/repeaters` = `bcawl1 brwifi100001`; with an SSID,
   `wpa_cli -i bcawl1 status` reaches `wpa_state=COMPLETED`; `bridge link`
@@ -616,7 +629,7 @@ boards has no `devmem` applet.
 | Path | Checks | Our image |
 |---|---|---|
 | U-Boot FIT (every boot) | sha256 of every image; FIT signature code built in (`CONFIG_FIT_SIGNATURE`) but **no `/signature` key node** in the U-Boot control dtbs (`fdt_uboot`, `fdt_RT-BE86U`) and none in the FIT configurations: hash-only, as on the GT-BE98 | passes (mkbootfs.py keeps stock ATF/U-Boot, our kernel and dtb with valid hashes) |
-| Broadcom secure boot (TPL and `boot_img`, `bcm_sec_validate_fit()`) | only on a unit whose OTP is fused secure: then the `STIF` record after the FIT header (an RSA-PSS/SHA-256 signature over the header) must verify. Stock's record verifies against Broadcom's **demo** key `Krot-fld` (GEN3, public in the GPL tree), on the RT-BE86U 39444 and the GT-BE98 39274 bootfs alike. A non-secure unit (`Board is non secure` on the serial console) skips it | our FIT has **no `STIF` record**: boots on a non-secure unit (as every GT-BE98 so far); on a secure-fused unit slot 1 would not boot (the box falls back to stock). [unknown] the unit's fuse state; mitigation not done yet: sign the header with the demo key in mkbootfs.py |
+| Broadcom secure boot (TPL and `boot_img`, `bcm_sec_validate_fit()`) | only on a unit whose OTP is fused secure: then the `STIF` record after the FIT header (an RSA-PSS/SHA-256 signature over the header) must verify. Stock's record verifies against Broadcom's **demo** key `Krot-fld` (GEN3, public in the GPL tree), on the RT-BE86U 39444 and the GT-BE98 39274 bootfs alike. A non-secure unit (`Board is non secure` on the serial console) skips it | our FIT **carries a `STIF` record** signed with the public demo key (2026-12-08, `BOOTFS_SIGN_KEY`, open-ethernet `fithdrsig.py`; post-image verifies it after signing; the record fills the zero gap after the header, the size does not change). A non-secure unit never reads it; a unit fused with the demo key accepts it. [unknown] the unit's fuse state; a unit fused with ASUS's own key would still refuse slot 1 (falls back to stock) |
 | Stock web UI "Firmware Upgrade" (manual upload, httpd `inc_uploadImg` + Broadcom `img_util`) | the FIT description at fixed offset = the build name (`RT-BE86U`), the compatible string (`flash=nand;chip=6813;rev=a0+;ip=ipv6,ipv4;ddr=ddr4;fstype=squashfs`), each segment's sha256, the DDR type. **No ASUS RSA check** (`rsasign_check` with `/usr/sbin/public.pem` runs only for the online auto-update); no downgrade check on this model. It writes the inactive slot and arms a one-shot boot (`NEW_ONCE`); stock commits it at its own first boot, our OS would not | would be accepted in principle, but we build no `.pkgtb` and nothing reads it back: **not used** |
 | U-Boot rescue (reset held at power-on; ASUS Firmware Restoration / TFTP `192.168.1.1` ← `192.168.1.100`, `xx.bin`) | FIT hashes, board id against the description, compatible string; no RSA. **Commits** what it writes | the way back to stock (the official `.pkgtb`), never for our image |
 

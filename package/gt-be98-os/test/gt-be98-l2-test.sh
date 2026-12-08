@@ -134,6 +134,14 @@ for a in "lan brwifi11 rnr0 55 rnr0" "lan brwifi11 rnr1 55 rnr1" "lan brwifi11 r
 done
 L up lan brwifi11 rnr0 55 rnr2; check "control: up lan brwifi11 rnr0 55 rnr2" "0 brwifi11" "$? $(master rnr2.55)"
 L down lan brwifi11
+# a trunk on rnr4..rnr6 (the RT-BE86U's jacks): only where the netdev exists
+L up wifi brwifi11 rnr5 56; check "trunk rnr5 absent: refused" "1 no" "$? $(ex brwifi11)"
+check "... the message names the ports" 1 "$(grep -c "trunk 'rnr5' refused (rnr0..rnr3, bhs; rnr4..rnr6 where present)" "$T/err")"
+L up wifi brwifi11 rnr7 56; check "trunk rnr7: refused" "1 no" "$? $(ex brwifi11)"
+mkdir -p "$N/rnr5"
+L up wifi brwifi11 rnr5 56; check "trunk rnr5 present: accepted, rnr5.56 in the bridge" "0 brwifi11" "$? $(master rnr5.56)"
+L down wifi brwifi11; check "trunk rnr5: down deletes rnr5.56" "no" "$(ex rnr5.56)"
+rm -rf "$N/rnr5"
 # the RT-BE86U's jacks 3..1 (rnr4..rnr6) are wired members like rnr2/rnr3
 port rnr5
 L up lan brwifi11 rnr0 55 rnr5; check "RT-BE86U: up lan brwifi11 rnr0 55 rnr5 (jack 2)" "0 brwifi11" "$? $(master rnr5.55)"
@@ -212,6 +220,24 @@ check "up while held: the bridge's IPv6 left to gt-be98-gw (disable_ipv6 not rew
 rm -f "$T/run/gt-be98-gw/hold/brwifi30"
 L up lan brwifi30 rnr0 30 rnr1; check "control: up when not held: IPv6 off on the bridge (disable_ipv6=1)" 1 "$(cat "$T/procnet/ipv6/conf/brwifi30/disable_ipv6")"
 L sync; check "released, then sync: rnr0.30 carried again, rnr1.30 kept" "0 brwifi30 brwifi30" "$? $(master rnr0.30) $(master rnr1.30)"
+# a CLIENT BRIDGE's network (the Wi-Fi plan: a station is a repeater port of
+# its bridge): no wired trunk VLAN, before and without the station's hold
+# (owner 2026-12-08: the 10G port never trunks it by default); wired_trunk=1
+# on the network's line is the opt-in
+mkdir -p "$T/run/gt-be98-wifi/gen"
+printf 'station 5gl bcawl1 /x/sta-bcawl1.conf 0 -\nrepeater bcawl1 4addr brwifi30\n' > "$T/run/gt-be98-wifi/gen/plan"
+check "mode 30 of a client bridge's bridge (plan repeater line): gateway" gateway "$(L mode 30 brwifi30)"
+check "control: mode 30 of another bridge: vlan" vlan "$(L mode 30 brwifi31)"
+L sync; check "sync, client bridge: rnr0.30 removed, rnr1.30 kept" "0 no brwifi30" "$? $(ex rnr0.30) $(master rnr1.30)"
+L up lan brwifi30 rnr0 30 rnr1; check "up, client bridge: still no rnr0.30" "0 no" "$? $(ex rnr0.30)"
+sed -i 's/^\(.*vlan=30 subnet=192.168.30.1\/24\)$/\1 wired_trunk=1/' "$GT_BE98_NETWORKS"
+check "opt-in wired_trunk=1: mode 30 vlan" vlan "$(L mode 30 brwifi30)"
+L sync; check "opt-in, sync: rnr0.30 carried again" "0 brwifi30" "$? $(master rnr0.30)"
+sed -i 's/ wired_trunk=1$//' "$GT_BE98_NETWORKS"
+check "opt-in removed: gateway again" gateway "$(L mode 30 brwifi30)"
+rm -f "$T/run/gt-be98-wifi/gen/plan"
+check "control: no plan, mode 30 vlan" vlan "$(L mode 30 brwifi30)"
+L sync
 # the last down of a gateway bridge: nothing of a trunk to delete, bridge gone
 L down wifi brwifi9; ip link set dev rnr3 nomaster; L down lan brwifi9
 check "last down of a gateway bridge: bridge and rnr1.44 deleted, state gone" "no no no" "$(ex brwifi9) $(ex rnr1.44) $([ -e "$T/run/gt-be98-l2/brwifi9" ] && echo yes || echo no)"

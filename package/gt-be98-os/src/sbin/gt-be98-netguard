@@ -229,7 +229,7 @@ wifi_conf() {
 	cfg_last "$f" WIFI_TRUNK 'A-Za-z0-9'; TRUNK=${CFG:-rnr0}
 	cfg_last "$f" WIFI_MCAST_TO_UNICAST '01'; M2U=${CFG:-1}
 	# bhs: a mesh leaf's trunk (its station, rule 7)
-	case "$TRUNK" in rnr[0-3]|bhs) ;; *) TRUNK= ;; esac
+	case "$TRUNK" in rnr[0-6]|bhs) ;; *) TRUNK= ;; esac
 	# the root's backhaul BSS (plan line "backhaul <band> <dev> <ifname> ..."): BHIF
 	# and its one leaf (the generator's accept-<ifname>): BHLEAF
 	BHIF= BHLEAF= BHMGMT=
