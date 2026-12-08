@@ -863,6 +863,8 @@ nft_text() {
 	}
 	EOF
 	[ -n "$A_NAT" ] || return 0
+	# a DS-Lite WAN is not masqueraded (gt-be98-wan nonat: the AFTR translates)
+	[ "$("$WANT" nonat "$w" 2>/dev/null)" = yes ] && return 0
 	cat <<-EOF
 	table ip $NAT_TABLE {
 		chain postrouting {

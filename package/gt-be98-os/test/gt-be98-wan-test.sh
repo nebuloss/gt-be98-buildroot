@@ -38,6 +38,8 @@ cat > "$T/bin/ip" <<'X'
 echo "ip $*" >> "$FAKE/log"
 case "$*" in
 "link add link "*) mkdir -p "$GT_BE98_SYSNET/$6"; echo 1500 > "$GT_BE98_SYSNET/$6/mtu" ;;
+"link add "*" type ip6tnl "*) mkdir -p "$GT_BE98_SYSNET/$3"; echo 1500 > "$GT_BE98_SYSNET/$3/mtu" ;;
+"link set dslite-wan mtu "*) echo "$5" > "$GT_BE98_SYSNET/dslite-wan/mtu" ;;
 "link del "*) rm -rf "$GT_BE98_SYSNET/$3" ;;
 "-6 route show default dev "*) cat "$FAKE/route6-$6" 2>/dev/null ;;
 "-4 route show default dev "*) cat "$FAKE/route4-$6" 2>/dev/null ;;
@@ -56,13 +58,23 @@ cp "$2" "$FAKE/pppd.conf.seen"; stat -c %a "$2" > "$FAKE/pppd.conf.mode"
 sleep 1000 & echo $! > "$PPP_RUNDIR/ppp-wan.pid"
 exit 0
 X
+# busybox (DS-Lite's AAAA lookups): "nslookup -type=AAAA NAME [SERVER]" answers
+# $FAKE/aaaa-NAME in busybox's format (the server's own lines first)
+cat > "$T/bin/fake-busybox" <<'X'
+#!/bin/sh
+echo "busybox $*" >> "$FAKE/log"
+[ "$1" = nslookup ] || exit 1
+printf 'Server:\t\t%s\nAddress:\t%s#53\n\n' "${4:-2001:db8::99}" "${4:-2001:db8::99}"
+[ -f "$FAKE/aaaa-$3" ] || { printf "** server can't find %s: NXDOMAIN\n" "$3"; exit 1; }
+printf 'Non-authoritative answer:\nName:\t%s\nAddress: %s\n' "$3" "$(cat "$FAKE/aaaa-$3")"
+X
 chmod +x "$T/bin/"*
 PATH="$T/bin:$PATH"
 export GT_BE98_WAN_CONF="$T/etc/wan.conf" GT_BE98_WAN_RUN="$T/run" GT_BE98_SYSNET="$T/net" \
 	DHCPCD_BASE="$SRC/etc/dhcpcd.conf" DHCPCD_PID="$T/dhcpcd.pid" DHCPCD_RESOLV_DIR="$T/resolv" \
 	RESOLV_CONF="$T/resolv.conf" GT_BE98_WIFI_L2="$T/l2.conf" GT_BE98_WIFI_AP="$T/none" \
 	GT_BE98_LAN_CONF="$T/none" GT_BE98_WAN_SELF="$SH $W" PPP_RUNDIR="$T/run" IFACE_WAIT=1 \
-	ROUTER_APPLIED="$T/none" DHCPCD_DB="$T/db" GT_BE98_FWD="$T/bin/gt-be98-fwd" GT_BE98_UPTIME="$T/uptime" GW_APPLIED="$T/gwapplied"
+	ROUTER_APPLIED="$T/none" GT_BE98_BUSYBOX="$T/bin/fake-busybox" GT_BE98_LAN_APPLIED="$T/none" DHCPCD_DB="$T/db" GT_BE98_FWD="$T/bin/gt-be98-fwd" GT_BE98_UPTIME="$T/uptime" GW_APPLIED="$T/gwapplied"
 echo "1000.00 2000.00" > "$T/uptime"
 sleep 1000 & echo $! > "$T/dhcpcd.pid"
 wan() { $SH "$W" "$@"; }
@@ -838,6 +850,111 @@ rm -f "$FAKE/addr4-pppoe-wan"; rm -rf "$T/net/pppoe-wan"; unset GT_BE98_SYSLOG
 reset
 printf 'WAN_PROTO=dhcp\nWAN_VLAN=835\n' > "$T/etc/wan.conf"
 check "  control: a non-PPPoE WAN prints no ppp_* line" 0 "$(wan status | grep -c '^ppp_')"
+
+# ---- 11. DS-Lite (WAN_PROTO=dslite): config, dhcpcd, the tunnel, NAT, nft ---------------
+reset
+check "dslite: minimal config valid" 0 "$(ck WAN_PROTO=dslite)"
+check "dslite: IFNAME is the tunnel, encaplimit none by default" "IFNAME=dslite-wan|DSLITE_ENCAPLIMIT=none|DSLITE_AFTR=" \
+	"$(cfg WAN_PROTO=dslite; wan check "$T/c.conf" | grep -E '^(IFNAME|DSLITE_ENCAPLIMIT|DSLITE_AFTR)=' | sort -r | tr '\n' '|' | sed 's/|$//')"
+check "dslite: AFTR as an IPv6 address" 0 "$(ck WAN_PROTO=dslite DSLITE_AFTR=2001:db8:ff::1)"
+check "dslite: AFTR as a host name" 0 "$(ck WAN_PROTO=dslite DSLITE_AFTR=aftr.example.net)"
+check "dslite: AFTR with a blank / quote refused" 1 "$(ck WAN_PROTO=dslite 'DSLITE_AFTR="a b"')"
+check "dslite: AFTR '1.2.3.4x;' refused" 1 "$(ck WAN_PROTO=dslite 'DSLITE_AFTR=1.2.3.4x;')"
+check "dslite: ENCAPLIMIT 256 refused" 1 "$(ck WAN_PROTO=dslite DSLITE_ENCAPLIMIT=256)"
+check "  control: ENCAPLIMIT 4" 0 "$(ck WAN_PROTO=dslite DSLITE_ENCAPLIMIT=4)"
+check "DSLITE_* on a DHCP WAN refused" 1 "$(ck WAN_PROTO=dhcp DSLITE_AFTR=2001:db8:ff::1)"
+check "dslite: PPPOE_* refused" 1 "$(ck WAN_PROTO=dslite PPPOE_USER=u)"
+check "a non-dslite check prints no DSLITE_ line" 0 "$(cfg WAN_PROTO=dhcp WAN_VLAN=7; wan check "$T/c.conf" | grep -c '^DSLITE_')"
+
+# dhcpcd: IPv6 only on the transport, the AFTR-Name asked when none is configured
+printf 'WAN_PROTO=dslite\nWAN_VLAN=10\n' > "$T/etc/wan.conf"
+wan dhcpcd-conf >/dev/null
+b=$(awk '$1 == "interface" { on = ($2 == "rnr0.10") } on' "$T/run/dhcpcd.conf" | tr '\n' '|')
+check "dslite dhcpcd: rnr0.10 ipv6only, RS, IA_NA, option aftr_name" "interface rnr0.10|ipv6only|ipv6rs|ia_na 1|option aftr_name|" "$b"
+check "dslite dhcpcd: no IA_PD without WAN_IPV6=1" 0 "$(grep -c '^ia_pd' "$T/run/dhcpcd.conf")"
+check "dslite dhcpcd: no block for the tunnel" 0 "$(grep -c '^interface dslite-wan' "$T/run/dhcpcd.conf")"
+printf 'WAN_PROTO=dslite\nWAN_VLAN=10\nDSLITE_AFTR=2001:db8:ff::1\nWAN_IPV6=1\nWAN_PD_LEN=56\n' > "$T/etc/wan.conf"
+wan dhcpcd-conf >/dev/null
+check "  configured AFTR: option aftr_name not asked" 0 "$(grep -c 'option aftr_name' "$T/run/dhcpcd.conf")"
+check "  WAN_IPV6=1: IA_PD on the transport" 1 "$(grep -c '^ia_pd 2/::/56 -' "$T/run/dhcpcd.conf")"
+
+# start without an address: nothing but the VLAN; the lease brings the tunnel
+reset
+printf 'WAN_PROTO=dslite\nWAN_VLAN=10\n' > "$T/etc/wan.conf"
+wan start 2>/dev/null
+check "dslite start, no IPv6 yet: no tunnel" no "$(yes_no has "$FAKE/log" "type ip6tnl")"
+check "dslite start: the VLAN transport created" yes "$(yes_no has "$FAKE/log" "ip link add link rnr0 name rnr0.10 type vlan id 10")"
+check "dslite start: ip6_tunnel loaded" yes "$(yes_no has "$FAKE/log" "modprobe -q ip6_tunnel")"
+check "dslite: ifname" dslite-wan "$(wan ifname)"
+echo "4: rnr0.10    inet6 2001:db8:1::2/128 scope global dynamic noprefixroute" > "$FAKE/addr6-rnr0.10"
+echo 2001:db8:ff::1 > "$FAKE/aaaa-aftr.example.net"
+: > "$FAKE/log"
+reason=BOUND6 interface=rnr0.10 new_dhcp6_aftr_name=aftr.example.net new_dhcp6_name_servers="2001:db8::53 bogus;x" \
+	wan hook dhcpcd 2>/dev/null
+check "BOUND6: the AFTR-Name resolved over the lease's DNS" yes "$(yes_no has "$FAKE/log" "busybox nslookup -type=AAAA aftr.example.net 2001:db8::53")"
+check "BOUND6: a bogus DNS server never recorded" "dns=2001:db8::53" "$(grep '^dns=' "$T/run/dslite.lease")"
+check "BOUND6: the tunnel" yes "$(yes_no has "$FAKE/log" "ip link add dslite-wan type ip6tnl mode ipip6 local 2001:db8:1::2 remote 2001:db8:ff::1 encaplimit none dev rnr0.10")"
+check "  MTU = 1500 - 40" yes "$(yes_no has "$FAKE/log" "ip link set dslite-wan mtu 1460")"
+check "  B4 address 192.0.0.2/29" yes "$(yes_no has "$FAKE/log" "ip addr add 192.0.0.2/29 dev dslite-wan")"
+check "  IPv4 default route into the tunnel" yes "$(yes_no has "$FAKE/log" "ip route replace default dev dslite-wan metric 4000")"
+check "status: up, AFTR from DHCPv6, the ends" "aftr.example.net|dhcpv6|up|2001:db8:1::2|2001:db8:ff::1|1460" \
+	"$(wan status | sed -n 's/^dslite_\(state\|aftr\|aftr_from\|local\|remote\|mtu\)=//p' | tr '\n' '|' | sed 's/|$//')"
+: > "$FAKE/log"
+reason=RENEW6 interface=rnr0.10 new_dhcp6_aftr_name=aftr.example.net new_dhcp6_name_servers=2001:db8::53 wan hook dhcpcd 2>/dev/null
+check "RENEW6, nothing moved: the tunnel left alone" no "$(yes_no has "$FAKE/log" "type ip6tnl")"
+reason=RENEW6 interface=rnr0 wan hook dhcpcd 2>/dev/null
+check "  another interface's event: ignored" no "$(yes_no has "$FAKE/log" "ip link del dslite-wan")"
+echo 2001:db8:fe::1 > "$FAKE/aaaa-aftr.example.net"; : > "$FAKE/log"
+reason=RENEW6 interface=rnr0.10 new_dhcp6_aftr_name=aftr.example.net new_dhcp6_name_servers=2001:db8::53 wan hook dhcpcd 2>/dev/null
+check "the AFTR moved: tunnel re-created to it" "yes|yes" \
+	"$(yes_no has "$FAKE/log" "ip link del dslite-wan")|$(yes_no has "$FAKE/log" "remote 2001:db8:fe::1 encaplimit none")"
+rm -f "$FAKE/addr6-rnr0.10"; : > "$FAKE/log"
+reason=EXPIRE6 interface=rnr0.10 wan hook dhcpcd 2>/dev/null
+check "EXPIRE6, no address left: tunnel removed, lease forgotten" "yes|no" \
+	"$(yes_no has "$FAKE/log" "ip link del dslite-wan")|$(yes_no test -f "$T/run/dslite.lease")"
+check "  status down" down "$(wan status | sed -n 's/^dslite_state=//p')"
+# a privacy / deprecated address is never the B4's; the configured AFTR needs no DNS
+printf '%s\n' "4: rnr0.10    inet6 2001:db8:1::99/64 scope global temporary dynamic" \
+	"4: rnr0.10    inet6 2001:db8:1::3/64 scope global dynamic mngtmpaddr" > "$FAKE/addr6-rnr0.10"
+printf 'WAN_PROTO=dslite\nWAN_VLAN=10\nDSLITE_AFTR=2001:db8:ff::1\nDSLITE_ENCAPLIMIT=4\n' > "$T/etc/wan.conf"
+: > "$FAKE/log"
+reason=ROUTERADVERT interface=rnr0.10 wan hook dhcpcd 2>/dev/null
+check "RA, configured AFTR, encaplimit 4: local skips the temporary address, MTU 1452" "yes|yes|no" \
+	"$(yes_no has "$FAKE/log" "local 2001:db8:1::3 remote 2001:db8:ff::1 encaplimit 4 dev rnr0.10")|$(yes_no has "$FAKE/log" "ip link set dslite-wan mtu 1452")|$(yes_no has "$FAKE/log" "busybox nslookup")"
+
+# nft: MSS from the tunnel MTU, the input filter on the tunnel and its VLAN
+wan stop 2>/dev/null; reset
+printf 'WAN_PROTO=dslite\nWAN_VLAN=10\n' > "$T/etc/wan.conf"
+wan start 2>/dev/null
+check "dslite nft: MSS cap 1420 (v4) / 1400 (v6) out of the tunnel" "yes|yes" \
+	"$(yes_no has "$T/run/wan.nft" 'meta nfproto ipv4 oifname "dslite-wan" tcp flags syn tcp option maxseg size set 1420')|$(yes_no has "$T/run/wan.nft" 'meta nfproto ipv6 oifname "dslite-wan" tcp flags syn tcp option maxseg size set 1400')"
+check "dslite nft: input filter on the tunnel and on rnr0.10, IPv4-in-IPv6 only on rnr0.10" "yes|yes|yes|no" \
+	"$(yes_no has "$T/run/wan.nft" 'iifname "dslite-wan" drop')|$(yes_no has "$T/run/wan.nft" 'iifname "rnr0.10" drop')|$(yes_no has "$T/run/wan.nft" 'iifname "rnr0.10" meta l4proto 4 accept')|$(yes_no has "$T/run/wan.nft" 'iifname "dslite-wan" meta l4proto 4 accept')"
+check "dslite nft: one input chain" 1 "$(grep -c 'chain input' "$T/run/wan.nft")"
+# no NAT out of the tunnel (the AFTR translates)
+v=$(wan nonat dslite-wan); check "nonat: the DS-Lite tunnel" "yes|0" "$v|$?"
+v=$(wan nonat rnr0.10); check "  control: another netdev" "no|1" "$v|$?"
+printf 'WAN_PROTO=pppoe\nPPPOE_USER=u\n' > "$T/c2.conf"
+check "  control: a PPPoE WAN is masqueraded" no "$(GT_BE98_WAN_CONF="$T/c2.conf" $SH "$W" nonat pppoe-wan)"
+r=$( (
+	eerror() { :; }; ebegin() { :; }; eend() { :; }; ewarn() { :; }
+	GT_BE98_WAN="$SH $W" LAN_CONF_FILE="$T/none"
+	. "$SRC/init.d/gt-be98-lan"
+	LAN_BRIDGE=br-lan LAN_ADDR=192.168.50.1/24; lan_nft_text dslite-wan nat
+) 2>/dev/null )
+check "gt-be98-lan: no masquerade out of the DS-Lite tunnel" 0 "$(printf '%s\n' "$r" | grep -c masquerade)"
+r=$( (
+	eerror() { :; }; ebegin() { :; }; eend() { :; }; ewarn() { :; }
+	GT_BE98_WAN="$SH $W" LAN_CONF_FILE="$T/none"
+	. "$SRC/init.d/gt-be98-lan"
+	LAN_BRIDGE=br-lan LAN_ADDR=192.168.50.1/24; lan_nft_text rnr0.10 nat
+) 2>/dev/null )
+check "  control: masquerade out of another WAN netdev" 1 "$(printf '%s\n' "$r" | grep -c masquerade)"
+: > "$FAKE/log"
+wan stop 2>/dev/null
+check "dslite stop: the VLAN removed, nothing of the tunnel left" "yes|no|no" \
+	"$(yes_no has "$FAKE/log" "ip link del rnr0.10")|$(yes_no test -e "$T/net/dslite-wan")|$(yes_no test -f "$T/run/dslite.state")"
+reset
 
 echo "gt-be98-wan-test ($SH): $((n - fail))/$n ok"
 [ $fail -eq 0 ] && echo "all passed"

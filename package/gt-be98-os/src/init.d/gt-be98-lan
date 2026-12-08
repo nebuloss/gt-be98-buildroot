@@ -485,6 +485,9 @@ lan_subnet() {
 # unset), $2 = nat|refused. Into the bridge: replies and DNATed flows only.
 # Out of the bridge (routed LAN only): to the WAN, then drop; with the NAT
 # refused only IPv6 may go to the WAN (a delegated prefix: no NAT there).
+# rc 0: WAN netdev $1 must not be masqueraded (gt-be98-wan nonat: DS-Lite)
+# (the answer must be "yes": a tool that does not know the command says nothing)
+wan_nonat() { [ "$(${GT_BE98_WAN:-/usr/sbin/gt-be98-wan} nonat "$1" 2>/dev/null)" = yes ]; }
 lan_nft_text() {
 	cat <<-EOF
 	table inet gt_be98_lan
@@ -507,7 +510,9 @@ lan_nft_text() {
 	fi
 	echo "	}"
 	echo "}"
-	if [ -n "${1:-}" ] && [ "${2:-}" = nat ]; then
+	# no masquerade out of a DS-Lite WAN (gt-be98-wan nonat: the AFTR
+	# translates; the routing and forward rules above are the same)
+	if [ -n "${1:-}" ] && [ "${2:-}" = nat ] && ! wan_nonat "$1"; then
 		cat <<-EOF
 		table ip $NAT_TABLE
 		delete table ip $NAT_TABLE

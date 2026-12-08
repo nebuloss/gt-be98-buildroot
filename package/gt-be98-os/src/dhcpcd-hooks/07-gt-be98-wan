@@ -1,7 +1,10 @@
 # dhcpcd hook (sourced): IPv6 events of the WAN (gt-be98-wan) record the
 # delegated prefix (gt-be98-wan pd6; the gateway networks follow it) and
-# rebuild the policy routing of the delegated LANs. Does nothing without
-# WAN_IPV6=1. The lease (new_dhcp6_ia_pd1_*) is in the environment.
+# rebuild the policy routing of the delegated LANs; a DS-Lite WAN
+# (WAN_PROTO=dslite) also records the lease's AFTR-Name / DNS and brings its
+# tunnel to the port's address. Does nothing for other WANs without
+# WAN_IPV6=1. The lease (new_dhcp6_ia_pd1_*, new_dhcp6_aftr_name,
+# new_dhcp6_name_servers) is in the environment.
 case "$reason" in
 ROUTERADVERT|BOUND6|RENEW6|REBIND6|REBOOT6|INFORM6|DELEGATED6|EXPIRE6|RELEASE6|STOP6|STOPPED|DEPARTED|NOCARRIER|CARRIER) ;;
 *) return 0 2>/dev/null || exit 0 ;;

@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0
 # gt-be98-wan: the WAN (uplink) mode of the box: DHCP (the default, exactly
 # what the OS did before this tool: dhcpcd on untagged rnr0), static IPv4,
-# PPPoE (pppd + its pppoe.so plugin), each optionally on an 802.1Q VLAN of the
-# WAN port, plus DHCPv6 with prefix delegation to routed LANs.
+# PPPoE (pppd + its pppoe.so plugin), DS-Lite (IPv4 in an IPv4-in-IPv6
+# tunnel to the ISP's AFTR, RFC 6333), each optionally on an 802.1Q VLAN of
+# the WAN port, plus DHCPv6 with prefix delegation to routed LANs.
 #
 #   gt-be98-wan check [FILE]       validate a WAN config (default: the active
 #                                  one), print it normalized (never a password)
 #   gt-be98-wan ifname             the WAN netdev: rnr0 | rnr0.<vid> | pppoe-wan
+#                                  | dslite-wan
+#   gt-be98-wan nonat IF           "yes" (rc 0) when IF is a WAN that must NOT
+#                                  be masqueraded (DS-Lite: the AFTR does the
+#                                  NAT), else "no" (rc 1)
 #   gt-be98-wan dhcpcd-conf        render the dhcpcd config for the active WAN
 #                                  config and print its path (always succeeds:
 #                                  on any error it prints the image's own file)
@@ -37,7 +42,7 @@
 # rnr0: the tool then changes nothing at all. A trial config lives only in
 # /run/gt-be98-wan/ (never saved), so any reboot during a trial comes back
 # on the saved config: a WAN change can never lock the box out for good.
-#   WAN_PROTO=dhcp|static|pppoe   WAN_PORT=rnr0..rnr3   WAN_VLAN=1..4094
+#   WAN_PROTO=dhcp|static|pppoe|dslite   WAN_PORT=rnr0..rnr3   WAN_VLAN=1..4094
 #   WAN_ADDR=a.b.c.d/p WAN_GW= WAN_DNS="d1 d2"          (static)
 #   PPPOE_USER= PPPOE_PASS= PPPOE_SERVICE= PPPOE_AC= PPPOE_MTU=1280..1500
 #                                 (default 1492; above it RFC 4638: the lower
@@ -45,7 +50,20 @@
 #                                 pppoe.so then asks PPP-Max-Payload, and the
 #                                 server's answer decides; 1500 is pppd's own
 #                                 ceiling, ETH_JUMBO_LEN 1508)
-#   WAN_MTU=1280..10240 (dhcp/static; 10240 = the Runner driver's max_mtu,
+#   DSLITE_AFTR=<IPv6 address | FQDN>   (dslite; empty = the AFTR-Name of the
+#                                 DHCPv6 lease, option 64, RFC 6334; an FQDN
+#                                 is resolved over the lease's IPv6 DNS)
+#   DSLITE_ENCAPLIMIT=none|0..255 (dslite; default none: no RFC 2473
+#                                 encapsulation-limit option, 40 bytes of
+#                                 overhead instead of 48, and the Runner's
+#                                 inline command list stays at its 84-byte form)
+#   (DS-Lite: the WAN port carries IPv6 only - DHCPv6 + SLAAC, no DHCPv4; the
+#   tunnel dslite-wan is ip6tnl mode ipip6 from the port's global IPv6
+#   address (a WAN_PD_LANS address without one) to the AFTR, MTU = the port's
+#   - 40 (- 48 with an encapsulation limit), IPv4 192.0.0.2/29 (RFC 6333 B4;
+#   the AFTR is 192.0.0.1) and the IPv4 default route; re-created when the
+#   address or the AFTR changes. No NAT on the box: `nonat`)
+#   WAN_MTU=1280..10240 (dhcp/static/dslite: the port's; 10240 = the Runner driver's max_mtu,
 #                                 open-ethernet framesize.c: jumbo frames)
 #                                 WAN_METRIC=1..9999
 #   (an MTU above the port's on a VLAN WAN raises the port too: on rnr0 the
@@ -94,6 +112,11 @@ RA6=$RUN/ra6
 IFACE_WAIT=${IFACE_WAIT:-20}
 WAN_TABLE6=${WAN_TABLE6:-182}
 PPP_IF=pppoe-wan
+DSL_IF=dslite-wan
+DSL_STATE=$RUN/dslite.state
+DSL_LEASE=$RUN/dslite.lease
+BUSYBOX=${GT_BE98_BUSYBOX:-/usr/libexec/gt-be98/busybox}
+LAN_APPLIED=${GT_BE98_LAN_APPLIED:-/run/gt-be98-lan.applied}
 TRIAL=$RUN/wan.trial.conf
 APPLIED=$RUN/applied
 NFT_TABLE=gt_be98_wan
@@ -131,6 +154,18 @@ pppstr_ok() {
 	case "$1" in *'"'*|*\\*) return 1 ;; esac
 	return 0
 }
+# an IPv6 literal (hex and colons, at least two) or a host name (RFC 1123
+# labels, 1..253 characters)
+ipv6_ok() {
+	printf '%s' "$1" | grep -qE '^[0-9A-Fa-f:]+$' || return 1
+	case "$1" in *:*:*) return 0 ;; esac
+	return 1
+}
+fqdn_ok() {
+	[ ${#1} -le 253 ] || return 1
+	printf '%s' "$1" | grep -qE '^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$'
+}
+aftr_ok() { ipv6_ok "$1" || fqdn_ok "$1"; }
 lan_bridge() { local b; b=$(val LAN_BRIDGE "$LAN_CONF"); echo "${b:-br-lan}"; }
 # the Wi-Fi trunk VLANs gt-be98-wifi bridges (netguard's reading of them)
 wifi_trunk_vlans() {
@@ -154,7 +189,8 @@ load() {
 	P_MTU=$(val PPPOE_MTU "$f"); P_MTU=${P_MTU:-1492}
 	W_IPV6=$(val WAN_IPV6 "$f"); W_IPV6=${W_IPV6:-0}
 	W_PD_LANS=$(val WAN_PD_LANS "$f"); W_PD_LEN=$(val WAN_PD_LEN "$f")
-	case "$W_PROTO" in dhcp|static|pppoe) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static or pppoe"; return 1 ;; esac
+	D_AFTR=$(val DSLITE_AFTR "$f"); D_ENCAP=$(val DSLITE_ENCAPLIMIT "$f")
+	case "$W_PROTO" in dhcp|static|pppoe|dslite) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static, pppoe or dslite"; return 1 ;; esac
 	case "$W_PORT" in rnr[0-3]) ;; *) echo "WAN_PORT '$W_PORT': rnr0..rnr3"; return 1 ;; esac
 	if [ -n "$W_VLAN" ]; then
 		num_in "$W_VLAN" 1 4094 || { echo "WAN_VLAN '$W_VLAN': 1..4094"; return 1; }
@@ -196,6 +232,13 @@ load() {
 		[ -z "$W_MTU" ] || num_in "$W_MTU" 1280 "$MTU_MAX" || { echo "WAN_MTU '$W_MTU': 1280..$MTU_MAX"; return 1; }
 	fi
 	[ -z "$W_METRIC" ] || num_in "$W_METRIC" 1 9999 || { echo "WAN_METRIC '$W_METRIC': 1..9999"; return 1; }
+	if [ "$W_PROTO" = dslite ]; then
+		D_ENCAP=${D_ENCAP:-none}
+		[ -z "$D_AFTR" ] || aftr_ok "$D_AFTR" || { echo "DSLITE_AFTR '$D_AFTR': an IPv6 address or a host name"; return 1; }
+		[ "$D_ENCAP" = none ] || num_in "$D_ENCAP" 0 255 || { echo "DSLITE_ENCAPLIMIT '$D_ENCAP': none or 0..255"; return 1; }
+	else
+		[ -z "$D_AFTR$D_ENCAP" ] || { echo "DSLITE_* keys are for WAN_PROTO=dslite"; return 1; }
+	fi
 	case "$W_IPV6" in 0|1) ;; *) echo "WAN_IPV6 '$W_IPV6': 0 or 1"; return 1 ;; esac
 	if [ "$W_IPV6" = 0 ]; then
 		[ -z "$W_PD_LANS$W_PD_LEN" ] || { echo "WAN_PD_LANS/WAN_PD_LEN need WAN_IPV6=1"; return 1; }
@@ -217,7 +260,10 @@ load() {
 		echo "WAN_PD_LEN /$W_PD_LEN holds $((1 << (64 - W_PD_LEN))) /64, $n LANs listed"; return 1
 	fi
 	W_LOWER=$W_PORT${W_VLAN:+.$W_VLAN}
-	if [ "$W_PROTO" = pppoe ]; then W_IF=$PPP_IF; else W_IF=$W_LOWER; fi
+	case "$W_PROTO" in pppoe) W_IF=$PPP_IF ;; dslite) W_IF=$DSL_IF ;; *) W_IF=$W_LOWER ;; esac
+	# the WAN's IPv6 netdev (DHCPv6, RA, the delegated prefix): the WAN
+	# netdev, except DS-Lite's, whose IPv6 is the port's (the tunnel is IPv4)
+	if [ "$W_PROTO" = dslite ]; then W_IF6=$W_LOWER; else W_IF6=$W_IF; fi
 	return 0
 }
 # load the active config or die with the reason
@@ -242,6 +288,7 @@ cmd_check() {
 	echo "PPPOE_SERVICE=\"$P_SERVICE\""; echo "PPPOE_AC=\"$P_AC\""
 	[ "$W_PROTO" = pppoe ] && echo "PPPOE_MTU=$P_MTU" || echo "PPPOE_MTU="
 	echo "WAN_IPV6=$W_IPV6"; echo "WAN_PD_LANS=\"$W_PD_LANS\""; echo "WAN_PD_LEN=$W_PD_LEN"
+	if [ "$W_PROTO" = dslite ]; then echo "DSLITE_AFTR=$D_AFTR"; echo "DSLITE_ENCAPLIMIT=$D_ENCAP"; fi
 	echo "IFNAME=$W_IF"
 }
 
@@ -296,10 +343,18 @@ render_dhcpcd() {
 			echo "static routers=$W_GW"
 			[ -n "$W_DNS" ] && echo "static domain_name_servers=$W_DNS"
 		fi
-		[ "$W_PROTO" = pppoe ] && echo "ipv6only"
-		if [ "$W_IPV6" = 1 ]; then
+		# PPPoE: dhcpcd only does IPv6 on pppoe-wan; DS-Lite: the port is
+		# the IPv6 transport only (IPv4 goes through the tunnel)
+		case "$W_PROTO" in pppoe|dslite) echo "ipv6only" ;; esac
+		if [ "$W_IPV6" = 1 ] || [ "$W_PROTO" = dslite ]; then
 			echo "ipv6rs"
 			echo "ia_na 1"
+			# DS-Lite without a configured AFTR: ask for the AFTR-Name
+			# (DHCPv6 option 64; dhcpcd-definitions.conf names it
+			# aftr_name, the hook sees new_dhcp6_aftr_name)
+			[ "$W_PROTO" = dslite ] && [ -z "$D_AFTR" ] && echo "option aftr_name"
+		fi
+		if [ "$W_IPV6" = 1 ]; then
 			pd="ia_pd 2${W_PD_LEN:+/::/$W_PD_LEN}"
 			sla=0
 			for i in $lans; do pd="$pd $i/$sla/64"; sla=$((sla + 1)); done
@@ -452,7 +507,23 @@ ppp_last_error() {
 # the WAN's own MTU (the PPPoE payload, or WAN_MTU; "" = the port's) and the
 # TCP MSS a SYN through it is clamped to: MTU - 40 (IPv4: 20 + 20) or - 60
 # (IPv6: 40 + 20). PPPoE 1492 -> 1452 / 1432.
-wan_mtu() { if [ "$W_PROTO" = pppoe ]; then echo "$P_MTU"; else echo "$W_MTU"; fi; }
+# DS-Lite: the tunnel's overhead (the IPv6 header, + the 8-byte destination
+# option of an encapsulation limit) and its MTU from the port's (WAN_MTU, else
+# the port's own when it is up, else 1500)
+dsl_ovh() { if [ "${D_ENCAP:-none}" = none ]; then echo 40; else echo 48; fi; }
+dsl_mtu() {
+	local m=$W_MTU
+	[ -n "$m" ] || m=$(cat "$SYSNET/$W_LOWER/mtu" 2>/dev/null)
+	num_in "${m:-x}" 1280 "$MTU_MAX" || m=1500
+	echo $((m - $(dsl_ovh)))
+}
+wan_mtu() {
+	case "$W_PROTO" in
+	pppoe) echo "$P_MTU" ;;
+	dslite) dsl_mtu ;;
+	*) echo "$W_MTU" ;;
+	esac
+}
 mss_of() { local m; m=$(wan_mtu); [ -n "$m" ] || return 0; if [ "$1" = 6 ]; then echo $((m - 60)); else echo $((m - 40)); fi; }
 # table inet gt_be98_wan: MSS clamp on a reduced-MTU WAN, the IPv6 forward
 # filter of the delegated LANs, and the box's own input from a WAN that is
@@ -464,7 +535,7 @@ render_nft() {
 	echo "table inet $NFT_TABLE {"
 	echo "	chain forward {"
 	echo "		type filter hook forward priority filter; policy accept;"
-	if [ "$W_PROTO" = pppoe ] || [ -n "$W_MTU" ]; then
+	if [ "$W_PROTO" = pppoe ] || [ "$W_PROTO" = dslite ] || [ -n "$W_MTU" ]; then
 		echo "		oifname \"$i\" tcp flags syn tcp option maxseg size set rt mtu"
 		echo "		iifname \"$i\" tcp flags syn tcp option maxseg size set rt mtu"
 		# and a FIXED cap from the WAN's own MTU, both directions. `rt mtu`
@@ -486,12 +557,18 @@ render_nft() {
 		echo "		meta nfproto ipv6 iifname \"$i\" tcp flags syn tcp option maxseg size set $(mss_of 6)"
 	fi
 	if [ -n "$W_PD_LANS" ]; then
-		echo "		iifname \"$i\" meta nfproto ipv6 ct state established,related accept"
-		echo "		iifname \"$i\" meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request } accept"
-		echo "		iifname \"$i\" meta nfproto ipv6 drop"
+		echo "		iifname \"$W_IF6\" meta nfproto ipv6 ct state established,related accept"
+		echo "		iifname \"$W_IF6\" meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request } accept"
+		echo "		iifname \"$W_IF6\" meta nfproto ipv6 drop"
 	fi
 	echo "	}"
-	[ "$W_IF" != "$W_PORT" ] && render_input "$i"
+	# DS-Lite: the tunnel, and its IPv6 transport when that is a VLAN of
+	# the port (the bare port stays the management port, as for every WAN)
+	if [ "$W_PROTO" = dslite ] && [ "$W_LOWER" != "$W_PORT" ]; then
+		RENDER_IPIP=$W_LOWER render_input "$i $W_LOWER"
+	elif [ "$W_IF" != "$W_PORT" ]; then
+		render_input "$i"
+	fi
 	echo "}"
 }
 # the input chain of a WAN interface IF: the box answers it only with replies,
@@ -501,21 +578,28 @@ render_nft() {
 # RENDER_IGMP=1 (input-nft --igmp): IGMP too (the upstream router's queries
 # reach router mode's igmpproxy; without them it never re-reports and the
 # upstream drops the group at its membership timeout)
+# $1 may name several interfaces (blank separated: DS-Lite's tunnel and its
+# VLAN transport), each gets the same rules; RENDER_IPIP=IF: IF also takes
+# IPv4-in-IPv6 (protocol 4: the AFTR's side of the tunnel; the kernel's
+# ip6tnl only accepts it from the configured remote)
 render_input() {
-	local i=$1 c v4= v6=
+	local l=$1 i c v4= v6=
 	shift
 	for c in "$@"; do
 		case "$c" in *:*) v6="$v6${v6:+, }$c" ;; *) v4="$v4${v4:+, }$c" ;; esac
 	done
 	echo "	chain input {"
 	echo "		type filter hook input priority filter; policy accept;"
-	echo "		iifname \"$i\" ct state established,related accept"
-	echo "		iifname \"$i\" meta l4proto { icmp, ipv6-icmp } accept"
-	echo "		iifname \"$i\" udp dport { 68, 546 } accept"
-	[ "${RENDER_IGMP:-0}" = 1 ] && echo "		iifname \"$i\" meta l4proto igmp accept"
-	[ -n "$v4" ] && echo "		iifname \"$i\" ip saddr { $v4 } accept"
-	[ -n "$v6" ] && echo "		iifname \"$i\" ip6 saddr { $v6 } accept"
-	echo "		iifname \"$i\" drop"
+	for i in $l; do
+		echo "		iifname \"$i\" ct state established,related accept"
+		echo "		iifname \"$i\" meta l4proto { icmp, ipv6-icmp } accept"
+		echo "		iifname \"$i\" udp dport { 68, 546 } accept"
+		[ "${RENDER_IPIP:-}" = "$i" ] && echo "		iifname \"$i\" meta l4proto 4 accept"
+		[ "${RENDER_IGMP:-0}" = 1 ] && echo "		iifname \"$i\" meta l4proto igmp accept"
+		[ -n "$v4" ] && echo "		iifname \"$i\" ip saddr { $v4 } accept"
+		[ -n "$v6" ] && echo "		iifname \"$i\" ip6 saddr { $v6 } accept"
+		echo "		iifname \"$i\" drop"
+	done
 	echo "	}"
 }
 cidr_ok() {
@@ -556,6 +640,108 @@ render_ra() {
 	# RDNSS: the IPv6 servers the WAN handed out, when there are some
 	sed -n 's/^nameserver[[:space:]]\{1,\}\([0-9A-Fa-f:]*:[0-9A-Fa-f:]*\)$/\1/p' "$RESOLV_CONF" 2>/dev/null |
 		head -n2 | while read -r i; do echo "dhcp-option=option6:dns-server,[$i]"; done
+}
+
+# ---- DS-Lite (WAN_PROTO=dslite) ------------------------------------------------------
+# $DSL_LEASE: what the port's DHCPv6 lease said (aftr_name=, dns=), written
+# by the dhcpcd hook from its environment, every value validated first
+dsl_lease_get() { sed -n "s/^$1=//p" "$DSL_LEASE" 2>/dev/null | tail -n1; }
+dslite_lease_record() {
+	local a=${new_dhcp6_aftr_name:-} d= x
+	fqdn_ok "$a" || a=
+	for x in ${new_dhcp6_name_servers:-}; do ipv6_ok "$x" && d="$d${d:+ }$x"; done
+	mkdir -p "$RUN"
+	{ echo "aftr_name=$a"; echo "dns=$d"; } > "$DSL_LEASE.new" && mv -f "$DSL_LEASE.new" "$DSL_LEASE"
+}
+# the B4 address: the port's first global IPv6 address that is usable (not
+# tentative, deprecated, failed or a privacy one); without one, the first
+# global address of a delegated LAN (RFC 6333 lets the B4 use any of its own)
+dslite_local() {
+	local i a
+	for i in "$W_LOWER" $W_PD_LANS; do
+		a=$(ip -6 -o addr show dev "$i" scope global 2>/dev/null |
+			awk '/tentative|deprecated|dadfailed|temporary/ { next }
+			     { for (k = 1; k < NF; k++) if ($k == "inet6") { sub("/.*", "", $(k + 1)); print $(k + 1); exit } }')
+		[ -n "$a" ] && ipv6_ok "$a" && { echo "$a"; return 0; }
+	done
+	return 1
+}
+# an AAAA of host $1: over the lease's IPv6 DNS servers first, then the
+# box's resolver (busybox nslookup: the image has no other resolver tool)
+dslite_resolve() {
+	local h=$1 srv a
+	for srv in $(dsl_lease_get dns) ""; do
+		a=$("$BUSYBOX" nslookup -type=AAAA "$h" $srv 2>/dev/null |
+			awk '/^Name:/ { n = 1 } n && /^Address:/ { print $2; exit }')
+		a=${a%%#*}
+		ipv6_ok "$a" && { echo "$a"; return 0; }
+	done
+	return 1
+}
+# the AFTR's IPv6 address: DSLITE_AFTR, else the lease's AFTR-Name
+dslite_remote() {
+	local h=${D_AFTR:-$(dsl_lease_get aftr_name)}
+	[ -n "$h" ] || return 1
+	if ipv6_ok "$h"; then echo "$h"; else dslite_resolve "$h"; fi
+}
+dslite_down() {
+	[ -e "$SYSNET/$DSL_IF" ] && ip link del "$DSL_IF" 2>/dev/null
+	rm -f "$DSL_STATE"
+}
+# routed / gateway LANs and router mode follow the tunnel's default route
+dslite_followers() {
+	router_reroute
+	grep -qs '^\(nat\|natrefused\) ' "$LAN_APPLIED" && rc-service gt-be98-lan reroute >/dev/null 2>&1 &
+	return 0
+}
+# bring the tunnel to what the port's IPv6 and the AFTR say now: nothing
+# when it already is, re-created when either end moved, removed when one is
+# missing (no address yet, no AFTR, the name does not resolve)
+dslite_sync() {
+	local l r m
+	l=$(dslite_local); r=$(dslite_remote)
+	if [ -z "$l" ] || [ -z "$r" ]; then
+		if [ -e "$SYSNET/$DSL_IF" ]; then
+			dslite_down
+			log "DS-Lite down: ${l:-no global IPv6 on $W_LOWER}${r:+ AFTR $r}${r:- no AFTR}"
+			dslite_followers
+		fi
+		return 0
+	fi
+	[ -e "$SYSNET/$DSL_IF" ] && [ "$(cat "$DSL_STATE" 2>/dev/null)" = "$l $r" ] && return 0
+	dslite_down
+	ip link add "$DSL_IF" type ip6tnl mode ipip6 local "$l" remote "$r" \
+		encaplimit "$D_ENCAP" dev "$W_LOWER" || { log "cannot create $DSL_IF"; return 1; }
+	m=$(dsl_mtu)
+	ip link set "$DSL_IF" mtu "$m"
+	ip link set "$DSL_IF" up
+	ip addr add 192.0.0.2/29 dev "$DSL_IF"
+	ip route replace default dev "$DSL_IF" metric "${W_METRIC:-4000}"
+	mkdir -p "$RUN"; echo "$l $r" > "$DSL_STATE"
+	log "DS-Lite up: $DSL_IF $l -> AFTR $r${D_AFTR:+ (configured)} MTU $m"
+	dslite_followers
+}
+dslite_status() {
+	local st
+	st=$(cat "$DSL_STATE" 2>/dev/null)
+	echo "dslite_aftr=${D_AFTR:-$(dsl_lease_get aftr_name)}"
+	echo "dslite_aftr_from=$([ -n "$D_AFTR" ] && echo config || echo dhcpv6)"
+	if [ -n "$st" ] && [ -e "$SYSNET/$DSL_IF" ]; then
+		echo "dslite_state=up"; echo "dslite_local=${st% *}"; echo "dslite_remote=${st#* }"
+	else
+		echo "dslite_state=down"; echo "dslite_local="; echo "dslite_remote="
+	fi
+	echo "dslite_encaplimit=$D_ENCAP"; echo "dslite_mtu=$(cat "$SYSNET/$DSL_IF/mtu" 2>/dev/null)"
+}
+# nonat IF: rc 0 when IF is the active config's DS-Lite tunnel (the AFTR
+# translates; a masquerade here would only add a second NAT, and the open
+# Runner offload refuses NAT into the tunnel)
+cmd_nonat() {
+	if load "$(active_conf)" >/dev/null 2>&1 && [ "$W_PROTO" = dslite ] &&
+	   [ -n "${1:-}" ] && [ "$1" = "$W_IF" ]; then
+		echo yes; return 0
+	fi
+	echo no; return 1
 }
 
 # ---- start / stop -------------------------------------------------------------------
@@ -629,6 +815,14 @@ cmd_start() {
 		rm -f "$PPP_STATE"; ppp_put started "$(uptime_s)"
 		pppd file "$RUN/pppd.conf" </dev/null >/dev/null 2>&1 9>&- && put pppd 1 || { log "pppd did not start"; return 1; }
 	fi
+	if [ "$W_PROTO" = dslite ]; then
+		# the tunnel follows the port's IPv6 (dhcpcd hook); up now when
+		# it already has an address and a known AFTR (a re-apply)
+		modprobe -q ip6_tunnel 2>/dev/null
+		put dslite 1
+		rm -f "$DSL_STATE"
+		dslite_sync
+	fi
 	log "WAN: $W_PROTO on $W_LOWER (netdev $W_IF)${W_PD_LANS:+, IPv6 prefix delegation to $W_PD_LANS}"
 	wan_check_text > "$RUN/conf.check" 2>/dev/null
 	return 0
@@ -652,6 +846,7 @@ cmd_stop() {
 		cmd_hook ip-down "$PPP_IF" >/dev/null 2>&1
 	fi
 	[ -f "$APPLIED" ] || return 0
+	[ "$(got dslite)" = 1 ] && { dslite_down; rm -f "$DSL_LEASE"; }
 	if [ "$(got ra)" = 1 ]; then
 		start-stop-daemon --stop --exec /usr/sbin/dnsmasq --pidfile "$RUN/dnsmasq-ra.pid" --retry TERM/5/KILL/2
 		rm -f "$RUN/dnsmasq-ra.pid"
@@ -857,7 +1052,7 @@ cmd_status() {
 	fi
 	echo "addr4=$(ip -4 -o addr show dev "$W_IF" scope global 2>/dev/null | awk '{print $4; exit}')"
 	echo "gw4=$(ip -4 route show default dev "$W_IF" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}; if($1=="default"){print "dev"; exit}}')"
-	echo "addr6=$(ip -6 -o addr show dev "$W_IF" scope global 2>/dev/null | awk '{print $4; exit}')"
+	echo "addr6=$(ip -6 -o addr show dev "$W_IF6" scope global 2>/dev/null | awk '{print $4; exit}')"
 	echo "ipv6=$W_IPV6"
 	for a in $W_PD_LANS; do
 		echo "pd6_$a=$(ip -6 -o addr show dev "$a" scope global 2>/dev/null | awk '{print $4; exit}')"
@@ -865,6 +1060,7 @@ cmd_status() {
 	echo "pd6=$(cmd_pd6 | awk '{print $1}')"
 	if [ -n "$(mss_of 4)" ]; then echo "mss4=$(mss_of 4)"; echo "mss6=$(mss_of 6)"; fi
 	[ "$W_PROTO" = pppoe ] && ppp_status
+	[ "$W_PROTO" = dslite ] && dslite_status
 	echo "applied=$([ -f "$APPLIED" ] && echo 1 || echo 0)"
 }
 # the PPPoE session: ppp_state down (no pppd) | connecting (pppd runs, no
@@ -927,11 +1123,11 @@ resolv_rebuild() {
 route6() {
 	local gw i
 	ip -6 route flush table "$WAN_TABLE6" 2>/dev/null
-	gw=$(ip -6 route show default dev "$W_IF" 2>/dev/null | sed -n 's/^default via \([0-9a-fA-F:]*\).*/\1/p' | head -n1)
+	gw=$(ip -6 route show default dev "$W_IF6" 2>/dev/null | sed -n 's/^default via \([0-9a-fA-F:]*\).*/\1/p' | head -n1)
 	if [ -n "$gw" ]; then
-		ip -6 route replace default via "$gw" dev "$W_IF" table "$WAN_TABLE6"
-	elif ip -6 route show default dev "$W_IF" 2>/dev/null | grep -q '^default'; then
-		ip -6 route replace default dev "$W_IF" table "$WAN_TABLE6"
+		ip -6 route replace default via "$gw" dev "$W_IF6" table "$WAN_TABLE6"
+	elif ip -6 route show default dev "$W_IF6" 2>/dev/null | grep -q '^default'; then
+		ip -6 route replace default dev "$W_IF6" table "$WAN_TABLE6"
 	else
 		ip -6 route replace unreachable default table "$WAN_TABLE6"
 	fi
@@ -961,7 +1157,7 @@ pd6_record() {
 	[ "${pl:-0}" -le "$vl" ] || pl=$vl
 	mkdir -p "$RUN"
 	[ "$(awk '{print $1}' "$PD6" 2>/dev/null)" = "$p/$l" ] || log "DHCPv6: delegated prefix $p/$l"
-	printf '%s/%s %s %s %s %s\n' "$p" "$l" "${pl:-0}" "$vl" "$(uptime_s)" "$W_IF" > "$PD6.new" && mv -f "$PD6.new" "$PD6"
+	printf '%s/%s %s %s %s %s\n' "$p" "$l" "${pl:-0}" "$vl" "$(uptime_s)" "$W_IF6" > "$PD6.new" && mv -f "$PD6.new" "$PD6"
 }
 pd6_clear() {
 	[ -f "$PD6" ] || return 0
@@ -975,7 +1171,7 @@ cmd_pd6() {
 	[ "$W_IPV6" = 1 ] || return 1
 	[ -f "$PD6" ] || return 1
 	read -r p pl vl t i _ < "$PD6" || return 1
-	[ -n "$p" ] && [ -n "$t" ] && [ "$i" = "$W_IF" ] || return 1
+	[ -n "$p" ] && [ -n "$t" ] && [ "$i" = "$W_IF6" ] || return 1
 	now=$(uptime_s); e=$((now - t)); [ $e -ge 0 ] || e=0
 	if [ "$vl" != 4294967295 ]; then
 		[ "$vl" -gt "$e" ] || return 1
@@ -990,10 +1186,10 @@ cmd_pd6() {
 # route(s) (the router, or "dev" for a route without one) and its global
 # addresses (SLAAC), without lifetimes or flags: "<netdev> <routers> | <addrs>"
 ra6_state() {
-	printf '%s %s| %s\n' "$W_IF" \
-		"$(ip -6 route show default dev "$W_IF" 2>/dev/null |
+	printf '%s %s| %s\n' "$W_IF6" \
+		"$(ip -6 route show default dev "$W_IF6" 2>/dev/null |
 			awk '{ v = "dev"; for (i = 1; i < NF; i++) if ($i == "via") v = $(i + 1); print v }' | sort -u | tr '\n' ' ')" \
-		"$(ip -6 -o addr show dev "$W_IF" scope global 2>/dev/null |
+		"$(ip -6 -o addr show dev "$W_IF6" scope global 2>/dev/null |
 			awk '{ for (i = 1; i < NF; i++) if ($i == "inet6") print $(i + 1) }' | sort -u | tr '\n' ' ')"
 }
 # the WAN LEDs follow a PPPoE session (gt-be98-leds wan; dhcpcd's hook
@@ -1027,8 +1223,8 @@ cmd_hook() {
 		leds_wan ;;
 	dhcpcd)	# env: reason interface (dhcpcd hook), new_dhcp6_ia_pd1_* (the lease)
 		load "$(active_conf)" >/dev/null 2>&1 || return 0
-		[ "${interface:-}" = "$W_IF" ] || return 0
-		[ "$W_IPV6" = 1 ] || return 0
+		[ "${interface:-}" = "$W_IF6" ] || return 0
+		[ "$W_IPV6" = 1 ] || [ "$W_PROTO" = dslite ] || return 0
 		f=$(pd6_line)
 		# dhcpcd runs ROUTERADVERT for EVERY RA it receives, changed or not
 		# (dhcpcd 10.2.4 ipv6nd.c: ipv6nd_handlera -> ipv6nd_scriptrun ->
@@ -1047,21 +1243,35 @@ cmd_hook() {
 		else
 			rm -f "$RA6"
 		fi
-		case "${reason:-}" in
-		BOUND6|RENEW6|REBIND6|REBOOT6) pd6_record ;;
-		EXPIRE6|RELEASE6|STOP6|STOPPED|DEPARTED) pd6_clear ;;
-		esac
-		if [ -n "$W_PD_LANS" ]; then
+		if [ "$W_IPV6" = 1 ]; then
 			case "${reason:-}" in
-			ROUTERADVERT|BOUND6|RENEW6|REBIND6|REBOOT6|INFORM6|DELEGATED6|EXPIRE6|NOCARRIER|CARRIER) route6 ;;
+			BOUND6|RENEW6|REBIND6|REBOOT6) pd6_record ;;
+			EXPIRE6|RELEASE6|STOP6|STOPPED|DEPARTED) pd6_clear ;;
 			esac
 		fi
-		# the gateway networks follow: a new, renewed or lost prefix, a
-		# new IPv6 default route (an RA)
-		case "${reason:-}" in
-		ROUTERADVERT|EXPIRE6|RELEASE6|STOP6|STOPPED|DEPARTED) gw_reroute ;;
-		*) [ "$f" = "$(pd6_line)" ] || gw_reroute ;;
-		esac
+		# DS-Lite: the lease's AFTR-Name and DNS, then the tunnel follows
+		# the port's address and the AFTR (after pd6: a B4 address may be a
+		# delegated LAN's)
+		if [ "$W_PROTO" = dslite ]; then
+			case "${reason:-}" in
+			BOUND6|RENEW6|REBIND6|REBOOT6|INFORM6) dslite_lease_record ;;
+			EXPIRE6|RELEASE6|STOP6|STOPPED|DEPARTED) rm -f "$DSL_LEASE" ;;
+			esac
+			dslite_sync
+		fi
+		if [ "$W_IPV6" = 1 ]; then
+			if [ -n "$W_PD_LANS" ]; then
+				case "${reason:-}" in
+				ROUTERADVERT|BOUND6|RENEW6|REBIND6|REBOOT6|INFORM6|DELEGATED6|EXPIRE6|NOCARRIER|CARRIER) route6 ;;
+				esac
+			fi
+			# the gateway networks follow: a new, renewed or lost
+			# prefix, a new IPv6 default route (an RA)
+			case "${reason:-}" in
+			ROUTERADVERT|EXPIRE6|RELEASE6|STOP6|STOPPED|DEPARTED) gw_reroute ;;
+			*) [ "$f" = "$(pd6_line)" ] || gw_reroute ;;
+			esac
+		fi
 		[ -z "$s" ] || { mkdir -p "$RUN" && printf '%s\n' "$s" > "$RA6"; } ;;
 	*) die "hook: ip-up | ip-down | dhcpcd" ;;
 	esac
@@ -1077,6 +1287,7 @@ lock() {
 case "${1:-}" in
 check)		shift; cmd_check "$@" ;;
 ifname)		load_active; echo "$W_IF" ;;
+nonat)		cmd_nonat "${2:-}" ;;
 dhcpcd-conf)	cmd_dhcpcd_conf ;;
 start)		lock; cmd_start ;;
 stop)		lock; cmd_stop ;;
@@ -1089,5 +1300,5 @@ watch)		mkdir -p "$RUN"; chmod 700 "$RUN"; cmd_watch ;;
 hook)		shift; cmd_hook "$@" ;;
 pd6)		cmd_pd6 ;;
 input-nft)	shift; cmd_input_nft "$@" ;;
-*)		sed -n '3,30s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*)		sed -n '3,37s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

@@ -231,7 +231,14 @@ start() {
 	# the input firewall first: no forwarding without it
 	input_filter || { eend 1 "input filter on $ROUTER_WAN not applied: router mode not started"; return 1; }
 	route_table
-	nft -c -f "$ROUTER_DIR/router.nft" && nft -f "$ROUTER_DIR/router.nft" ||
+	# a DS-Lite WAN (gt-be98-wan nonat) is not masqueraded: router.nft's
+	# masquerade rules are left out (the AFTR translates)
+	local nf=$ROUTER_DIR/router.nft
+	if [ "$(${GT_BE98_WAN:-/usr/sbin/gt-be98-wan} nonat "$ROUTER_WAN" 2>/dev/null)" = yes ]; then
+		sed '/[[:space:]]masquerade\([[:space:]]\|$\)/d' "$ROUTER_DIR/router.nft" > /run/gt-be98-router.nonat.nft
+		nf=/run/gt-be98-router.nonat.nft
+	fi
+	nft -c -f "$nf" && nft -f "$nf" ||
 		{ eend 1 "router.nft rejected"; return 1; }
 	"${GT_BE98_FWD:-/usr/sbin/gt-be98-fwd}" hold router
 	start-stop-daemon --start --exec /usr/sbin/dnsmasq --pidfile $DNSMASQ_PID -- \
