@@ -145,6 +145,22 @@ route|unroute) echo "$1 $(cat "$FAKE/run/gt-be98-wifi/routed" 2>/dev/null | tr '
 esac
 exit 0
 X
+# tc: logged ($FAKE/tclog, "show" excepted); the qdiscs of each netdev kept in
+# $FAKE/tc-<dev> as "qdisc show" prints them; a command matching a line of
+# $FAKE/tcfail fails
+cat > "$T/bin/tc" <<'X'
+#!/bin/sh
+case "$*" in "qdisc show dev "*) cat "$FAKE/tc-$4" 2>/dev/null; exit 0 ;; esac
+echo "$*" >> "$FAKE/tclog"
+[ -f "$FAKE/tcfail" ] && echo "$*" | grep -q -f "$FAKE/tcfail" && exit 1
+case "$*" in
+"qdisc replace dev "*" root handle 1: htb"*) echo "qdisc htb 1: root refcnt 2 r2q 10 default 0xffff" >> "$FAKE/tc-$4" ;;
+"qdisc add dev "*" ingress") echo "qdisc ingress ffff: parent ffff:fff1 ----------------" >> "$FAKE/tc-$4" ;;
+"qdisc del dev "*" root") grep -q htb "$FAKE/tc-$4" 2>/dev/null || exit 2; sed -i '/htb/d' "$FAKE/tc-$4" ;;
+"qdisc del dev "*" ingress") grep -q ingress "$FAKE/tc-$4" 2>/dev/null || exit 2; sed -i '/ingress/d' "$FAKE/tc-$4" ;;
+esac
+exit 0
+X
 chmod +x "$T/bin/"*
 PATH="$T/bin:$PATH"
 
@@ -172,6 +188,7 @@ net_up() { echo "$1" >> "$T/brlog"; echo "up $*" >> "$T/l2log"; return 0; }
 net_prune() { echo "prune $*" >> "$T/l2log"; }
 LAN_FOLLOW=
 GW_FOLLOW=
+TC="$T/bin/tc"
 ap_override() { :; }	# no web UI file: the settings below
 
 WIFI_NETWORKS="$T/nets" WIFI_SLOTS="$T/slots" WIFI_MAX_BSS=4 HOSTAPD_CONFS=''
@@ -1299,6 +1316,35 @@ check "MLO build monitor: created with radios = the radio holding 5180 MHz (radi
 hap_down_all; mon_prune "" > /dev/null 2>&1
 for p in 0 1 2 3; do echo "phy$p" > "$T/net/bcawl$p/phy80211/name"; done
 rm -f "$T/iw-phy9"
+
+# ---- rate limits (network rate_down/rate_up/rate_sta -> plan rate/ratesta -> tc, rate_apply) ----
+hap_down_all; : > "$T/tclog"; rm -f "$T"/tc-*
+{ net 1 home psk2 password1 2g 10; printf 'rate_down=20000\nrate_up=5000\nrate_sta=02:00:5e:00:53:01 4000 1000\nrate_sta=02:00:5e:00:53:02 30000 0\n'; } > "$T/nets"; apply
+check "rate: apply rc 0, the tc commands in order (HTB cap + 2 station classes, the 2nd clamped to the cap; ingress: 1 station police, then the network's)" \
+	"0 qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress|qdisc replace dev bcawl3 root handle 1: htb default ffff|class add dev bcawl3 parent 1: classid 1:1 htb rate 20000kbit ceil 20000kbit quantum 1514|class add dev bcawl3 parent 1:1 classid 1:ffff htb rate 20000kbit ceil 20000kbit quantum 1514|qdisc add dev bcawl3 parent 1:ffff fq_codel|class add dev bcawl3 parent 1:1 classid 1:11 htb rate 4000kbit ceil 4000kbit quantum 1514|qdisc add dev bcawl3 parent 1:11 fq_codel|filter add dev bcawl3 parent 1: protocol all prio 1 flower dst_mac 02:00:5e:00:53:01 classid 1:11|class add dev bcawl3 parent 1:1 classid 1:12 htb rate 20000kbit ceil 20000kbit quantum 1514|qdisc add dev bcawl3 parent 1:12 fq_codel|filter add dev bcawl3 parent 1: protocol all prio 1 flower dst_mac 02:00:5e:00:53:02 classid 1:12|qdisc add dev bcawl3 ingress|filter add dev bcawl3 parent ffff: protocol all prio 1 flower src_mac 02:00:5e:00:53:01 action police rate 1000kbit burst 16000 conform-exceed drop/continue|filter add dev bcawl3 parent ffff: protocol all prio 2 flower action police rate 5000kbit burst 31250 conform-exceed drop/ok|" \
+	"$rc $(tr '\n' '|' < "$T/tclog")"
+check "rate: the record = the plan lines" "rate bcawl3 20000 5000|ratesta bcawl3 02:00:5e:00:53:01 4000 1000|ratesta bcawl3 02:00:5e:00:53:02 30000 0|" \
+	"$(tr '\n' '|' < "$T/run/gt-be98-wifi/rate/bcawl3")"
+: > "$T/tclog"; apply
+check "rate: unchanged + qdiscs present -> no tc command" "0 " "$rc $(cat "$T/tclog")"
+rm -f "$T/tc-bcawl3"; : > "$T/tclog"; apply
+check "rate: qdiscs gone (netdev re-created) -> set again" "0 yes" "$rc $(grep -q 'qdisc replace dev bcawl3 root' "$T/tclog" && echo yes || echo no)"
+: > "$T/tclog"; echo 'police rate 5000kbit' > "$T/tcfail"
+{ net 1 home psk2 password1 2g 10; printf 'rate_down=20000\nrate_up=5000\n'; } > "$T/nets"; apply
+check "rate: a refused tc command -> rc 1, cleared again, no record" "1 qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress| no" \
+	"$rc $(tail -n 2 "$T/tclog" | tr '\n' '|') $([ -f "$T/run/gt-be98-wifi/rate/bcawl3" ] && echo yes || echo no)"
+rm -f "$T/tcfail"; : > "$T/tclog"
+{ net 1 home psk2 password1 2g 10; printf 'rate_up=5000\n'; } > "$T/nets"; apply
+check "rate: upload only -> no root qdisc, an ingress police" "0 no yes" \
+	"$rc $(grep -q 'htb' "$T/tclog" && echo yes || echo no) $(grep -q 'prio 2 flower action police rate 5000kbit' "$T/tclog" && echo yes || echo no)"
+: > "$T/tclog"; net 1 home psk2 password1 2g 10 > "$T/nets"; apply
+check "rate: limits removed from the network -> cleared, record gone" "0 qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress| no" \
+	"$rc $(tr '\n' '|' < "$T/tclog") $([ -f "$T/run/gt-be98-wifi/rate/bcawl3" ] && echo yes || echo no)"
+{ net 1 home psk2 password1 2g 10; printf 'rate_down=1000\n'; } > "$T/nets"; apply; : > "$T/tclog"
+rate_stop
+check "rate: stop clears what was set" "qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress| no" \
+	"$(tr '\n' '|' < "$T/tclog") $([ -f "$T/run/gt-be98-wifi/rate/bcawl3" ] && echo yes || echo no)"
+hap_down_all; rm -f "$T"/tc-*
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; cat "$T/out"; fi
 exit $fail

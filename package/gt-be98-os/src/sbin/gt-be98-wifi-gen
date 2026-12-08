@@ -524,6 +524,23 @@
 #                                   BSSes (absent: hostapd's 2); group
 #                                   frames for power-saving clients wait
 #                                   for the DTIM beacon
+#     rate_down=KBIT  rate_up=KBIT  a rate limit for the network's clients
+#                                   together, in kbit/s (64..10000000; 0 or
+#                                   absent = none): download = to the
+#                                   clients, upload = from them. Enforced by
+#                                   the OS on EACH of its BSS netdevs (per
+#                                   band, not summed over bands): the
+#                                   download by an HTB root (fq_codel
+#                                   leaves), the upload by an ingress
+#                                   police (plan lines "rate"; the service
+#                                   applies them, gt-be98-wifi rate_apply).
+#                                   Not with mld_ap=1 or wds=1 (their
+#                                   clients' traffic does not pass the BSS
+#                                   netdev)
+#     rate_sta=MAC DOWN UP          one client's own limit, kbit/s (64..
+#                                   10000000, 0 = none that way), inside
+#                                   the network's; the key repeats, at most
+#                                   64 per network (plan lines "ratesta")
 #     kv=0|1                        802.11k/v roaming help: hostapd
 #                                   rrm_neighbor_report=1 +
 #                                   rrm_beacon_report=1 + bss_transition=1
@@ -1082,6 +1099,9 @@
 #   led <band> <dev> 0|1                       (every radio of -d)
 #   kv <id> <steer 0|1>                        (kv=1 networks on >= 1 radio,
 #                                               KV=1 only: gt-be98-wifi-steer)
+#   rate <ifname> <down> <up>                  (a BSS of a network with rate_down/
+#                                               rate_up/rate_sta; kbit/s, 0 = none)
+#   ratesta <ifname> <mac> <down> <up>         (each rate_sta of that network, per BSS)
 #   skipped <id>                               (-S: a network left out, see -S)
 # and sched (also -Q's output), one line per network/radio that has a
 # schedule, in list/band order: net <id> on|off, radio <band> on|off
@@ -1192,6 +1212,7 @@ features() {
 	feature enterprise 1
 	feature width320 1
 	feature airtime 1
+	feature rate_limit 1
 	feature he 1
 	feature eht 1
 	feature twt_responder 1
@@ -1496,6 +1517,15 @@ function airsta(s,    p, o) {
 	AMAC = tolower(p[1]); AW = p[2] + 0
 	return 1
 }
+# "aa:bb:cc:dd:ee:ff DOWN UP" (a unicast MAC, kbit/s, 0 or 64..10000000 each,
+# not both 0) -> RMAC (lower case), RD, RU (numbers); 1 if valid
+function ratesta(s,    p, o) {
+	if (split(s, p, /[ \t]+/) != 3 || !parsemac(p[1], o) || o[0] % 2) return 0
+	if (!rateok(p[2]) || !rateok(p[3]) || p[2] + p[3] == 0) return 0
+	RMAC = tolower(p[1]); RD = p[2] + 0; RU = p[3] + 0
+	return 1
+}
+function rateok(v) { return isnum(v) && (v + 0 == 0 || (v + 0 >= 64 && v + 0 <= 10000000)) }
 function chans(b, ch) {
 	if (b == "2g") return isnum(ch) && ch >= 1 && ch <= 13
 	if (b == "5gl") return isnum(ch) && ch >= 36 && ch <= 64 && ch % 4 == 0
@@ -2049,12 +2079,18 @@ cur == "n" {
 		if ((ci, AMAC) in aswseen) nerrf(ci, "network " net[ci] ": airtime_sta_weight " AMAC " listed twice")
 		else { aswseen[ci, AMAC] = 1; asw[ci, ++nasw[ci]] = AMAC " " AW }
 	}
+	else if (k == "rate_down" && rateok(v)) rdn[ci] = v + 0
+	else if (k == "rate_up" && rateok(v)) rup[ci] = v + 0
+	else if (k == "rate_sta" && ratesta(v) && nrs[ci] < 64) {
+		if ((ci, RMAC) in rsseen) nerrf(ci, "network " net[ci] ": rate_sta " RMAC " listed twice")
+		else { rsseen[ci, RMAC] = 1; rs[ci, ++nrs[ci]] = RMAC " " RD " " RU }
+	}
 	else if (k ~ /^slot\./ && validband(substr(k, 6)) && isnum(v)) ex_slot[substr(k, 6), net[ci]] = v + 0
 	else if (k ~ /^mac\./ && validband(substr(k, 5)) && isnum(v) && v + 0 <= 7) ex_mac[substr(k, 5), net[ci]] = v + 0
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|schedule|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2240,6 +2276,10 @@ END {
 		# [BENCH STA-MLO] -W: each member radio carries a link of the station MLD
 		if (stamlo && (((i, "5gh") in hasb) || ((i, "6g") in hasb)))
 			nerrf(i, tag ": -W (bench station MLO) refuses a BSS on radio 5gh or 6g (each MLO group member carries a link of the station MLD and runs no AP)")
+		# rate limits act on the BSS netdev: the clients of an AP MLD pass mld0,
+		# a 4-address client its own AP_VLAN netdev (wds_sta)
+		if ((rdn[i] || rup[i] || nrs[i]) && (mld[i] || wds[i]))
+			nerrf(i, tag ": rate_down/rate_up/rate_sta: not on a network with mld_ap=1 or wds=1 (the traffic of its clients does not pass the BSS netdev the limit is set on)")
 	}
 	# at most MLDMAX MLO networks per list (header mld_ap=): MLD k = the k-th
 	# MLO network in ascending network id order (mld0, mld1, ...), whatever
@@ -3136,6 +3176,11 @@ END {
 			}
 			close(f)
 			print "bss " d " " ifn " " k " " id " " mi[b, id] " " a " " br " " out "/bss-" (mlk[i] ? d "-" : "") ifn ".conf" > plan
+			# rate limits of the network, on this BSS netdev (gt-be98-wifi rate_apply)
+			if (rdn[i] || rup[i] || nrs[i]) {
+				print "rate " ifn " " (rdn[i] + 0) " " (rup[i] + 0) > plan
+				for (rj = 1; rj <= nrs[i]; rj++) print "ratesta " ifn " " rs[i, rj] > plan
+			}
 			onradio[id] = 1
 			# an MLO network is on the air through its MLD links (its bridge,
 			# its net line and trunk VLAN even with no plain BSS: bands 5gh 6g)
@@ -3284,6 +3329,8 @@ while read -r t a b c d e f g h; do
 	led)	echo "$t $a $b $c" >> "$OUT/plan" ;;
 	skipped) echo "$t $a" >> "$OUT/plan" ;;
 	kv)	echo "$t $a $b" >> "$OUT/plan" ;;
+	rate)	echo "$t $a $b $c" >> "$OUT/plan" ;;
+	ratesta) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	esac
 done < "$OUT/plan.raw"
 rm -f "$OUT/plan.raw"
