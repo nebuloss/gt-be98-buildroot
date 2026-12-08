@@ -23,7 +23,8 @@
 #ifdef IEEE8021X_EAPOL
 #include "eap_common/eap_defs.h"
 #include "eap_peer/eap.h"
-#include "eap_peer/eap_methods.h"
+/* wpa_supplicant_i.h (eap_register.c): the statically linked methods */
+int eap_register_methods(void);
 #endif
 
 int main(int argc, char *argv[])
