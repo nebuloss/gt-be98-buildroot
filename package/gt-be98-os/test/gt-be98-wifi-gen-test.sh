@@ -2125,7 +2125,13 @@ check "MLO, no network on 2.4 GHz: accepted (a plain radio), no BSS on 2g" "0 0"
 { mlo_radios 132 40; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m12"; rm -f "$T/slots"; gen "$T/m12" -c -M 1
 check "MLO: 5gh 132/40 (outside the weather block) accepted" 0 $?
 { mlo_radios 132 80; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m12b"; mlo_refuse "$T/m12b" "channel 132 at 80 MHz needs channels 132 136 140 144, and 144 is not allowed"
-{ mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "wds=1"; } > "$T/m13"; mlo_refuse "$T/m13" "refused with wds=1"
+# [mlo-4addr] wds=1 on the MLO network: accepted; each link's bss=mld0 section carries the 4-address keys
+{ mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "wds=1"; } > "$T/m13"; rm -f "$T/slots"; gen "$T/m13" -c -M 1
+check "MLO + wds=1: accepted, the MLD kept" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+for d in bcawl2 bcawl1; do
+	check "MLO + wds=1: $d's mld0 section has multi_ap=3 wds_sta=1 wds_bridge=<the network bridge>" "1 1 1" \
+		"$(grep -c '^multi_ap=3$' "$T/o/sec-$d-mld0") $(grep -c '^wds_sta=1$' "$T/o/sec-$d-mld0") $(grep -c '^wds_bridge=brwifi' "$T/o/sec-$d-mld0")"
+done
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "hidden=1"; } > "$T/m14"; mlo_refuse "$T/m14" "refused with hidden=1"
 { mlo_radios; mlo_net 1 Home sae "2g 5gh 6g" "schedule=daily@08:00-20:00"; } > "$T/m15"; mlo_refuse "$T/m15" "refused with a schedule"
 { mlo_radios; printf 'radio=2g\nmonitor=1\n'; mlo_net 1 Home sae "5gh 6g"; } > "$T/m16"; rm -f "$T/slots"; gen "$T/m16" -c -M 1
