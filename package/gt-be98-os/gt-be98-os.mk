@@ -14,7 +14,7 @@ GT_BE98_OS_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
 
 GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
-	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr \
+	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr gt-be98-coredump \
 	sshd dhcpcd chronyd \
 	syslogd dnsmasq
 
@@ -31,7 +31,7 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 		gt-be98-nandpage gt-be98-autosave gt-be98-wifi-gen gt-be98-wifi-sched \
 		gt-be98-leds gt-be98-wifi-sta gt-be98-wifi-reprobe gt-be98-wan \
 		gt-be98-wps gt-be98-wifi-steer gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \
-		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-lan; do \
+		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-lan gt-be98-coredump; do \
 		$(INSTALL) -D -m 0755 $(@D)/sbin/$$f $(TARGET_DIR)/usr/sbin/$$f || exit 1; \
 	done
 	for s in $(GT_BE98_OS_SERVICES); do \
@@ -108,7 +108,8 @@ define GT_BE98_OS_FINALIZE
 	# network (VLAN 2..4094): then each one's bridge exists (owner 11-23)
 	# gt-be98-addr does nothing until /etc/gt-be98-addresses.conf lists an
 	# address: the image's management (DHCP on rnr0, no filter) stays
-	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave \
+	# gt-be98-coredump writes nothing until a device crashed (devcoredump)
+	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave gt-be98-coredump \
 		gt-be98-boot-done gt-be98-leds gt-be98-wan gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
 	GT_BE98_LOCAL_CONF="$(GT_BE98_OS_LOCAL_CONF)" TARGET_DIR="$(TARGET_DIR)" \

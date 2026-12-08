@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0
+# Keeps device coredumps (the Wi-Fi firmware's crash dumps, open-wifi
+# bca_coredump.c) on /jffs, rotated (gt-be98-coredump; see there). Writes
+# nothing until a device crashed; /run when /jffs is not read-write.
+description="Save device coredumps (Wi-Fi firmware crashes) to /jffs, rotated"
+command=/usr/sbin/gt-be98-coredump
+command_args=run
+command_background=yes
+pidfile=/run/gt-be98-coredump.pid
+
+depend() {
+	after gt-be98-jffs
+	before gt-be98-drivers
+}
+
+stop_post() {
+	# a dump taken in the last seconds before shutdown is not lost
+	/usr/sbin/gt-be98-coredump save
+}
