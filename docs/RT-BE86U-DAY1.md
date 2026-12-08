@@ -59,9 +59,13 @@ sha256 = ASUS's published `94BF2D0C...A23CD6`):
   patch site moves there, which matters only when we switch builds (below).
 - ⚠**Some RT-BE86U units have a "67263" 5 GHz part**: the vendor's RT-BE86U
   firmware turns AVS off for it and its `dhd.ko` raises the radio core
-  voltage to ~850 mV after `WLC_GET_REVINFO`. Our driver does neither (design:
-  open-wifi `docs/RT-BE86U-67263-VSTEP-DESIGN.md`). **On such a unit the 5 GHz
-  radio is not brought up with our driver** (the gate before step 7.7).
+  voltage to ~850 mV after `WLC_GET_REVINFO`. [2026-12-08] Our driver now
+  does the voltage step (open-wifi `driver/bca_vstep.c`, ported from the
+  vendor's GPL `siutils.c`), but **refuses a 67263 radio on a firmware without
+  the AVS disable** — i.e. on the GT-BE98 build this image ships: the kmsg
+  says `67263: yes (...)` then `refusing the 5 GHz radio`. **On such a unit
+  the 5 GHz radio stays down with our driver** (the gate before step 7.7)
+  until the board's own 6726b0 build ships (below).
 
 Inferred (check on the box, step 2 / step 7):
 
@@ -407,8 +411,9 @@ jack and the switch goes away.
   a per-board firmware file name in the board table (as the `.nvm` today),
   then re-run the CLM and heap-anchor checks (7.9b, 7.9c). Its package line
   is in the firmware lane's draft, commented out until then.
-- **A "67263" unit**: the voltage step (`RT-BE86U-67263-VSTEP-DESIGN.md`),
-  on top of the GR firmware.
+- **A "67263" unit**: the voltage step is implemented (open-wifi
+  `bca_vstep.c`, 2026-12-08, untested); it runs only on the GR firmware
+  (the driver checks the image for the vendor's AVS-disable string).
 - **The four 2.5G jacks**: the quad PHY is a BCM54904EL "Kauai"
   (`docs/RT-BE86U-FIRMWARE.md` §3). It needs `kauai_a0_firmware.bin`
   (sha256 `0e394670...`, pinned in the firmware lane's draft package as
@@ -417,6 +422,12 @@ jack and the switch goes away.
   per port `CMD_SET_USXGMII` (data3 = 0x100); plus the Runner's port@8..10
   and the SerDes 10G-QXGMII programming (`merlin16_shortfin_config.c`, the
   same SerDes image). A `bcm84881.c` relative in mainline. L-XL, not day 1.
+  [2026-12-08] **Implemented, untested** (open-ethernet `oe-rtbe86u-2026-12-08`,
+  `docs/rtbe86u-qxgmii.md`): patch 1300 (Kauai in `bcm84881.c`: the package
+  load + host setup), the Runner's serdes-1 QXGMII bring-up and **jack 4
+  (vport 7)** only; jacks 1-3 (vports 8..10) still need stock Runner readings.
+  This image ships the firmware file; the TEST-BACKLOG `be86u-eth` items list
+  the reads.
 - NAND: once step 2's layout is recorded and equal to the GT-BE98's, allow
   `NAND=rw-jffs` for this board (post-image.sh) and boot from vol 4.
 
