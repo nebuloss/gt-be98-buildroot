@@ -908,6 +908,14 @@ selftest() {
 	vcheck detach rnr5 brwifi100001 "" 10 rnr0 rnr0	# control: no profile
 	vcheck detach rnr5 brwifi100001 11 10 rnr0 rnr0	# the bridge carries another VLAN
 	vcheck detach rnr7 brwifi100001 10 10 rnr0 rnr0	# no rnr7 on any board
+	# the profiles as lan_conf reads them from the LAN conf (rnr2..rnr6)
+	LC=$(mktemp); LAN_CONF_SAVE=$LAN_CONF; LAN_CONF=$LC
+	printf 'LAN_PORT_rnr3="native=10 tagged=none enabled=1"\nLAN_PORT_rnr5="native=10 tagged=none enabled=1"\nLAN_PORT_rnr6="native=10 enabled=0"\n' > "$LC"
+	TRUNK=rnr0; lan_conf
+	n=$((n + 1))
+	if [ "$VN_rnr3|$VN_rnr4|$VN_rnr5|$VN_rnr6" = "10||10|" ]; then echo "ok   lan_conf: RT-BE86U profiles rnr3 10, rnr5 10, rnr6 disabled, rnr4 none"
+	else echo "FAIL lan_conf: RT-BE86U profiles read as [$VN_rnr3|$VN_rnr4|$VN_rnr5|$VN_rnr6]"; fail=$((fail + 1)); fi
+	LAN_CONF=$LAN_CONF_SAVE; rm -f "$LC"
 	vcheck detach eth0 brwifi1  921 921 rnr0 rnr0	# the USB lifeline, never
 	# a jack latched by the BPDU guard: never a bridge port, profile or not
 	TRIP_LIST="${NL}rnr2$NL"
