@@ -93,13 +93,14 @@ Check rules:
 | post-image board case | `case $BOARD` with literals; **the GT-BE98's WPS gpio-keys node (GPIO 12) was added to every board's dtb, the RT-BE86U's included** (a merge of dev-int's WPS button and the RT-BE86U branch) | `BOOT_*` + the board's `os.dtsi` (only the GT-BE98's has the WPS node) |
 | gt-be98-open-ethernet.mk board series | `ifeq RT_BE86U` | `BOOT_KERNEL_SERIES` |
 | gt-be98-vendor-firmware.mk | `ifeq RT_BE86U … else …` | `firmware.list` |
-| web UI board tables | Go tables keyed by the release file's board line | the descriptor (web UI `wu-boardconf-2026-12-08` e780a24; the tables stay as the no-descriptor fallback) |
+| web UI board tables | Go tables keyed by the release file's board line | the descriptor (web UI `wu-boardconf-2026-12-08` 0a7383b; the tables stay as the no-descriptor fallback) |
+| web UI firmware upload check | the image must contain the string "GT-BE98" | the image's FIT `description` must equal this board's `BOARD` exactly (web UI 0a7383b; stock-firmware flasher path) |
 
 Still hard-coded, and why:
 - **gt-be98-netguard** covers the union rnr0..rnr6 with fixed per-port nft counters. "rnr1 = the switch uplink, never bare" is GT-BE98 (and GT-BE19000) semantics; the RT-BE86U has no rnr1. It is the last line of defence, and data-driving its ruleset needs its own selftest pass. A board with a port beyond rnr6, or a switch on another port, needs a netguard change first.
 - **gt-be98-lan `detect-status`** has the switch jacks fixed at 4..7 on rnr1. It is the same on both GT boards.
 - **The generator's band model**: one radio per band, with a 5 GHz split into 5gl and 5gh, and the MLO pair being 5gh + 6g. A whole-band 5 GHz radio is called "5gl" (RT-BE86U, no MLO). A board whose whole-band 5 GHz radio is an MLO member (GT-BE19000), or that has two 6 GHz radios (GT-BE98 Pro), needs generator work, not just data.
-- **The driver's board table** (open-wifi `bca_board.c`, C, keyed by the dtb compatible) must exist at probe, before any file. `board-check.py` keeps it and the descriptor in step. The dev-int open-wifi pin has no board table yet (GT-BE98 values in code), so the check reports "skipped" there.
+- **The driver's board table** (open-wifi `bca_board.c`, C, keyed by the dtb compatible) must exist at probe, before any file. `board-check.py` keeps it and the descriptor in step (post-image, with the built driver source: GT-BE98 and RT-BE86U rows).
 - **The board dts and mkbootfs `--board`** live in open-ethernet. post-image checks the compatible.
 - **`Config.in` / defconfigs**: Kconfig needs one entry per board.
 
