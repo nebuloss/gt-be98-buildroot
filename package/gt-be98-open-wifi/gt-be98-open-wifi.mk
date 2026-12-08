@@ -97,7 +97,8 @@
 #  MLO link loss (C6U, wait-abort), MLO security modes (+ 3-link 2.4 GHz, Suite-B-192), Wi-Fi 7 (a, b),
 #  cfgpass, fast roaming, STA lane (5c597142), multi-MLD 77628887, gate declarations. Feature integration for the test
 #  phase, not a release pin.
-GT_BE98_OPEN_WIFI_VERSION = e4973120b14be7053494c21951e0bbc6208fab1a
+# lane monitor 2026-12-08: om-monitor-2026-12-08 = e4973120 + monitor_promisc_level (control frames in captures).
+GT_BE98_OPEN_WIFI_VERSION = f095ea5890bf33e1896f3e2261158ac86b92f033
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
