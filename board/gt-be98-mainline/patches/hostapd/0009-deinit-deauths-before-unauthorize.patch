@@ -1,0 +1,59 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP deinit: deauthenticate the associated stations before hostapd_free_stas() unauthorizes them
+
+hostapd_bss_deinit_no_free() (hostapd terminating, DISABLE, an interface removed) runs hostapd_free_stas() first:
+ap_free_sta() clears each station's authorization (SET_STATION !AUTHORIZED), which on this FullMAC driver is the
+firmware's DEAUTHORIZE and drops the station's keys; the deauthentication comes after it (the driver's AP
+teardown, or hostapd_flush_old_stations()' broadcast) and is therefore UNPROTECTED. A PMF station (WPA3, every
+MLO association) drops it by design and stays associated to an AP that no longer knows it (open-wifi q532 C6U:
+the 6 GHz radio change restarts hostapd, the MLO client stayed COMPLETED for 299 s with no data).
+ap_sta_disconnect(), hostapd's ordinary kick, already deauthenticates first.
+
+Each associated station is now deauthenticated (reason 3, hostapd_drv_sta_deauth: the driver's DEL_STATION
+with the deauth subtype, which sends the deauth before the DEAUTHORIZE) while its keys are installed. The link
+copy of an MLD station is skipped (0006): the interface of its association link sends it.
+
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -892,8 +892,40 @@
+ }
+ 
+ 
++/* gt-be98 0009: an interface that is deinitialized (hostapd terminating, DISABLE, an interface removed)
++ * never sends its stations a deauthentication of its own before their keys go: hostapd_free_stas() ->
++ * ap_free_sta() clears each station's authorization first (SET_STATION !AUTHORIZED, which on this FullMAC
++ * driver drops the station's keys in the firmware), then removes it or, with driver_ap_teardown, leaves
++ * that to the driver's AP teardown; the deauthentication that follows (the driver's teardown, or
++ * hostapd_flush_old_stations()' broadcast after hostapd_free_stas()) goes to a station whose keys are
++ * gone: UNPROTECTED, and a PMF station (WPA3, every MLO association) drops it and stays associated to nothing
++ * (open-wifi q532 C6U: 299 s with no data, the client COMPLETED). Each associated station is deauthenticated
++ * here first, while its keys are installed. The link copy of an MLD station is not the
++ * station (0006): its association link's interface sends it. */
++static void hostapd_deinit_deauth_stas(struct hostapd_data *hapd)
++{
++	struct sta_info *sta;
++
++	if (!hapd->drv_priv)
++		return;
++	for (sta = hapd->sta_list; sta; sta = sta->next) {
++		if (!(sta->flags & WLAN_STA_ASSOC))
++			continue;
++#ifdef CONFIG_IEEE80211BE
++		if (hostapd_sta_is_link_sta(hapd, sta))
++			continue;
++#endif /* CONFIG_IEEE80211BE */
++		wpa_printf(MSG_DEBUG,
++			   "Deauthenticate " MACSTR " before the AP teardown (its keys still installed)",
++			   MAC2STR(sta->addr));
++		hostapd_drv_sta_deauth(hapd, sta->addr, WLAN_REASON_DEAUTH_LEAVING);
++	}
++}
++
++
+ void hostapd_bss_deinit_no_free(struct hostapd_data *hapd)
+ {
++	hostapd_deinit_deauth_stas(hapd);	/* gt-be98 0009 */
+ 	hostapd_free_stas(hapd);
+ 	hostapd_flush_old_stations(hapd, WLAN_REASON_DEAUTH_LEAVING);
+ #ifdef CONFIG_WEP
