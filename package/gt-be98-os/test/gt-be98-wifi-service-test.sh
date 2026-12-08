@@ -1353,6 +1353,27 @@ unset WIFI_NETWORKS; check "KO-LIST-PATH: mlo_members_want reads the -ap file's 
 mlo_nets | sed 's/^mld_ap=1$/mld_ap=1\nmld_2g=1/' > "$T/nets"; unset WIFI_NETWORKS
 check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (3 with mld_2g=1)" "3" "$(mlo_members_want)"
 WIFI_NETWORKS=$SAVE_NETS; WIFI_AP_CONF=/nonexistent/gt-be98-wifi-ap
+# [KO-IDENT] as on the box: no srcversion at all (no MODULE_SRCVERSION_ALL, no MODULE_VERSION); the loaded module
+# is known by its GNU build-id note (sysfs notes), found among the module file's bytes (q626: srcversion read
+# empty on both sides, ko_mismatch never fired and the single-radio build stayed loaded for an AP MLD)
+printf 'xxSINGLE-BUILD-IDxx' > "$KO_SINGLE"; mkdir -p "$SYSMOD/bca_pcie_ipc/notes"
+modinfo() { return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; printf 'SINGLE-BUILD-ID' > "$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; printf 'MLO-BUILD-ID' > "$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id"; }
+rm -f "$SYSMOD/bca_pcie_ipc/srcversion"; printf 'MLO-BUILD-ID' > "$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; : > "$T/modlog"; rc reload
+check "KO-IDENT: no srcversion, MLO build loaded (its note), no AP MLD: the single-radio build loaded" "rmmod bca_pcie_ipc|insmod $KO_SINGLE|" "$(tr '\n' '|' < "$T/modlog")"
+: > "$T/modlog"; rc reload
+check "KO-IDENT: same list, the single build's note in KO_SINGLE: no module change" "" "$(tr '\n' '|' < "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "KO-IDENT: an AP MLD added on the single build (no srcversion): reloaded as the MLO build, said" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO-IDENT: the MLO list again: no module change" "" "$(tr '\n' '|' < "$T/modlog")"
+rm -rf "$SYSMOD/bca_pcie_ipc/notes"; : > "$KO_SINGLE"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"	# the [STA-MLO-MEMBER] fakes back
+modinfo() { [ "$1 $2 $3" = "-F srcversion $KO_SINGLE" ] && echo SINGLE; return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; echo SINGLE > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; }
 rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
 check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
 # [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W

@@ -365,21 +365,35 @@ bench_sta_mlo() {
 	ewarn "WIFI_BENCH_STA_MLO $WIFI_BENCH_STA_MLO: no such file (the bench station-MLO module): ignored"
 	return 1
 }
+# [KO-IDENT] is the loaded bca_pcie_ipc the module file $1? 0 yes, 1 no, 2 unknown. By its GNU build id: the
+# loaded module's note (sysfs notes) is found among the file's bytes. NOT srcversion: this kernel has no
+# MODULE_SRCVERSION_ALL and the driver no MODULE_VERSION, so both srcversions read empty and ko_mismatch
+# never fired on the box (q626: an AP MLD added on the single-radio build, "not on one wiphy", every radio
+# refused; only an mld_2g change reloaded the module). srcversion stays as the fallback when no note is readable.
+ko_loaded_is() {
+	local n=$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id h have want
+	[ -f "$1" ] || return 2
+	if [ -r "$n" ]; then
+		h=$(od -An -v -tx1 "$n" 2>/dev/null | tr -d ' \n')
+		if [ -n "$h" ]; then od -An -v -tx1 "$1" 2>/dev/null | tr -d ' \n' | grep -q "$h"; return; fi
+	fi
+	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+	want=$(modinfo -F srcversion "$1" 2>/dev/null)
+	[ -n "$have" ] && [ -n "$want" ] || return 2
+	[ "$have" = "$want" ]
+}
 # 0 = the loaded module is not the build the list wants (an MLO image only)
 ko_mismatch() {
-	local have single
+	local s
 	if bench_sta_mlo; then
 		wifi_loaded || return 1
-		have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
-		single=$(modinfo -F srcversion "$WIFI_BENCH_STA_MLO" 2>/dev/null)
-		[ -n "$have" ] && [ -n "$single" ] && [ "$have" != "$single" ]
+		ko_loaded_is "$WIFI_BENCH_STA_MLO"; [ $? = 1 ]
 		return
 	fi
 	[ -z "${WIFI_KO:-}" ] && [ -f "$KO_SINGLE" ] && wifi_loaded || return 1
-	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
-	single=$(modinfo -F srcversion "$KO_SINGLE" 2>/dev/null)
-	[ -n "$have" ] && [ -n "$single" ] || return 1
-	if ko_mlo_wanted; then [ "$have" = "$single" ]; else [ "$have" != "$single" ]; fi
+	ko_loaded_is "$KO_SINGLE"; s=$?
+	[ $s = 2 ] && return 1
+	if ko_mlo_wanted; then [ $s = 0 ]; else [ $s = 1 ]; fi
 }
 
 # the web UI's settings (parsed, not sourced); WIFI_TRUNK defaults to rnr0
