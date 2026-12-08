@@ -2207,7 +2207,7 @@ rm -f "$T/slots"; gen "$T/sb1"; check "station psk2sae: accepted" 0 $?
 check "station psk2sae: WPA-PSK + SAE, PMF optional, H2E or HnP, quoted psk, hex SAE password, bgscan" \
 	"	bgscan=\"simple:30:-70:3600\"|	key_mgmt=WPA-PSK SAE|	ieee80211w=1|	sae_pwe=2|	psk=\"pass word1\"|	sae_password=7061737320776f726431" \
 	"$(stc bcawl0 'bgscan|key_mgmt|ieee80211w|sae_pwe|psk|sae_password')"
-sta_ok "station psk2sae" "ctrl=/run/wpa_supplicant networks=1 up key_mgmt=0x402 pmf=1 sae_pwe=2 psk=20 sae_password=10 bssid=- scan_ssid=1"
+sta_ok "station psk2sae" "ctrl=/run/wpa_supplicant networks=1 up key_mgmt=0x402 pmf=1 sae_pwe=2 psk=10 sae_password=10 bssid=- scan_ssid=1"
 { stab 6g ssid=up security=psk2sae passphrase=password9; net 1 a sae password1 2g 1; } > "$T/sb2"
 rm -f "$T/slots"; gen "$T/sb2"; check "6g station psk2sae: accepted, written as SAE (PMF required), no psk" "0 	key_mgmt=SAE|	ieee80211w=2 0" \
 	"$? $(stc bcawl2 'key_mgmt|ieee80211w') $(grep -c 'psk=' "$T/o/sta-bcawl2.conf")"
