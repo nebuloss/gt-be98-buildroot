@@ -59,8 +59,14 @@ cat > "$T/bin/dnsmasq" <<'X'
 #!/bin/sh
 echo "dnsmasq $*" >> "$FAKE/log"
 c=${1#--conf-file=}
-sh -c 'trap "echo hup >> \"\$FAKE/hups\"" HUP; trap "kill \$p 2>/dev/null; exit 0" TERM; while :; do sleep 1000 & p=$!; wait $p; kill $p 2>/dev/null; done' &
-echo $! > "$(sed -n 's/^pid-file=//p' "$c")"
+# the pid file is written by the daemon itself, AFTER its HUP trap is set, as
+# dnsmasq writes it after installing its handlers. Writing $! from here raced:
+# a SIGHUP sent before the child reached `trap` killed it (default action), so
+# the service saw dnsmasq dead and restarted it, and P3's SIGHUP checks failed
+# (3 red under load; delaying the trap 4 s reproduces them)
+pf=$(sed -n 's/^pid-file=//p' "$c"); rm -f "$pf"
+PF=$pf sh -c 'trap "echo hup >> \"\$FAKE/hups\"" HUP; trap "kill \$p 2>/dev/null; exit 0" TERM; echo $$ > "$PF.tmp" && mv -f "$PF.tmp" "$PF"; while :; do sleep 1000 & p=$!; wait $p; kill $p 2>/dev/null; done' &
+i=0; while [ ! -s "$pf" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
 exit 0
 X
 cat > "$T/bin/start-stop-daemon" <<'X'
