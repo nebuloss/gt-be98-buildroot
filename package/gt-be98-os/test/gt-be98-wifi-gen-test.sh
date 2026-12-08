@@ -526,7 +526,7 @@ check "block: another list changes the file, never the BSS config (no restart)" 
 	"$([ "$(grep -v '^#' "$T/o/sec-bcawl3" | cksum)" = "$s1" ] && echo same || echo changed) $(cat "$T/o/deny-bcawl3")"
 check "block: the plan's BSS checksums do not move with the list" "same" \
 	"$(gen "$T/b1"; awk '$1 == "bss" { print $10 }' "$T/o/plan" > "$T/ck1"; gen "$T/b2"; awk '$1 == "bss" { print $10 }' "$T/o/plan" | cmp -s - "$T/ck1" && echo same || echo changed)"
-check "block: feature block 1" "1" "$($SH "$G" -F | grep -c '^feature block 1$')"
+check "block: feature block 1, feature client_move 1 (gt-be98-wifi-steer move)" "2" "$($SH "$G" -F | grep -c '^feature \(block\|client_move\) 1$')"
 conf_ok "block"
 rm -f "$T/slots"; gen "$T/a0"
 for v in "03:00:5e:00:53:01" "02:00:5e:00:53" "nomac" "02:00:5e:00:53:01 x"; do

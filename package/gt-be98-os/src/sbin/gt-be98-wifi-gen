@@ -1293,6 +1293,7 @@ features() {
 	feature schedule_default 1
 	feature schedule_park 1
 	feature block 1
+	feature client_move 1
 	feature enterprise 1
 	feature width320 1
 	feature airtime 1
