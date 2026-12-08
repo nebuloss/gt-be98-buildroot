@@ -91,7 +91,8 @@
 # om-atf-2026-12-08 e6d9918c (ATF lane, NOT box-verified): d7402ec5 + ATF-DYN (.get_station reports each station's TID
 #  backlog, so hostapd's airtime_mode 2/3 weigh backlogged stations; weight syncs coalesced, unchanged splits not re-sent)
 #  + ATF-RATE (no Runner W2 injection from a netdev with an ingress tc hook: rate_up/rate_sta police sees the upload)
-GT_BE98_OPEN_WIFI_VERSION = e6d9918cbd1eGT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
+GT_BE98_OPEN_WIFI_VERSION = e6d9918cbd1ea67e14101e8a5c59ddcbbc68b567
+GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
 GT_BE98_OPEN_WIFI_MODULE_SUBDIRS = driver
