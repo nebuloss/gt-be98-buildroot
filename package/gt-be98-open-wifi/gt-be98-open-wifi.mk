@@ -88,7 +88,10 @@
 # om-mlo-rc17-2026-12-07 d7402ec5 (int lane 18c, RC17): b1572415 + S16-TAKEOVER r2 (the takeover gate compares with the
 #  rows the firmware keeps; DFS state and beacon read after the takeover) + MLO-STALE-MLD-DELETE-TRAP fix (an MLD link's
 #  bsscfg is freed with interface_remove), rebased on main d936b346 (RC16)
-GT_BE98_OPEN_WIFI_VERSION = d7402ec55e5d43c042148aaf6a7153f0c26305f3
+# om-mlo-rc17d-2026-12-08 b40f1242 (int lane 18d, RC17 d): d7402ec5 + PMF-DEAUTH-ORDER on an MLD (q532 C6U: no firmware
+#  DEAUTHORIZE before the deauth of an MLD station) + bca_wait_abort aborts a wait on a FATAL signal only; b40f1242 adds
+#  gate declarations
+GT_BE98_OPEN_WIFI_VERSION = b40f1242d29f5c2085903d866a8a088c67018c7b
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
