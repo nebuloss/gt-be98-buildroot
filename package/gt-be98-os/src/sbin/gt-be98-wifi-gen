@@ -2718,6 +2718,7 @@ END {
 		# promote the next network to slot 0 = a restart of the whole radio,
 		# twice (every network of the radio drops its clients). Not with a
 		# station on the radio (slot 0 is the station) nor an MLD link.
+		# (non: networks of the radio that are on; NOT onb, the onboard= array)
 		non = 0
 		for (i = 1; i <= nnet; i++) if (((i, b) in hasb) && !noff[i]) non++
 		for (i = 1; i <= nnet; i++) if ((i, b) in hasb) {
