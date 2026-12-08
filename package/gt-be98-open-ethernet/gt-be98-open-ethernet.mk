@@ -89,6 +89,10 @@ GT_BE98_OPEN_ETHERNET_PATCH_DIR = $(GT_BE98_OPEN_ETHERNET_DIR)/kernel-patches/ma
 GT_BE98_OPEN_ETHERNET_SERIES = series.pmb series series.phy series.phylink \
 	series.postcode series.usb series.mdio series.mdio-debug series.rxfcs \
 	series.mpm series.pcie series.wifi
+# BENCH ONLY: more series files after these, empty in every shipped build.
+# Set it in $(O)/local.mk, e.g. GT_BE98_OPEN_ETHERNET_SERIES_EXTRA =
+# series.dor-bench (board/gt-be98-mainline/README.md, "Bench kernel series").
+GT_BE98_OPEN_ETHERNET_SERIES += $(GT_BE98_OPEN_ETHERNET_SERIES_EXTRA)
 
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS =
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER),y)

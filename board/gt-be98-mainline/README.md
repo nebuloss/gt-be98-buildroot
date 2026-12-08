@@ -69,6 +69,28 @@ GT_BE98_OPEN_WIFI_OVERRIDE_SRCDIR = /path/to/gt-be98-open-wifi
 
 then `build.sh gt-be98-open-ethernet-rebuild all`.
 
+### Bench kernel series
+
+Some open-ethernet `kernel-patches/mainline` series files are bench only
+and listed by no shipped configuration; `GT_BE98_OPEN_ETHERNET_SERIES_EXTRA`
+(empty by default) appends them after the shipped list. In `$OUT/local.mk`:
+
+```make
+GT_BE98_OPEN_ETHERNET_OVERRIDE_SRCDIR = /path/to/gt-be98-open-ethernet  # a tree that has the series file
+GT_BE98_OPEN_ETHERNET_SERIES_EXTRA = series.dor-bench
+```
+
+then `build.sh linux-dirclean all` (the kernel series changed). Such an
+image is for the bench only; remove the line and dirclean the kernel again
+before building anything else in that output directory.
+
+- `series.dor-bench` (open-ethernet branch `oe-dor-2026-12-08` and later):
+  a no-map 4 KB scratch page at 0x7f000000 and an extra inbound PCIe window
+  on core 2 (the 2.4 GHz radio) mapping PCIe 0x82800000, the Runner core-0
+  wakeup register, onto it. Arm RUNNER-DOR-D0: a radio soft doorbell shows
+  up at offset 4 of the page (`devmem 0x7f000004 32`) instead of waking a
+  Runner thread.
+
 ### Kernel config
 
 `linux/linux.config` is generated, never edited: `linux/gen-linux-config.sh`
