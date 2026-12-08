@@ -20,8 +20,9 @@
 # On this OS a Wi-Fi LED therefore appears only when the Wi-Fi driver
 # registers one (a LED class device whose parent is the radio's PCI device:
 # /sys/class/net/<radio>/device/leds/<led>), and a SoC LED only when the
-# board device tree declares it. Neither exists yet: until then `apply`
-# reports each configured LED as absent and changes nothing.
+# board device tree declares it (open-ethernet kernel series.leds: power,
+# LAN, 10G LAN-6, WAN white / red, AFC). An LED that does not exist is
+# reported absent and nothing else changes.
 #
 # Settings (/etc/conf.d/gt-be98-leds, parsed, not sourced):
 #   LEDS_OFF=0|1          1: every LED off (stock AllLED=0); the rest ignored

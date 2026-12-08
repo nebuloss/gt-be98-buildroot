@@ -87,5 +87,20 @@ run apply > "$T/out"
 check "control: no uevent -> no LED found for bcawl1" "[none] netdev yes" "$(cat "$T/leds/bca3::wlan/trigger") $(grep -q 'bcawl1: no LED' "$T/out" && echo yes || echo no)"
 check "usage: exit 2" 2 "$(run bogus > /dev/null; echo $?)"
 
+# the shipped defaults (conf.d) on the board's front-panel LEDs (open-ethernet
+# series.leds) + the rtl8372-jacks trigger; Wi-Fi LEDs absent here
+rm -rf "$T/leds"; mkdir -p "$T/net/rnr3/device"
+mkled white:wan netdev; mkled white:lan-6 netdev; mkled white:lan netdev rtl8372-jacks; mkled red:wan netdev
+cp "$here/../src/conf.d/gt-be98-leds" "$T/conf"
+run apply > "$T/out"; rc=$?
+check "shipped defaults: WAN on rnr0, 10G LAN-6 on rnr3, LAN on rtl8372-jacks, red:wan untouched" \
+	"0 netdev rnr0 netdev rnr3 rtl8372-jacks [none] netdev" \
+	"$rc $(cat "$T/leds/white:wan/trigger") $(cat "$T/leds/white:wan/device_name") $(cat "$T/leds/white:lan-6/trigger") $(cat "$T/leds/white:lan-6/device_name") $(cat "$T/leds/white:lan/trigger") $(cat "$T/leds/red:wan/trigger")"
+# control: rtl8372.ko not loaded (trigger not offered): LAN refused, exit 1, the rest still applied
+mkled white:lan netdev; mkled white:wan netdev
+run apply > "$T/out"; rc=$?
+check "control: no rtl8372-jacks trigger -> LAN refused (exit 1), WAN still on rnr0" "1 [none] netdev netdev yes" \
+	"$rc $(cat "$T/leds/white:lan/trigger") $(cat "$T/leds/white:wan/trigger") $(grep -q 'white:lan: trigger rtl8372-jacks not offered' "$T/out" && echo yes || echo no)"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
