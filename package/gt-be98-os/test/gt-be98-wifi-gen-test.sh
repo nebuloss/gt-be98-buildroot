@@ -1868,7 +1868,7 @@ stref "repeated and vlan" "repeated=1 excludes vlan= and routed=" station=2g rep
 stref "repeated and routed" "repeated=1 excludes vlan= and routed=" station=2g repeater=4addr $(nl "$N6") routed=192.168.60.1/24
 stref "two repeated networks" "network 6 is already repeated" station=2g repeater=4addr $(nl "$N6") network=7 ssid=s security=sae passphrase=password7 bands=2g repeated=1
 stref "routed beside a repeater station" "routed= needs the station repeater=0" station=2g repeater=multiap network=1 ssid=a security=sae passphrase=password1 bands=2g routed=192.168.50.1/24
-stref "repeater bad value" "repeater=yes refused (0, 4addr or multiap)" station=2g repeater=yes $(nl "$N1")
+stref "repeater bad value" "repeater=yes refused (0, 4addr, multiap or ap)" station=2g repeater=yes $(nl "$N1")
 stref "repeated=2" "network 1: repeated=2 refused" station=2g repeater=4addr $(nl "$N1") repeated=2
 
 # ---- 14. mesh (design §3.4 C0-C2, §8.2): the root's backhaul= BSS and the leaf's station trunk=1 ----
@@ -2481,6 +2481,27 @@ stref "fallback= band twice" "listed twice (or the station= band)" station=2g ss
 stref "fallback= the station= band" "listed twice (or the station= band)" station=2g ssid=x security=sae passphrase=SECRETpass fallback=2g $(nl "$N1")
 stref "fallback= with bssid=" "bssid= and fallback= exclude each other" station=2g ssid=x security=sae passphrase=SECRETpass bssid=02:00:5e:00:53:01 fallback=5gl $(nl "$N1")
 stref "fallback=6g with psk2" "6 GHz needs WPA3 (security=sae or psk2sae) (6g is a fallback= band)" station=2g ssid=x security=psk2 passphrase=SECRETpass fallback=6g $(nl "$N1")
+# [APSTA] repeater=ap: the station's radio also serves an AP, in the station's client bridge, on the band it runs on
+RA='station=5gl|ssid=up|security=sae|passphrase=password9|repeater=ap|vlan=5'
+{ nl "$RA"; net 1 a sae password1 2g 5; } > "$T/ra1"
+rm -f "$T/slots"; gen "$T/ra1" -L "$T/objs"
+check "repeater=ap: accepted, the uplink 4addr, the AP (network 100001) on bcawl0 in the station's bridge, said" "0 4addr yes yes" \
+	"$? $(awk '$1 == "repeater" { print $3 }' "$T/o/plan") $(awk '$1 == "repeater" { r = $4 } $1 == "bss" && $3 ~ /^bcawl0/ && $5 == 100001 { b = $8 } END { print (r != "" && r == b) ? "yes" : "no" }' "$T/o/plan") $(grep -q 'repeater=ap: the AP "up" on radio 5gl (network 100001)' "$T/err" && echo yes || echo no)"
+{ nl "$RA|ap_ssid=extender|ap_security=psk2sae|ap_passphrase=password7"; net 1 a sae password1 2g 5; } > "$T/ra2"
+rm -f "$T/slots"; gen "$T/ra2" -L "$T/objs"
+check "repeater=ap: ap_ssid/ap_security/ap_passphrase name the AP" "0 yes" "$? $(grep -q 'repeater=ap: the AP "extender" on radio 5gl' "$T/err" && echo yes || echo no)"
+{ nl 'station=5gl|ssid=up|security=sae|passphrase=password9|repeater=ap'; net 1 a sae password1 2g 5; } > "$T/ra3"
+rm -f "$T/slots"; gen "$T/ra3" -L "$T/objs"
+check "repeater=ap without vlan=: refused, named" "1 yes" "$? $(grep -q 'repeater=ap needs vlan= (the client bridge the AP extends)' "$T/err" && echo yes || echo no)"
+{ nl 'station=5gl|ssid=up|security=sae|passphrase=password9|repeater=4addr|vlan=5|ap_ssid=x'; net 1 a sae password1 2g 5; } > "$T/ra4"
+rm -f "$T/slots"; gen "$T/ra4" -L "$T/objs"
+check "ap_ssid= without repeater=ap: refused" "1 yes" "$? $(grep -q 'ap_ssid=/ap_security=/ap_passphrase= need repeater=ap' "$T/err" && echo yes || echo no)"
+{ nl "$RA|fallback=2g"; net 1 a sae password1 5gh 5; } > "$T/ra5"
+rm -f "$T/slots"; gen "$T/ra5" -L "$T/objs" -Y 2g
+check "repeater=ap, -Y 2g: the station and its AP on 2g (bcawl3)" "0 station 2g bcawl3 yes" \
+	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan") $(awk '$1 == "bss" && $3 ~ /^bcawl3/ && $5 == 100001 { f = 1 } END { print f ? "yes" : "no" }' "$T/o/plan")"
+{ nl 'station=6g|ssid=up|security=sae|passphrase=password9|repeater=ap|vlan=5|ap_security=psk2'; net 1 a sae password1 2g 5; } > "$T/ra6"
+rm -f "$T/slots"; gen "$T/ra6" -L "$T/objs"; check "repeater=ap on 6g with ap_security=psk2: refused (6 GHz needs WPA3)" 1 $?
 # [BENCH STA-MLO] -W (conf.d WIFI_BENCH_STA_MLO, bench only): the station on an MLO member, no BSS on 5gh/6g
 { stab 6g ssid=up security=sae passphrase=password9; net 1 a sae password1 "2g 5gl" 1; } > "$T/sm1"
 rm -f "$T/slots"; gen "$T/sm1" -W
@@ -2503,6 +2524,24 @@ rm -f "$T/slots"; gen "$T/r"; check "fallback=5gl, 4 networks on 5gl, -C 4: refu
 rm -f "$T/slots"; gen "$T/r"; check "fallback= the backhaul= radio: refused" "1 yes" "$? $(grep -q 'the radio of the station= fallback= band' "$T/err" && echo yes || echo no)"
 { mlo_radios; stab 2g fallback=5gh; mlo_net 1 Home sae "5gh 6g"; } > "$T/r"
 mlo_refuse "$T/r" "refused with the station (Wi-Fi uplink) on radio 5gh (a fallback= band)"
+
+# [ROAM-FT] ft=1: the FT key management beside the security (initial mobility-domain associations)
+{ stab 5gl ssid=up security=psk2 passphrase=password9 ft=1; net 1 a sae password1 2g 5; } > "$T/ft1"
+rm -f "$T/slots"; gen "$T/ft1"
+check "ft=1 psk2: key_mgmt WPA-PSK FT-PSK, bgscan kept" "0 yes yes" \
+	"$? $(grep -q 'key_mgmt=WPA-PSK FT-PSK$' "$T"/o/sta-*.conf && echo yes || echo no) $(grep -q 'bgscan=' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 5gl ssid=up security=psk2sae passphrase=password9 ft=1; net 1 a sae password1 2g 5; } > "$T/ft2"
+rm -f "$T/slots"; gen "$T/ft2"
+check "ft=1 psk2sae: key_mgmt WPA-PSK SAE FT-PSK FT-SAE" "0 yes" "$? $(grep -q 'key_mgmt=WPA-PSK SAE FT-PSK FT-SAE$' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 6g ssid=up security=sae passphrase=password9 ft=1; net 1 a sae password1 2g 5; } > "$T/ft3"
+rm -f "$T/slots"; gen "$T/ft3"
+check "ft=1 sae (6g): key_mgmt SAE FT-SAE" "0 yes" "$? $(grep -q 'key_mgmt=SAE FT-SAE$' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 5gl ssid=up security=psk2 passphrase=password9; net 1 a sae password1 2g 5; } > "$T/ft4"
+rm -f "$T/slots"; gen "$T/ft4"
+check "ft absent: no FT key management" "0 no" "$? $(grep -q 'FT-' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 5gl ssid=up security=psk2 passphrase=password9 ft=2; net 1 a sae password1 2g 5; } > "$T/ft5"
+rm -f "$T/slots"; gen "$T/ft5"
+check "ft=2: refused, named" "1 yes" "$? $(grep -q 'ft=2 refused (0 or 1)' "$T/err" && echo yes || echo no)"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
