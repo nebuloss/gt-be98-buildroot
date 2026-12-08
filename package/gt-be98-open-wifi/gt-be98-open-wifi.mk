@@ -96,7 +96,11 @@
 #  without the vendor's "disable AVS for 67263" is refused (radio down). GT-BE98: no extra ioctl, no change. No param.
 # om-67263-vstep-2026-12-08 a64570bb: 239384ce + the image flag moved from bca_dev to struct bca_chip (G9 ratchet), gate
 #  declarations tools/om/declared/67263-vstep.txt; same behaviour.
-GT_BE98_OPEN_WIFI_VERSION = a64570bb290d464611a39196409af02e163b9743
+# om-rtbe86u-fw-2026-12-08 232b1c1c (lane be86u-eth): a64570bb + per-build firmware selection by signature (bca_fwbuild.c:
+#  build named from its bytes, data layout verified on 9 literal-pool anchors, a shifted build refused; ADDBA site by its
+#  signature; trap-scan window from the image). The RT-BE86U board tries brcm/bca/6726b0/rtecdc-rt-be86u.bin first
+#  (vendor-firmware option RT_BE86U_WIFI, local conf WIFI_BOARD_FW=1), else the shared build. Gates GREEN vs a64570bb.
+GT_BE98_OPEN_WIFI_VERSION = 232b1c1c18012fa150fe9c9af2ec1eb9a3dea02a
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

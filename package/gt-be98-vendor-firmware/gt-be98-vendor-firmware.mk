@@ -35,6 +35,13 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
 GT_BE98_VENDOR_FIRMWARE_FILES += \
 	WIFI:nvram/RT-BE86U.nvm:brcm/bca/RT-BE86U.nvm:d579e4a5b8923501b290bc8c66f010c8589e84707f4f752375fe3d7abf860a68 \
 	PHY:kauai_a0_firmware.bin:brcm/bcm54904el-kauai-a0.bin:0e394670990f49779c5af25aaf6754c21abce2c09e5fac648320abfc4b4d5848
+ifeq ($(BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE_RT_BE86U_WIFI),y)
+# the RT-BE86U's own 6726b0 build (CLM RT-BE86U_240927, "disable AVS for 67263"), from the GPL tree
+# gnuton/asuswrt-merlin.ng@ad42d5e8 .../dongle/sysdeps/RT-BE86U/6726b0/rtecdc.bin; open-wifi tries
+# this name first on the RT-BE86U and identifies the build from its bytes (bca_fwbuild.c)
+GT_BE98_VENDOR_FIRMWARE_FILES += \
+	WIFI:dhd-rt-be86u/6726b0/release/rtecdc.bin:brcm/bca/6726b0/rtecdc-rt-be86u.bin:f3a49c0d964eee23d0cb53345105c7b4183c798d3a24493844d6b79506df035e
+endif
 else
 GT_BE98_VENDOR_FIRMWARE_FILES += \
 	PHY:blackfin_b0_firmware.bin:brcm/bcm84891l-b0.bin:c63351f36034ceeeb77ad25679039b25df4d2c476667c7ed8e381194a7996fce \

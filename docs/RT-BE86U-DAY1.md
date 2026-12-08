@@ -411,6 +411,15 @@ jack and the switch goes away.
   a per-board firmware file name in the board table (as the `.nvm` today),
   then re-run the CLM and heap-anchor checks (7.9b, 7.9c). Its package line
   is in the firmware lane's draft, commented out until then.
+  [2026-12-08] **Driver side implemented, untested** (open-wifi
+  `om-rtbe86u-fw-2026-12-08`, `driver/bca_fwbuild.c`): the build is named from
+  its bytes, its data layout verified against nine literal-pool anchors (a
+  shifted build such as stock 39444 is refused), the ADDBA site found by its
+  signature (0xEFF78 in GR), the trap-scan window from the image's own
+  section-1 length; the board table names `brcm/bca/6726b0/rtecdc-rt-be86u.bin`,
+  tried first with a fallback to the shared build. Image option: local conf
+  `WIFI_BOARD_FW=1` (`BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE_RT_BE86U_WIFI`).
+  Still owed on the box: the heap anchors (7.9c) and the CLM check (7.9b).
 - **A "67263" unit**: the voltage step is implemented (open-wifi
   `bca_vstep.c`, 2026-12-08, untested); it runs only on the GR firmware
   (the driver checks the image for the vendor's AVS-disable string).

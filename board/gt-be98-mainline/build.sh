@@ -28,7 +28,7 @@ EXT=$(cd "$HERE/../.." && pwd)
 CONF=${GT_BE98_LOCAL_CONF:-$HOME/.config/gt-be98-os/local.conf}
 [ -f "$CONF" ] || { echo "no local configuration $CONF (see $HERE/local.conf.example)"; exit 1; }
 REL_ENV=${RELEASE:-}
-BR2_SRC= OUT= BR2_DL_DIR= SSH_HOSTKEY_DIR= WEBUI_DIR= RELEASE= WIFI_MLO= DEFCONFIG=
+BR2_SRC= OUT= BR2_DL_DIR= SSH_HOSTKEY_DIR= WEBUI_DIR= RELEASE= WIFI_MLO= WIFI_BOARD_FW= DEFCONFIG=
 . "$CONF"
 DEFCONFIG=${DEFCONFIG:-gt-be98_mainline_defconfig}
 case "$DEFCONFIG" in *_mainline_defconfig) ;; *) echo "DEFCONFIG=$DEFCONFIG: a configs/*_mainline_defconfig"; exit 1 ;; esac
@@ -38,6 +38,9 @@ case "$DEFCONFIG" in *_mainline_defconfig) ;; *) echo "DEFCONFIG=$DEFCONFIG: a c
 case "${RELEASE:-0}" in 0|'') RELEASE=0 ;; 1) ;; *) echo "RELEASE must be 0 or 1"; exit 1 ;; esac
 # WIFI_MLO=1: the Wi-Fi module's MLO build (package/gt-be98-open-wifi, BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO)
 case "${WIFI_MLO:-0}" in 0|'') WIFI_MLO=0 ;; 1) ;; *) echo "WIFI_MLO must be 0 or 1"; exit 1 ;; esac
+# WIFI_BOARD_FW=1: also install the board's own Wi-Fi firmware build (RT-BE86U only,
+# BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE_RT_BE86U_WIFI); the driver prefers it when present
+case "${WIFI_BOARD_FW:-0}" in 0|'') WIFI_BOARD_FW=0 ;; 1) ;; *) echo "WIFI_BOARD_FW must be 0 or 1"; exit 1 ;; esac
 : "${BR2_SRC:?BR2_SRC not set in $CONF}" "${OUT:?OUT not set in $CONF}"
 export BR2_DL_DIR
 
@@ -48,6 +51,11 @@ fragment() {
 		echo "BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO=y"
 	else
 		echo "# BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO is not set"
+	fi
+	if [ "$WIFI_BOARD_FW" = 1 ]; then
+		echo "BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE_RT_BE86U_WIFI=y"
+	else
+		echo "# BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE_RT_BE86U_WIFI is not set"
 	fi
 	if [ "$RELEASE" = 1 ]; then
 		echo "BR2_PACKAGE_GT_BE98_OS_RELEASE=y"

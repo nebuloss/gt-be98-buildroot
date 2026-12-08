@@ -16,3 +16,19 @@ config BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE
 	  Every file is checked against the sha256 recorded in
 	  gt-be98-vendor-firmware.mk. A directory left empty is skipped
 	  with a warning. The blobs are never part of any repository.
+
+config BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE_RT_BE86U_WIFI
+	bool "RT-BE86U: also install its own 6726b0 Wi-Fi firmware"
+	depends on BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE
+	depends on BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U
+	help
+	  Installs the RT-BE86U's own 6726b0 dongle firmware build (the
+	  GPL tree gnuton/asuswrt-merlin.ng@ad42d5e8,
+	  .../dongle/sysdeps/RT-BE86U/6726b0/rtecdc.bin; FW_WIFI_DIR
+	  dhd-rt-be86u/6726b0/release/rtecdc.bin) as
+	  brcm/bca/6726b0/rtecdc-rt-be86u.bin. The Wi-Fi driver (open-wifi
+	  bca_board.c / bca_fwbuild.c) tries that file first on this board
+	  and falls back to the shared GT-BE98 build when it is absent.
+	  It carries the RT-BE86U's own regulatory (CLM) tables and the
+	  AVS disable a "67263" 5 GHz part needs; without it a 67263 radio
+	  is left down. Not yet run on the board.

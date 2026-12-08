@@ -82,6 +82,8 @@ WEBUI_DIR=
 # 1: the MLO build (one multi-radio wiphy; Wi-Fi 7 multi-link when a Wi-Fi network
 # sets mld_ap=1); empty or 0: the shipped build
 WIFI_MLO=
+# 1 = also install the board's own Wi-Fi firmware build (RT-BE86U only; the driver prefers it)
+WIFI_BOARD_FW=
 # Web UI admin password. Set either of these to ENABLE the webui service at
 # boot; with neither, the webui stays disabled (it never runs its first-run
 # open setup on the LAN). WEBUI_PASSWORD: >= 6 characters, stored in the image
