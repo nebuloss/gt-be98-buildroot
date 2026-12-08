@@ -9,11 +9,12 @@ a write on the spot.
 Goal of the day (owner, 12-01): the RT-BE86U boots our OS once (one-shot,
 slot 1), its 10G port (eth0, `rnr0`) passes traffic, its 5 GHz radio joins the
 GT-BE98 as a 4-address Wi-Fi client (the mesh leaf: `repeater=multiap
-trunk=1`), and two VLAN networks cross that link. Not today: jacks 1-3
-(only jack 4 is wired into the OS's LAN services), the 2.4 GHz radio,
+trunk=1`), and two VLAN networks cross that link. Not today: the 2.4 GHz radio,
 writing NAND from our OS, making our OS the default boot. Since 2026-12-08
-the image boots as the **5 GHz client bridge** by default (section 9) and
-names its LEDs and buttons (section 10): both are untested on the box.
+the image boots as the **5 GHz client bridge** by default (section 11) and
+names its LEDs and buttons (section 12), with all four jacks on the bridge;
+the image is a standalone, flashable one (section 13: its rootfs in slot
+1's vol 4, no lab rootfs server). All untested on the box.
 
 Words: **stock** = the ASUS firmware; **slot 1 / slot 2**, **one-shot boot**,
 **committed**, **post-code**: as in `docs/FLASHING.md` (GT-BE98), whose
@@ -94,7 +95,9 @@ Inferred (check on the box, step 2 / step 7):
    GT_BE98_LOCAL_CONF=$C sh board/gt-be98-mainline/nand/build-stock-tools.sh  # $OUT/images/nand-tools
    ```
 
-   `ml-bootfs.info` must say `board: RT-BE86U (rt-be86u-mlboot.dts, MPM
+   (Since 2026-12-08 the two images are standalone, `NAND=ro` and no
+   `ROOTFS_URL`: section 13; the lab rootfs server of 0.3 is then only a
+   fallback.) `ml-bootfs.info` must say `board: RT-BE86U (rt-be86u-mlboot.dts, MPM
    0x8000000)`; the kit's `gt-be98-flash.sh` refuses any box whose board id
    is not `RT-BE86U*`.
 2. The official RT-BE86U firmware zip (the same 39444 as the build inputs,
@@ -157,7 +160,7 @@ free; grep -i memtotal /proc/meminfo                                    # ~1 GiB
 cat /proc/mtd; ubinfo -a                                                # partitions, UBI volumes, LEB size
 for v in /sys/class/ubi/ubi0_*; do echo "${v##*_} $(cat $v/name) $(cat $v/type) $(cat $v/reserved_ebs)"; done
 bcm_bootstate; cat /proc/bootstate/reset_reason                         # committed slot; 34 after a reboot
-devmem 0xff802628 32                                                    # the boot-state register (read only!)
+/tmp/gtb/devmem 0xff802628 32 2>/dev/null || echo "no devmem yet (the kit's, step 5)"  # boot-state register, read only
 lspci -nn 2>/dev/null || ls /sys/bus/pci/devices/                       # 0001:01:00.0 = 14e4:6716? 0003:... = 0x6711
 for d in /sys/bus/pci/devices/*; do echo "$d $(cat $d/vendor) $(cat $d/device)"; done
 ls /rom/etc/wlan/nvram/ | grep BE86; md5sum /rom/etc/wlan/nvram/RT-BE86U*.nvm
@@ -261,9 +264,10 @@ the RT-BE86U; the box's board id is ...`) ends the day here: report the
 /bin/busybox sh ./gt-be98-flash.sh flash rootfs.squashfs $R ml-bootfs.itb $I   # FLASH-OK
 ```
 
-This writes vol 4 and vol 3 only (slot 1). The diagnostic image is built
-with `NAND=off`: it does not read vol 4 (U-Boot only checks its squashfs
-magic); its rootfs comes over the lifeline.
+This writes vol 4 and vol 3 only (slot 1). The standalone image (section
+13, `NAND=ro`) boots the rootfs from vol 4 (post-codes `db`, `dc`); a
+diagnostic `NAND=off` build does not read vol 4 (U-Boot only checks its
+squashfs magic) and takes its rootfs over the lifeline.
 
 ## 6. The one-shot boot
 
@@ -276,10 +280,15 @@ stock:
 ```
 
 It arms `bcm_bootstate 3` (committed stays 2) and reboots. **Never
-`bcm_bootstate +1`.** Expected: the adapter gets its lab address within ~1
-minute (post-code `c7`), the rootfs is fetched from the lab host (`d9`,
-`da`), then `ssh root@<the adapter's lab address>` works with a key of the
-image's `SSH_AUTHORIZED_KEYS` (the lab keys).
+`bcm_bootstate +1`.** `--clear-postcode` uses the kit's own static `devmem`
+(the stock busybox has none; without it the helper stops before arming
+anything). Expected with the standalone image (section 13): the rootfs is
+read from vol 4 (`db`, `dc`: `/etc/gt-be98-boot-info` then says
+`BOOT_ROOT_SOURCE=ubi:rootfs1`); the adapter gets its lab address within
+~1 minute (`c7`) and eth0 its DHCP address; then `ssh root@<either
+address>` works with a key of the image's `SSH_AUTHORIZED_KEYS`. With a
+diagnostic `NAND=off` image the rootfs is fetched from the lab host
+instead (`d9`, `da`).
 
 If nothing happens: wait 10 minutes (the box returns to stock by itself),
 then section 9.
@@ -294,7 +303,7 @@ then section 9.
 | 7.4 | GPIO 43 untouched | `cat /sys/kernel/debug/gpio 2>/dev/null \| grep -E 'gpio-(43\|44)'` | 44 = `vpcie1-3v3` output high; 43 not requested by anyone |
 | 7.5 | MDIO: the quad PHY's identity (inferred BCM54904) | `ls /sys/bus/mdio_bus/devices/`; for `*:18`..`*:1b`: `cat .../phy_id .../c45_phy_ids/*` | four devices answer; record the IDs (expect Broadcom OUI, `0x3590 5xxx`) |
 | 7.6 | Runner + eth0 (before step 8: rnr0 is still the uplink here) | `rc-service gt-be98-drivers status`; `ip -br link`; `ethtool rnr0`; `dhcpcd -U rnr0` | `rnr0` only; link at the partner's speed (10G/5G/2.5G/1G); an address; `iperf3 -c <lab host>` both ways |
-| gate | ⛔**the 67263 gate** | step 2's `Raise from` / `67263` check | no such line on stock. Otherwise stop here: `gt-be98-wifi` stays stopped (it is off by default in this image) and `bca_pcie_ipc` is not loaded |
+| gate | ⛔**the 67263 gate** | step 2's `Raise from` / `67263` check | no such line on stock. Otherwise: the client bridge image starts `gt-be98-wifi` at boot, and the driver refuses the 67263 radio (`refusing the 5 GHz radio`): the radio stays down, nothing else is affected. Record it and stop the Wi-Fi part of the day |
 | 7.7 | the 5 GHz radio enumerates | `ls /sys/bus/pci/devices/`; `cat /sys/bus/pci/devices/0001:01:00.0/{vendor,device}` | domain 1 only; `0x14e4 0x6716` |
 | 7.8 | the Wi-Fi driver picks the RT-BE86U table | `rc-service gt-be98-wifi start` (or `modprobe bca_pcie_ipc`); `dmesg \| grep -E 'bca: board\|devpath prefix'` | `bca: board RT-BE86U (asus,rt-be86u), board data brcm/bca/RT-BE86U.nvm`; `devpath prefix '1:' (PCIe domain 1)` |
 | 7.9 | the radio | `ip -br link \| grep bcawl`; `iw phy` | `bcawl1` only; bands: 5 GHz only (36..165), no 6 GHz, no 2.4 GHz |
@@ -381,8 +390,8 @@ jack and the switch goes away.
    Then, over the USB lifeline (not over rnr0: it stops being the uplink):
    `gt-be98-lan rnr0-role` (must print `lan`), `rc-service dhcpcd restart`,
    `rc-service gt-be98-wifi restart` (it reloads gt-be98-lan).
-   ⚠Day 1 runs with `NAND=off`: these edits are lost at the next reboot
-   (which returns to stock anyway).
+   ⚠Day 1 runs with `NAND=ro` (or `off`): these edits are lost at the next
+   reboot (which returns to stock anyway).
 3. Checks, leaf: `wpa_cli -p /run/wpa_supplicant -i bcawl1 status`
    (COMPLETED, the root's backhaul BSSID); `iw dev bcawl1 info` (4addr on);
    `ip -d link show type vlan` (`bhs.<U>`, `bhs.<S>`, `rnr0.<U>`, `rnr0.<S>`);
@@ -452,7 +461,8 @@ In order, each only if the previous did not bring stock back:
    minutes (`gt-be98-watchdog` stops petting after 300 s unhealthy).
 2. **`reboot`** from our OS (ssh, or telnet on the lifeline): stock.
 3. **Power cycle**: a cold start always boots the committed slot (stock).
-4. **Read the post-code** on stock: `devmem 0xff802628 32`, top byte, decoded
+4. **Read the post-code** on stock: `/tmp/gtb/devmem 0xff802628 32` (the
+   kit's static devmem: stock has none), top byte, decoded
    with `board/gt-be98-mainline/README.md` "Boot, services, post-codes"
    (`d9`/`da` = the HTTP rootfs fetch; `e5` = HTTP fetch failed: check the
    PC's HTTP server and path; `e8` = no lifeline address: the PC's DHCP).
@@ -495,7 +505,7 @@ Open:
 2. The managed switch's model (for its exact "tagged only + STP off on one
    port" settings).
 
-## 9. The first-boot default: the 5 GHz client bridge (buildroot `br-rtbe86u-bridge-2026-12-08`)
+## 11. The first-boot default: the 5 GHz client bridge (buildroot `br-rtbe86u-bridge-2026-12-08`)
 
 The owner's use: a desktop and its IPMI behind the RT-BE86U, on the far side
 of a Wi-Fi link to any upstream AP (the GT-BE98 or another). The image's own
@@ -506,7 +516,7 @@ finalize hook) make that the mode the box boots in:
 |---|---|
 | `/etc/hostapd/networks.conf` | `station=5gl enabled=1 repeater=4addr vlan=10`: the station on the one radio (`5gl=bcawl1`), 4-address, a port of network 1's bridge `brwifi100001` |
 | `/etc/gt-be98-networks.conf` | `network=1 name=Bridge vlan=10 subnet=` (VLAN 10 is a local id; nothing is tagged on the air) |
-| `/etc/conf.d/gt-be98-lan` | `LAN_PORT_rnr3="native=10 tagged=none enabled=1"`: **jack 4** is the bridge's wired port (a small switch behind it for the desktop and the IPMI) |
+| `/etc/conf.d/gt-be98-lan` | `LAN_PORT_rnr3`..`LAN_PORT_rnr6` = `"native=10 tagged=none enabled=1"`: **all four 2.5G jacks** (labelled 4, 3, 2, 1 = rnr3, rnr4, rnr5, rnr6) are ports of the bridge: the desktop and its IPMI each on a jack, no switch needed |
 | `/etc/conf.d/gt-be98-wifi` | `WIFI_RADIO_DEVS="5gl=bcawl1"`, `WIFI_NETWORKS=/etc/hostapd/networks.conf`; gt-be98-wifi in the default runlevel |
 
 - **Without an SSID** the station only scans: no error, no AP. Set the
@@ -522,15 +532,24 @@ finalize hook) make that the mode the box boots in:
 - The 10G port (`rnr0`) stays the management uplink (DHCP) and the USB
   lifeline stays. ⚠Once an address is added to the Addresses list (say a
   DHCP address on network 1), admin and SSH answer only there and on USB.
-- Jacks 1-3 (`rnr6`..`rnr4`) are not in gt-be98-lan, its L2 tables or
-  netguard (rnr1..rnr3 only): use jack 4.
+- The jacks are bare Runner ports (no switch chip on this board): each is a
+  bridge port by its `LAN_PORT_<port>` profile, with the BPDU guard (a
+  BPDU entering a jack latches it off until `rc-service gt-be98-lan
+  restart`) and netguard's checks, as the GT-BE98's rnr2/rnr3. A jack set
+  to `enabled=0` (web UI) leaves the bridge.
+- ⚠The network bridge also carries VLAN 10 tagged on the 10G port
+  (`rnr0.10`: every network of the list has its trunk VLAN, the GT-BE98's
+  design). Do not connect the 10G port to a switch port that carries VLAN
+  10 into the upstream AP's LAN: that closes a loop through the Wi-Fi.
+  The lab switch's untagged access port (management) is fine.
 - Day-1 checks, after 7.9: `cat /run/gt-be98-wifi/stations` = `bcawl1`;
   `cat /run/gt-be98-wifi/repeaters` = `bcawl1 brwifi100001`; with an SSID,
   `wpa_cli -i bcawl1 status` reaches `wpa_state=COMPLETED`; `bridge link`
-  shows `rnr3` and the station's 4-address interface in `brwifi100001`; the
-  desktop behind jack 4 gets its address from the upstream's DHCP.
+  shows `rnr3`..`rnr6` and the station's 4-address interface in
+  `brwifi100001`; a host on any jack gets its address from the upstream's
+  DHCP; `ethtool rnr4` etc. show each jack's link; the LAN LEDs follow.
 
-## 10. LEDs and buttons (open-ethernet `oe-rtbe86u-bridge-2026-12-08`)
+## 12. LEDs and buttons (open-ethernet `oe-rtbe86u-bridge-2026-12-08`)
 
 The GPIOs of ASUS's rc/init.c (MODEL_RTBE86U), all active low, in the
 board device tree (`rt-be86u-mlboot.dts`; kernel tree patch 1402); GPIO 43
@@ -558,3 +577,70 @@ Day-1 checks: `ls /sys/class/leds` names the nine LEDs;
 logged (`logread | grep gt-be98-buttons`). The stock device tree marks GPIO
 2 active high where rc drives it low: if the power LED is dark while
 `white:power` reads 1, that pin's polarity is the stock tree's.
+
+## 13. The standalone flashable image, and the way from stock (2026-12-08)
+
+### 13.1 The image
+
+Both RT-BE86U images (the default and the board-firmware variant
+`WIFI_BOARD_FW=1`) are now built **standalone**, as the GT-BE98 release
+images: `ROOTFS_URL` empty and `NAND=ro`. The initramfs boots, in order, a
+`GTBE98-ROOT` USB partition (none on day 1) or **slot 1's vol 4
+`rootfs1`**, copied to RAM and checked against the sha256 the kernel was
+built with (`ml-bootfs.info`); no lab rootfs server. `NAND=ro` = every NAND
+partition read-only (UBI attaches read-only, brcmnand refuses program and
+erase): the OS writes nothing to the NAND, so the settings made on the box
+(web UI, SSID) last until the next reboot, which returns to stock anyway.
+Settings that must survive: the build's `BRIDGE_*` keys (section 11).
+`NAND=rw-jffs` (persistent settings in stock's `/jffs`, as the GT-BE98) is
+refused for this board until its layout and its `/jffs` volume are read on
+the box (post-image.sh).
+
+The NAND node: `loader` 0..2 MiB and `image` from 2 MiB, 1022 MiB long
+(stock's `env_NAND_2M_RT-BE86U.conf`: `IMAGE=NAND:2M,1024M`, no crashlog
+partition): the kernel cuts it to the chip's end ("size truncated", a
+warning in dmesg, expected). The UBI volume ids and names (metadata 1/2,
+`bootfs1` 3, `rootfs1` 4, `bootfs2` 5, `rootfs2` 6) are SDK constants
+(`bca_sdk.h`), the GT-BE98's. The LEB size is not known before the box:
+the image's `UBI_VID_OFFSET=2048` and the helper's LEB check (126976) both
+assume a 2 KiB-page chip, and the helper refuses any other LEB size
+(step 5): on such a unit stop and report `ubinfo -a`.
+
+The flash kit (`build-flash-kit.sh`) now carries a static `devmem` (the
+OS's own, which refuses any change of bits [23:0] of the boot-state
+register) beside `ubirsvol`/`ubiupdatevol`: the stock busybox of both
+boards has no `devmem` applet.
+
+### 13.2 What checks what (read in ASUS's 39444 image and the GPL tree; static analysis, nothing run on a box)
+
+| Path | Checks | Our image |
+|---|---|---|
+| U-Boot FIT (every boot) | sha256 of every image; FIT signature code built in (`CONFIG_FIT_SIGNATURE`) but **no `/signature` key node** in the U-Boot control dtbs (`fdt_uboot`, `fdt_RT-BE86U`) and none in the FIT configurations: hash-only, as on the GT-BE98 | passes (mkbootfs.py keeps stock ATF/U-Boot, our kernel and dtb with valid hashes) |
+| Broadcom secure boot (TPL and `boot_img`, `bcm_sec_validate_fit()`) | only on a unit whose OTP is fused secure: then the `STIF` record after the FIT header (an RSA-PSS/SHA-256 signature over the header) must verify. Stock's record verifies against Broadcom's **demo** key `Krot-fld` (GEN3, public in the GPL tree), on the RT-BE86U 39444 and the GT-BE98 39274 bootfs alike. A non-secure unit (`Board is non secure` on the serial console) skips it | our FIT has **no `STIF` record**: boots on a non-secure unit (as every GT-BE98 so far); on a secure-fused unit slot 1 would not boot (the box falls back to stock). [unknown] the unit's fuse state; mitigation not done yet: sign the header with the demo key in mkbootfs.py |
+| Stock web UI "Firmware Upgrade" (manual upload, httpd `inc_uploadImg` + Broadcom `img_util`) | the FIT description at fixed offset = the build name (`RT-BE86U`), the compatible string (`flash=nand;chip=6813;rev=a0+;ip=ipv6,ipv4;ddr=ddr4;fstype=squashfs`), each segment's sha256, the DDR type. **No ASUS RSA check** (`rsasign_check` with `/usr/sbin/public.pem` runs only for the online auto-update); no downgrade check on this model. It writes the inactive slot and arms a one-shot boot (`NEW_ONCE`); stock commits it at its own first boot, our OS would not | would be accepted in principle, but we build no `.pkgtb` and nothing reads it back: **not used** |
+| U-Boot rescue (reset held at power-on; ASUS Firmware Restoration / TFTP `192.168.1.1` ← `192.168.1.100`, `xx.bin`) | FIT hashes, board id against the description, compatible string; no RSA. **Commits** what it writes | the way back to stock (the official `.pkgtb`), never for our image |
+
+### 13.3 The way from stock (the recommended path)
+
+The GT-BE98's: SSH on stock, the kit's helper writes slot 1 (vol 4 rootfs,
+vol 3 bootfs, each read back and sha256-checked), a one-shot boot. Stock
+stays committed in slot 2, so any reset, power cycle or watchdog returns
+to it, and the rescue mode (in the U-Boot of the booted slot's bootfs)
+stays intact.
+
+1. Steps 1-4 (stock, inventory, backups, the official 39444 in slot 2,
+   committed). Add to step 2: `which devmem` (expect none);
+   `dmesg | grep -i secure`; `ls /proc/device-tree/trust 2>/dev/null`; if
+   a serial console is ever attached, U-Boot's `Board is non secure` line.
+2. Build host: the kit of the image to flash (`images/flash-kit` or
+   `images-be86u-gr/flash-kit`); copy it to `/tmp/gtb` on stock
+   (`docs/FLASHING.md` step 2), check `SHA256SUMS`.
+3. Step 5: `status`, `flash --check`, then `flash` (refuses a wrong board
+   id, a LEB size other than 126976, vol 3/4 not `bootfs1`/`rootfs1`).
+4. Step 6: `boot --clear-postcode` (= `bcm_bootstate 3`, one-shot; committed
+   stays 2). **Never `bcm_bootstate +1`**, never the web UI or the rescue
+   mode for our image (both would commit or depend on stock committing).
+5. Back to stock: `reboot`, a power cycle, or wait (watchdog, ≤ ~10 min);
+   if slot 1's FIT does not load, the loader tries the other slot. Last
+   resort: the rescue mode with the official `.pkgtb` (section 9).
+

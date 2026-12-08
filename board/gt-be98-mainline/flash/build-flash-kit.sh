@@ -8,6 +8,10 @@
 #
 # Output: $KIT_DIR (default $OUT/images/flash-kit):
 #   gt-be98-flash.sh              the flash/boot helper (runs on stock)
+#   devmem                        static aarch64, package/gt-be98-os/src/devmem.c
+#                                 (refuses any change of bits [23:0] of the
+#                                 boot-state register): `boot --clear-postcode`
+#                                 and `status` on a stock firmware without one
 #   ubirsvol, ubiupdatevol        static aarch64 mtd-utils of this build, for
 #                                 a stock firmware that lacks them (the
 #                                 Buildroot glibc refuses stock's 4.19, so the
@@ -70,11 +74,12 @@ for u in ubirsvol ubiupdatevol; do
 	(cd "$M" && $CC -static -O2 -Iinclude -I. -include include/config.h -o "$D/$u" \
 		ubi-utils/$u.c lib/libubi.c lib/libmtd.c lib/libmtd_legacy.c lib/common.c lib/libcrc32.c)
 done
-$STRIP "$D/ubirsvol" "$D/ubiupdatevol"
+$CC -static -O2 -Wall -o "$D/devmem" "$HERE/../../../package/gt-be98-os/src/devmem.c"
+$STRIP "$D/ubirsvol" "$D/ubiupdatevol" "$D/devmem"
 install -m 0755 "$HERE/gt-be98-flash.sh" "$D/gt-be98-flash.sh"
 install -m 0644 "$IMG/rootfs.squashfs" "$IMG/ml-bootfs.itb" "$IMG/ml-bootfs.info" "$D/"
 printf '%s  rootfs.squashfs\n%s  ml-bootfs.itb\n' "$RSHA" "$ISHA" > "$D/IMAGES.sha256"
-(cd "$D" && sha256sum gt-be98-flash.sh ubirsvol ubiupdatevol rootfs.squashfs ml-bootfs.itb \
+(cd "$D" && sha256sum gt-be98-flash.sh devmem ubirsvol ubiupdatevol rootfs.squashfs ml-bootfs.itb \
 	ml-bootfs.info IMAGES.sha256 > SHA256SUMS)
 echo "flash kit ($MODE image): $D"
 cat "$D/SHA256SUMS"

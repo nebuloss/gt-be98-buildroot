@@ -4,7 +4,8 @@
 # firmware, and boot it once. docs/FLASHING.md is the procedure; this is the
 # tool it calls. Run it with the stock busybox ("/bin/busybox sh", because
 # /usr/sbin/sh on the stock firmware is a different program), from the kit
-# directory (the static ubirsvol/ubiupdatevol next to it are used when present).
+# directory (the static ubirsvol/ubiupdatevol/devmem next to it are used when
+# present: the RT-BE86U's stock busybox, like the GT-BE98's, has no devmem).
 #
 #   gt-be98-flash.sh status
 #   gt-be98-flash.sh flash --check ROOTFS ROOTFS_SHA256 ITB ITB_SHA256 [VOL4_LEBS]
@@ -109,7 +110,7 @@ cmd_status() {
 	else
 		echo "running: not the stock firmware ($(uname -r)); on the mainline OS, 'reboot' returns to stock"
 	fi
-	if r=$(devmem $BSR 32 2>/dev/null); then
+	if r=$("$(t devmem)" $BSR 32 2>/dev/null); then
 		printf 'boot-state register %s, post-code byte 0x%02x (board/gt-be98-mainline/README.md, post-codes)\n' \
 			"$(hex32 "$r")" "$(( (r >> 24) & 0xFF ))"
 	fi
@@ -204,9 +205,9 @@ cmd_boot() {
 	esac
 	if [ $CHECK = 1 ]; then say "check only: preconditions OK, nothing armed"; exit 0; fi
 	if [ $CLEAR = 1 ]; then
-		r=$(devmem $BSR 32) || die "devmem read of $BSR failed"
-		devmem $BSR 32 "$(hex32 "$(( r & 0x00FFFFFF ))")"
-		r2=$(devmem $BSR 32)
+		r=$("$(t devmem)" $BSR 32) || die "devmem read of $BSR failed"
+		"$(t devmem)" $BSR 32 "$(hex32 "$(( r & 0x00FFFFFF ))")"
+		r2=$("$(t devmem)" $BSR 32)
 		[ $(( r2 & 0x00FFFFFF )) = $(( r & 0x00FFFFFF )) ] ||
 			die "boot-state register bits [23:0] changed ($(hex32 "$r") -> $(hex32 "$r2")): STOP, do not reboot; power-cycle the box"
 		say "post-code byte cleared ($(hex32 "$r") -> $(hex32 "$r2"))"
