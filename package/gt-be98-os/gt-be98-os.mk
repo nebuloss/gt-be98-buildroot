@@ -199,6 +199,12 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AIRTIME_POLICY),y)
 HOSTAPD_CONFIG_ENABLE += CONFIG_AIRTIME_POLICY
 endif
 
+# hostapd: CONFIG_OCV (ocv=, the generator's network key ocv=1), same
+# mechanism as MBO. No other #CONFIG_OCV* line in hostapd/defconfig.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_OCV),y)
+HOSTAPD_CONFIG_ENABLE += CONFIG_OCV
+endif
+
 # hostapd WPS: Buildroot enables CONFIG_WPS with a prefix-matching sed, which
 # also uncomments #CONFIG_WPS_UPNP=y and #CONFIG_WPS_NFC=y. Only the WPS
 # element / push-button is wanted: comment those two back out (the DISABLE
