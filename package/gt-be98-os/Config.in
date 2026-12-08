@@ -57,6 +57,18 @@ config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_FILS
 	  unless a config sets a fils_* key. CONFIG_FILS_SK_PFS (FILS shared
 	  key authentication with PFS) is left out.
 
+config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_SUITEB192
+	bool "hostapd: WPA3-Enterprise 192-bit (Suite B 192)"
+	depends on BR2_PACKAGE_HOSTAPD
+	depends on BR2_PACKAGE_HOSTAPD_EAP
+	help
+	  Build Buildroot's hostapd with CONFIG_SUITEB192, which Buildroot's
+	  hostapd package has no option for: wpa_key_mgmt=WPA-EAP-SUITE-B-192
+	  (AKM 12, GCMP-256, BIP-GMAC-256), gt-be98-wifi-gen security
+	  wpa3-eap-192, also on a Wi-Fi 7 multi-link network. Nothing changes
+	  unless a config names that key management. Needs the OpenSSL TLS
+	  backend (SHA-384).
+
 config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_MBO
 	bool "hostapd: Multiband Operation (MBO)"
 	depends on BR2_PACKAGE_HOSTAPD

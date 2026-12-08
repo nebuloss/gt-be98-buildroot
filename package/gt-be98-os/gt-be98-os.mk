@@ -169,6 +169,13 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_MBO),y)
 HOSTAPD_CONFIG_ENABLE += CONFIG_MBO
 endif
 
+# hostapd: CONFIG_SUITEB192 (WPA-EAP-SUITE-B-192, gt-be98-wifi-gen security
+# wpa3-eap-192), same mechanism as MBO. hostapd/defconfig has no such line, so
+# the configure step appends CONFIG_SUITEB192=y (it pulls in CONFIG_SHA384).
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_SUITEB192),y)
+HOSTAPD_CONFIG_ENABLE += CONFIG_SUITEB192
+endif
+
 # hostapd: CONFIG_FILS (6 GHz FILS discovery frames), same mechanism as MBO.
 # The prefix-matching enable also uncomments #CONFIG_FILS_SK_PFS=y: comment it
 # back out (FILS authentication is not wanted, only the discovery frame).

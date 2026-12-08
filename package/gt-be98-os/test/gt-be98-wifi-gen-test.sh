@@ -439,6 +439,16 @@ check "a refused list never echoes a RADIUS secret" "1 no" \
 	"$? $(grep -qE 'Very-Secret-X|Acct-Secret-Y' "$T/err" && echo yes || echo no)"
 eap 1 a wpa3-eap 2g 5 192.0.2.10 'Very-Secret-X' > "$T/r"; gen "$T/r"
 check "an accepted list never prints a RADIUS secret" "0 " "$? $(cat "$T/err")"
+cp "$T/slots" "$T/slots.e192"
+# [MLO-SEC Enterprise] WPA3-Enterprise 192-bit: Suite-B-192, GCMP-256, BIP-GMAC-256, PMF required
+{ eap 53 corp192 wpa3-eap-192 "2g 6g" 53 192.0.2.10 rad-secret-53; } > "$T/e192"
+rm -f "$T/slots"; gen "$T/e192"
+check "wpa3-eap-192: accepted on 2.4 and 6 GHz; WPA-EAP-SUITE-B-192, GCMP-256, BIP-GMAC-256, PMF required, 802.1X" "0 yes yes yes yes yes yes yes yes yes" \
+	"$? $(has bcawl3 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl2 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl3 rsn_pairwise=GCMP-256) $(has bcawl2 rsn_pairwise=GCMP-256) $(has bcawl3 group_mgmt_cipher=BIP-GMAC-256) $(has bcawl3 ieee80211w=2) $(has bcawl2 ieee80211w=2) $(has bcawl3 ieee8021x=1) $(has bcawl2 auth_server_addr=192.0.2.10)"
+conf_ok "wpa3-eap-192"
+{ eap 1 a wpa3-eap-192 2g 5 192.0.2.10 secret1 passphrase=password1; } > "$T/e192p"; rm -f "$T/slots"; gen "$T/e192p"
+check "wpa3-eap-192 with a passphrase: refused" "1 yes" "$? $(grep -qF 'takes no passphrase' "$T/err" && echo yes || echo no)"
+cp "$T/slots.e192" "$T/slots"
 
 # ---- 10. max_clients, both ways (the awk string-truth trap: a key cut out
 # of a line is a string, "0" is true; every numeric key is stored as v + 0) ----
@@ -1148,7 +1158,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
 check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
-check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap" \
+check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192" \
 	"$(sed -n 's/^security //p' "$T/feat")"
 # the manifest both ways: every band x width the generator accepts on the
 # band's default channel is listed by -F, and nothing else
@@ -2098,7 +2108,7 @@ check "single-radio build (-M 0), 6g 1: fils_discovery_max_interval=20 on 6 GHz 
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m2"; rm -f "$T/slots"; gen "$T/m2" -c
 check "MLO refuse: the single-radio build (no -M, no shared wiphy)" "1 yes" "$? $(grep -qF 'needs the MLO build' "$T/err" && echo yes || echo no)"
 # [MLO-SEC] WPA2-only, open and Enterprise are refused; sae, sae-ext, sae-ext-only, psk2sae and owe are not (below)
-{ mlo_radios; mlo_net 1 Home psk2 "2g 5gl 5gh 6g"; } > "$T/m3"; mlo_refuse "$T/m3" "needs security=sae, sae-ext, sae-ext-only, psk2sae or owe"
+{ mlo_radios; mlo_net 1 Home psk2 "2g 5gl 5gh 6g"; } > "$T/m3"; mlo_refuse "$T/m3" "needs security=sae, sae-ext, sae-ext-only, psk2sae, owe or wpa3-eap-192"
 { mlo_radios; printf 'network=1\nssid=Home\nsecurity=open\nbands=2g 5gl 5gh\nvlan=921\nmld_ap=1\n'; } > "$T/m3o"; mlo_refuse "$T/m3o" "needs security=sae, sae-ext"
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 6g"; } > "$T/m4"; mlo_refuse "$T/m4" "needs bands 6g and 5gh"
 { printf 'country=FR\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=auto\nwidth=80\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m5"; mlo_refuse "$T/m5" "radio 5gh channel=auto"
@@ -2173,7 +2183,20 @@ check "MLO-SEC owe: accepted, an MLD; links OWE, PMF required, no PMKSA caching,
 check "MLO-SEC owe: the hidden placeholders are OWE" "yes yes" "$(has bcawl2 wpa_key_mgmt=OWE) $(has bcawl1 wpa_key_mgmt=OWE)"
 conf_ok "MLO-SEC owe configs"
 { mlo_radios; printf 'network=1\nssid=Home\nsecurity=sae-ext\npassphrase=short\nbands=5gh 6g\nvlan=921\nmld_ap=1\n'; } > "$T/ms5"; mlo_refuse "$T/ms5" "passphrase must be 8-63"
-check "MLO-SEC -F: the MLO security list" "mlo_security sae sae-ext sae-ext-only psk2sae owe" "$($SH "$G" -F | grep '^mlo_security ')"
+# [MLO-SEC Enterprise] wpa3-eap-192 (AKM 12, inside the firmware AP MLD gate) is an MLD; wpa3-eap
+# (802.1X-SHA256, bit 12, outside it) and the WPA2 Enterprise modes are refused
+mlo_eap() { printf 'network=%s\nssid=Corp\nsecurity=%s\nbands=%s\nvlan=921\nmld_ap=1\nradius_server=192.0.2.10\nradius_secret=rad-secret-ml\n' "$1" "$2" "$3"; }
+{ mlo_radios; mlo_eap 1 wpa3-eap-192 "2g 5gh 6g"; } > "$T/ms6"; rm -f "$T/slots"; gen "$T/ms6" -c -M 1
+check "MLO-SEC wpa3-eap-192: accepted, an MLD; both links Suite-B-192, GCMP-256, BIP-GMAC-256, PMF required, the RADIUS server" "0 1 yes yes yes yes yes yes yes yes yes yes" \
+	"$? $(grep -c '^mld mld0 ' "$T/o/plan") $(has bcawl2-mld0 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl1-mld0 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl2-mld0 rsn_pairwise=GCMP-256) $(has bcawl1-mld0 rsn_pairwise=GCMP-256) $(has bcawl2-mld0 group_mgmt_cipher=BIP-GMAC-256) $(has bcawl1-mld0 ieee80211w=2) $(has bcawl2-mld0 ieee8021x=1) $(has bcawl1-mld0 auth_server_addr=192.0.2.10) $(has bcawl2-mld0 auth_server_shared_secret=rad-secret-ml) $(has bcawl3 wpa_key_mgmt=WPA-EAP-SUITE-B-192)"
+check "MLO-SEC wpa3-eap-192: the hidden placeholders carry the same mode and RADIUS server" "yes yes yes yes" \
+	"$(has bcawl2 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl1 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl2 auth_server_addr=192.0.2.10) $(has bcawl1 auth_server_shared_secret=rad-secret-ml)"
+check "MLO-SEC wpa3-eap-192: RADIUS secrets only in 0600 files" "" \
+	"$(for f in "$T"/o/*; do grep -q rad-secret-ml "$f" && [ "$(stat -c %a "$f")" != 600 ] && echo "${f##*/}"; done)"
+conf_ok "MLO-SEC wpa3-eap-192 configs"
+{ mlo_radios; mlo_eap 1 wpa3-eap "5gh 6g"; } > "$T/ms7"; mlo_refuse "$T/ms7" "security=wpa3-eap is not"
+{ mlo_radios; mlo_eap 1 wpa2-wpa3-eap "5gh 6g"; } > "$T/ms8"; mlo_refuse "$T/ms8" "security=wpa2-wpa3-eap is not"
+check "MLO-SEC -F: the MLO security list" "mlo_security sae sae-ext sae-ext-only psk2sae owe wpa3-eap-192" "$($SH "$G" -F | grep '^mlo_security ')"
 # -F: the feature follows the driver build
 check "MLO -F: feature mlo 0 without the MLO build, 1 with -M 1" "feature mlo 0|feature mlo 1" \
 	"$($SH "$G" -F | grep '^feature mlo ')|$($SH "$G" -M 1 -F | grep '^feature mlo ')"
