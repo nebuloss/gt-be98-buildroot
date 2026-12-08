@@ -1,0 +1,523 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] DFS background radar: zero-wait at the configured width —
+ serve narrower while the background chain clears the wide block
+
+hostapd 2.12 (src/ap/dfs.c), enable_background_radar=1, on top of 0004 and
+0005:
+
+hostapd_handle_dfs() serves during a background CAC only on an AVAILABLE
+block of the CONFIGURED width (dfs_set_valid_channel(iface, 1)). For an 80 or
+160 MHz configuration on a band whose blocks of that width are all DFS and
+not cleared yet there is none, and 0004 falls back to a CAC on the main chain:
+the AP stays silent for the whole CAC. Now, before that fallback:
+
+1. The configured block's own half, when that half is usable at once and the
+   other half holds every radar channel still to clear (the 5 GHz-low radio
+   at 36/160: 36-48 carry no radar, 52-64 do): serve on that half (36/80),
+   clear the other half in the background (52/80), and when that CAC
+   completes switch to the WHOLE configured block (36/160; all its pieces are
+   then available, so no CAC). The chain is marked `widen`.
+2. Else a narrower AVAILABLE block outside the configured one (the 5 GHz-high
+   radio at 100/160 in the US: 149/80): serve there, clear the whole
+   configured block in the background, switch to it at the configured width
+   (0005 already switches at the chain's width).
+
+The configured block is recorded as the target (0005's cfg_*), so 0005's way
+back works the same way: while the main chain serves on one half of the
+configured block (after a radar moved it there), the chain clears the other
+half once its non-occupancy period is over and widens to the whole block
+when that CAC completes (dfs_cfg_split(); before this, 0005 looked only for
+the whole configured block, which overlaps the serving half and was never
+offered). If the configured block is not usable without a CAC when the half's
+CAC completes, nothing is switched (logged).
+
+Every CAC still runs in full, on the background chain; only the wait in
+silence goes. Only an interface with enable_background_radar=1 on a driver
+declaring RADAR_BACKGROUND is affected. Applies after 0001-0007. Host-tested
+with test/hostapd-dfs-wide-test.c (build-hostapd-dfs-wide-test.sh --selftest:
+GREEN on the tree with 0008, RED with it reversed); the zw80 scenario
+(hostapd-dfs-bg-test) is unchanged.
+
+The driver side (open-wifi, ZW-WIDE): a 160 MHz background target and a CSA
+to 160 MHz need the 5 GHz band's bw_cap to admit 160 (the firmware refuses
+dfs_ap_move -20 and silently narrows a csa to its primary 80 otherwise).
+---
+diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -44,6 +44,19 @@
+ static void hostapd_dfs_update_background_chain(struct hostapd_iface *iface);
+ static void dfs_note_cfg_chwidth(struct hostapd_iface *iface);
+ 
++/* gt-be98 0008: where to serve while the background chain clears the
++ * configured block (dfs_narrow_serving()) */
++struct dfs_serve {
++	struct hostapd_channel_data *chan;	/* where to serve */
++	int sec;
++	u8 w, seg0, seg1;
++	int widen;				/* 1: the CAC is on clr_* */
++	struct hostapd_channel_data *clr;
++	u8 clr_w, clr_seg0;
++};
++static int dfs_narrow_serving(struct hostapd_iface *iface, struct dfs_serve *s);
++static int dfs_chwidth_mhz(u8 w, int sec);
++
+ 
+ static int dfs_get_used_n_chans(struct hostapd_iface *iface, int *seg1)
+ {
+@@ -842,7 +855,10 @@
+ {
+ 	int res, n_chans, n_chans1, start_chan_idx, start_chan_idx1;
+ 	int skip_radar = 0;
+-	bool background;
++	bool background, narrow;
++	struct dfs_serve ns;
++	int cac_freq, cac_chan, cac_sec;
++	u8 cac_w, cac_seg0, cac_seg1;
+ 
+ 	if (is_6ghz_freq(iface->freq))
+ 		return 1;
+@@ -919,35 +935,53 @@
+ 	 * up (hostapd_dfs_complete_cac()).
+ 	 */
+ 	background = dfs_use_radar_background(iface);
++	narrow = false;
+ 	if (background && dfs_find_channel(iface, NULL, 0, DFS_AVAILABLE) == 0) {
+-		wpa_printf(MSG_INFO,
+-			   "DFS: no available channel to serve on during a background CAC on %d MHz: CAC on the main chain first",
+-			   iface->freq);
+-		background = false;
++		/*
++		 * gt-be98 0008: no available block of the configured width:
++		 * serve narrower (the configured block's own half, or a block
++		 * outside it) while the background chain clears it.
++		 */
++		narrow = dfs_narrow_serving(iface, &ns);
++		if (!narrow) {
++			wpa_printf(MSG_INFO,
++				   "DFS: no available channel to serve on during a background CAC on %d MHz: CAC on the main chain first",
++				   iface->freq);
++			background = false;
++		}
++	}
++
++	/* the CAC's own block: the configured one, or (0008 widen) its
++	 * half that holds the radar channels */
++	cac_freq = iface->freq;
++	cac_chan = iface->conf->channel;
++	cac_sec = iface->conf->secondary_channel;
++	cac_w = hostapd_get_oper_chwidth(iface->conf);
++	cac_seg0 = hostapd_get_oper_centr_freq_seg0_idx(iface->conf);
++	cac_seg1 = hostapd_get_oper_centr_freq_seg1_idx(iface->conf);
++	if (narrow && ns.widen) {
++		cac_freq = ns.clr->freq;
++		cac_chan = ns.clr->chan;
++		cac_sec = 1;
++		cac_w = ns.clr_w;
++		cac_seg0 = ns.clr_seg0;
++		cac_seg1 = 0;
+ 	}
+ 
+ 	/* Finally start CAC */
+ 	hostapd_set_state(iface, HAPD_IFACE_DFS);
+-	wpa_printf(MSG_DEBUG, "DFS start CAC on %d MHz%s", iface->freq,
++	wpa_printf(MSG_DEBUG, "DFS start CAC on %d MHz%s", cac_freq,
+ 		   background ? " (background)" : "");
+ 	wpa_msg(iface->bss[0]->msg_ctx, MSG_INFO, DFS_EVENT_CAC_START
+ 		"freq=%d chan=%d sec_chan=%d, width=%d, seg0=%d, seg1=%d, cac_time=%ds",
+-		iface->freq,
+-		iface->conf->channel, iface->conf->secondary_channel,
+-		hostapd_get_oper_chwidth(iface->conf),
+-		hostapd_get_oper_centr_freq_seg0_idx(iface->conf),
+-		hostapd_get_oper_centr_freq_seg1_idx(iface->conf),
++		cac_freq, cac_chan, cac_sec, cac_w, cac_seg0, cac_seg1,
+ 		iface->dfs_cac_ms / 1000);
+ 
+ 	res = hostapd_start_dfs_cac(
+-		iface, iface->conf->hw_mode, iface->freq, iface->conf->channel,
++		iface, iface->conf->hw_mode, cac_freq, cac_chan,
+ 		iface->conf->ieee80211n, iface->conf->ieee80211ac,
+ 		iface->conf->ieee80211ax, iface->conf->ieee80211be,
+-		iface->conf->secondary_channel,
+-		hostapd_get_oper_chwidth(iface->conf),
+-		hostapd_get_oper_centr_freq_seg0_idx(iface->conf),
+-		hostapd_get_oper_centr_freq_seg1_idx(iface->conf),
+-		background);
++		cac_sec, cac_w, cac_seg0, cac_seg1, background);
+ 
+ 	if (res) {
+ 		wpa_printf(MSG_ERROR, "DFS start_dfs_cac() failed, %d", res);
+@@ -956,16 +990,47 @@
+ 
+ 	if (background) {
+ 		/* Cache background radar parameters. */
+-		iface->radar_background.channel = iface->conf->channel;
+-		iface->radar_background.secondary_channel =
+-			iface->conf->secondary_channel;
+-		iface->radar_background.freq = iface->freq;
+-		iface->radar_background.centr_freq_seg0_idx =
+-			hostapd_get_oper_centr_freq_seg0_idx(iface->conf);
+-		iface->radar_background.centr_freq_seg1_idx =
+-			hostapd_get_oper_centr_freq_seg1_idx(iface->conf);
+-		iface->radar_background.oper_chwidth =
+-			hostapd_get_oper_chwidth(iface->conf);
++		iface->radar_background.channel = cac_chan;
++		iface->radar_background.secondary_channel = cac_sec;
++		iface->radar_background.freq = cac_freq;
++		iface->radar_background.centr_freq_seg0_idx = cac_seg0;
++		iface->radar_background.centr_freq_seg1_idx = cac_seg1;
++		iface->radar_background.oper_chwidth = cac_w;
++		iface->radar_background.widen = narrow && ns.widen;
++		if (narrow) {
++			/*
++			 * gt-be98 0008: the configured block is the target
++			 * (the switch after the CAC, and the way back later)
++			 */
++			iface->radar_background.cfg_chwidth =
++				hostapd_get_oper_chwidth(iface->conf);
++			iface->radar_background.cfg_seg0 =
++				hostapd_get_oper_centr_freq_seg0_idx(
++					iface->conf);
++			iface->radar_background.cfg_freq = iface->freq;
++			iface->radar_background.cfg_sec =
++				iface->conf->secondary_channel;
++			iface->radar_background.cfg_chwidth_set = 1;
++			wpa_printf(MSG_INFO,
++				   "DFS: serving on chan %d width %d MHz while the background chain clears %s (chan %d, %d MHz wide): no wait at the configured %d MHz",
++				   ns.chan->chan, dfs_chwidth_mhz(ns.w, ns.sec),
++				   ns.widen ? "the configured block's other half" :
++				   "the configured block",
++				   cac_chan, dfs_chwidth_mhz(cac_w, cac_sec),
++				   dfs_chwidth_mhz(
++					   iface->radar_background.cfg_chwidth,
++					   1));
++			iface->freq = ns.chan->freq;
++			iface->conf->channel = ns.chan->chan;
++			iface->conf->secondary_channel = ns.sec;
++			hostapd_set_oper_chwidth(iface->conf, ns.w);
++			hostapd_set_oper_centr_freq_seg0_idx(iface->conf,
++							     ns.seg0);
++			hostapd_set_oper_centr_freq_seg1_idx(iface->conf,
++							     ns.seg1);
++			iface->radar_background.temp_ch = 1;
++			return 1;
++		}
+ 		dfs_note_cfg_chwidth(iface);
+ 
+ 		/*
+@@ -1312,6 +1377,201 @@
+ }
+ 
+ 
++/*
++ * gt-be98 0008: the 20 MHz pieces of [lo, hi): 0 if one is missing,
++ * disabled or out of service (radar UNAVAILABLE); else 1, with the number
++ * of radar pieces and how many of them are already available.
++ */
++static int dfs_block_pieces(struct hostapd_iface *iface, int lo, int hi,
++			    int *n_radar, int *n_avail)
++{
++	struct hostapd_hw_modes *mode = iface->current_mode;
++	struct hostapd_channel_data *c;
++	int f, i;
++
++	*n_radar = *n_avail = 0;
++	if (!mode || lo >= hi)
++		return 0;
++	for (f = lo + 10; f < hi; f += 20) {
++		c = NULL;
++		for (i = 0; i < mode->num_channels; i++) {
++			if (mode->channels[i].freq == f) {
++				c = &mode->channels[i];
++				break;
++			}
++		}
++		if (!c || (c->flag & HOSTAPD_CHAN_DISABLED))
++			return 0;
++		if (!(c->flag & HOSTAPD_CHAN_RADAR))
++			continue;
++		if ((c->flag & HOSTAPD_CHAN_DFS_MASK) ==
++		    HOSTAPD_CHAN_DFS_UNAVAILABLE)
++			return 0;
++		(*n_radar)++;
++		if ((c->flag & HOSTAPD_CHAN_DFS_MASK) ==
++		    HOSTAPD_CHAN_DFS_AVAILABLE)
++			(*n_avail)++;
++	}
++	return 1;
++}
++
++
++static struct hostapd_channel_data *
++dfs_chan_at(struct hostapd_iface *iface, int freq)
++{
++	struct hostapd_hw_modes *mode = iface->current_mode;
++	int i;
++
++	for (i = 0; mode && i < mode->num_channels; i++)
++		if (mode->channels[i].freq == freq)
++			return &mode->channels[i];
++	return NULL;
++}
++
++
++/* the VHT/HE centre index of a block whose first 20 MHz is at lo */
++static u8 dfs_block_seg0(int lo, int mhz)
++{
++	return (lo + mhz / 2 - 5000) / 5;
++}
++
++
++/*
++ * gt-be98 0008: a block of the configured width ("the configured block")
++ * whose half the main chain serves on, or can serve on now. `home_lo` is
++ * that half's first MHz (-1: either half may serve, the one with every
++ * piece usable at once). On success: *srv_lo = the serving half, *clr_lo =
++ * the other half, which holds every radar piece still to clear; hw = the
++ * halves' width. 0 when the block cannot be split that way (a width with no
++ * half, a missing / disabled / out-of-service piece, or nothing to clear).
++ */
++static int dfs_cfg_split(struct hostapd_iface *iface, int clo, u8 cw,
++			 int home_lo, int *srv_lo, int *clr_lo, u8 *hw)
++{
++	int half = dfs_chwidth_mhz(cw, 1) / 2, k, nr, na, nr2, na2;
++	u8 h = dfs_chwidth_step_down(cw);
++
++	if (h == DFS_NO_WIDTH || cw == CONF_OPER_CHWIDTH_USE_HT ||
++	    cw == CONF_OPER_CHWIDTH_80P80MHZ)
++		return 0;
++	for (k = 0; k < 2; k++) {
++		int s = clo + k * half, o = clo + (1 - k) * half;
++
++		if (home_lo >= 0 && s != home_lo)
++			continue;
++		if (!dfs_block_pieces(iface, s, s + half, &nr, &na) ||
++		    !dfs_block_pieces(iface, o, o + half, &nr2, &na2))
++			continue;
++		/* the serving half: usable at once (no CAC) unless it is
++		 * already the home; the other half: something to clear */
++		if ((home_lo < 0 && na != nr) || na2 == nr2)
++			continue;
++		*srv_lo = s;
++		*clr_lo = o;
++		*hw = h;
++		return 1;
++	}
++	return 0;
++}
++
++
++/*
++ * gt-be98 0008: point the background chain at the whole configured block
++ * (its half was cleared: hostapd_dfs_complete_cac() switches to it). 0 if
++ * the block is not usable without a CAC after all.
++ */
++static int dfs_background_target_cfg(struct hostapd_iface *iface)
++{
++	int mhz = dfs_chwidth_mhz(iface->radar_background.cfg_chwidth,
++				  iface->radar_background.cfg_sec);
++	int lo, hi, nr, na;
++
++	iface->radar_background.widen = 0;
++	dfs_block_range(iface->radar_background.cfg_freq,
++			iface->radar_background.cfg_sec,
++			iface->radar_background.cfg_chwidth,
++			iface->radar_background.cfg_seg0, &lo, &hi);
++	if (hi - lo != mhz || !dfs_block_pieces(iface, lo, hi, &nr, &na) ||
++	    na != nr) {
++		wpa_printf(MSG_INFO,
++			   "DFS: the configured %d MHz block at %d MHz is not usable without a CAC (%d of %d radar channels available): no widening switch",
++			   mhz, iface->radar_background.cfg_freq, na, nr);
++		return 0;
++	}
++	iface->radar_background.channel =
++		(iface->radar_background.cfg_freq - 5000) / 5;
++	iface->radar_background.freq = iface->radar_background.cfg_freq;
++	iface->radar_background.secondary_channel =
++		iface->radar_background.cfg_sec;
++	iface->radar_background.centr_freq_seg0_idx =
++		iface->radar_background.cfg_seg0;
++	iface->radar_background.centr_freq_seg1_idx = 0;
++	iface->radar_background.oper_chwidth =
++		iface->radar_background.cfg_chwidth;
++	wpa_printf(MSG_INFO,
++		   "DFS: its other half cleared: the whole configured %d MHz block (chan %d) is available, switching to it",
++		   mhz, iface->radar_background.channel);
++	return 1;
++}
++
++
++/*
++ * gt-be98 0008: where to serve while the background chain clears the
++ * configured block, when no available block has the configured width (a
++ * band whose blocks of that width are all DFS and not cleared yet). hostapd
++ * 2.12 serves only on an available block OF THE CONFIGURED WIDTH
++ * (dfs_set_valid_channel(iface, 1)); 0004 then falls back to a CAC on the
++ * main chain (the AP silent for the CAC). Now, before that:
++ *  1. the configured block's own half, when it is usable at once (e.g.
++ *     36/160: 36-48 hold no radar) and the other half holds every radar
++ *     piece: serve on that half, clear the other half in the background,
++ *     then switch to the whole block (widen; all its pieces are then
++ *     available, so no CAC);
++ *  2. else a narrower available block outside the configured one: serve
++ *     there, clear the whole configured block in the background, switch to
++ *     it at the configured width.
++ * Every CAC still runs in full (on the background chain); only the wait in
++ * silence goes. The configured block is recorded (cfg_*) as the target.
++ */
++
++static int dfs_narrow_serving(struct hostapd_iface *iface, struct dfs_serve *s)
++{
++	u8 cw = hostapd_get_oper_chwidth(iface->conf), w, hw;
++	int clo, chi, srv, clr;
++
++	os_memset(s, 0, sizeof(*s));
++	dfs_block_range(iface->freq, iface->conf->secondary_channel, cw,
++			hostapd_get_oper_centr_freq_seg0_idx(iface->conf),
++			&clo, &chi);
++	if (dfs_cfg_split(iface, clo, cw, -1, &srv, &clr, &hw)) {
++		int half = (chi - clo) / 2;
++
++		s->chan = dfs_chan_at(iface, srv + 10);
++		s->clr = dfs_chan_at(iface, clr + 10);
++		if (s->chan && s->clr) {
++			/* every half is >= 40 MHz: HT40+ on its first channel,
++			 * as dfs_find_channel() assumes */
++			s->sec = 1;
++			s->w = s->clr_w = hw;
++			s->seg0 = dfs_block_seg0(srv, half);
++			s->clr_seg0 = dfs_block_seg0(clr, half);
++			s->widen = 1;
++			return 1;
++		}
++	}
++	for (w = dfs_chwidth_step_down(cw); w != DFS_NO_WIDTH;
++	     w = dfs_chwidth_step_down(w)) {
++		s->chan = dfs_background_pick(iface, w, DFS_AVAILABLE, NULL,
++					      &s->sec, &s->seg0, &s->seg1);
++		if (s->chan) {
++			s->w = w;
++			return 1;
++		}
++	}
++	return 0;
++}
++
++
+ static void hostapd_dfs_update_background_chain(struct hostapd_iface *iface)
+ {
+ 	int sec = 0;
+@@ -1320,11 +1580,12 @@
+ 	u8 oper_centr_freq_seg1_idx = 0;
+ 	u8 cur = hostapd_get_oper_chwidth(iface->conf);
+ 	u8 w = cur;
+-	bool ready = false, upgrade = false;
++	bool ready = false, upgrade = false, widen = false;
+ 	struct dfs_bg_excl x;
+ 
+ 	dfs_note_cfg_chwidth(iface);
+ 	iface->radar_background.upgrade = 0;
++	iface->radar_background.widen = 0;
+ 	x.n = 0;
+ 
+ 	/*
+@@ -1336,6 +1597,7 @@
+ 		channel = NULL;
+ 		ready = false;
+ 		upgrade = false;
++		widen = false;
+ 
+ 		/*
+ 		 * gt-be98 0005: the main chain runs narrower than configured (a
+@@ -1351,6 +1613,47 @@
+ 				&oper_centr_freq_seg0_idx,
+ 				&oper_centr_freq_seg1_idx);
+ 			upgrade = channel != NULL;
++			/*
++			 * gt-be98 0008: the main chain serves on one half of
++			 * the configured block (which therefore overlaps it):
++			 * clear the other half, then widen to the whole block.
++			 */
++			if (!channel) {
++				int clo, chi, hlo, hhi, srv, clr;
++				u8 hw;
++
++				dfs_block_range(
++					iface->radar_background.cfg_freq,
++					iface->radar_background.cfg_sec, w,
++					iface->radar_background.cfg_seg0,
++					&clo, &chi);
++				dfs_block_range(
++					iface->freq,
++					iface->conf->secondary_channel, cur,
++					hostapd_get_oper_centr_freq_seg0_idx(
++						iface->conf),
++					&hlo, &hhi);
++				if (hlo >= clo && hhi <= chi &&
++				    2 * (hhi - hlo) == chi - clo &&
++				    dfs_cfg_split(iface, clo, w, hlo, &srv,
++						  &clr, &hw) &&
++				    !dfs_bg_excluded(&x, (clr + 10 - 5000) / 5,
++						     hw) &&
++				    dfs_block_enabled(iface, clr,
++						      clr + (chi - clo) / 2)) {
++					channel = dfs_chan_at(iface, clr + 10);
++					if (channel) {
++						w = hw;
++						sec = 1;
++						oper_centr_freq_seg0_idx =
++							dfs_block_seg0(
++								clr,
++								(chi - clo) / 2);
++						oper_centr_freq_seg1_idx = 0;
++						upgrade = widen = true;
++					}
++				}
++			}
+ 		}
+ 
+ 		/*
+@@ -1415,6 +1718,7 @@
+ 	iface->radar_background.centr_freq_seg1_idx = oper_centr_freq_seg1_idx;
+ 	iface->radar_background.oper_chwidth = w;
+ 	iface->radar_background.upgrade = upgrade;
++	iface->radar_background.widen = widen;
+ 	if (ready)
+ 		iface->radar_background.cac_started = 0;
+ 
+@@ -1425,6 +1729,7 @@
+ 		   "DFS: background chain chan %d (%d MHz) width %d MHz%s%s",
+ 		   channel->chan, channel->freq, dfs_chwidth_mhz(w, sec),
+ 		   ready ? " (already available: ready, no CAC)" : "",
++		   widen ? " (the other half of the configured block: widen to it after its CAC)" :
+ 		   upgrade ? " (the configured width: switch back after its CAC)" : "");
+ }
+ 
+@@ -1576,6 +1881,13 @@
+ 				iface->radar_background.temp_ch = 0;
+ 				iface->radar_background.upgrade = 0;
+ 				iface->radar_background.upgrade_retries = 0;
++				/* gt-be98 0008: a cleared half widens to the
++				 * whole configured block */
++				if (iface->radar_background.widen &&
++				    !dfs_background_target_cfg(iface)) {
++					iface->radar_background.channel = -1;
++					return 0;
++				}
+ 				return hostapd_dfs_start_channel_switch_background(iface);
+ 			}
+ 
+diff -urN a/src/ap/hostapd.h b/src/ap/hostapd.h
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -675,6 +675,10 @@
+ 		unsigned int upgrade:1;
+ 		/* way-back attempts the driver ended without a radar (r3) */
+ 		u8 upgrade_retries;
++		/* gt-be98 0008: the chain clears only the half of the
++		 * configured block the main chain does not serve on; its
++		 * completion switches to the WHOLE configured block */
++		unsigned int widen:1;
+ 	} radar_background;
+ 
+ 	u16 hw_flags;
