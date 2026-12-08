@@ -209,17 +209,20 @@ domain association; IGTK (the struct carries none) for a PMF station.
  #endif /* CONFIG_IEEE80211R_AP */
 --- a/src/ap/wpa_auth_glue.c
 +++ b/src/ap/wpa_auth_glue.c
-@@ -41,6 +41,9 @@
+@@ -41,6 +41,12 @@
  	struct hostapd_data *tx_bss;
  
  	_conf->msg_ctx = hapd->msg_ctx;
-+	/* gt-be98: a device-SME driver (open-wifi bca_pcie_ipc) */
++#ifdef CONFIG_IEEE80211R_AP
++	/* gt-be98: a device-SME driver (open-wifi bca_pcie_ipc); the field exists with
++	 * 802.11r only (struct wpa_auth_config) */
 +	_conf->ft_device_sme =
 +		!(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_SME);
++#endif /* CONFIG_IEEE80211R_AP */
  	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	if (tx_bss != hapd)
  		_conf->tx_bss_auth = tx_bss->wpa_auth;
-@@ -1228,6 +1231,52 @@
+@@ -1228,6 +1234,52 @@
  
  #ifdef CONFIG_IEEE80211R_AP
  
@@ -272,7 +275,7 @@ domain association; IGTK (the struct carries none) for a PMF station.
  static int hostapd_wpa_auth_send_ft_action(void *ctx, const u8 *dst,
  					   const u8 *data, size_t data_len)
  {
-@@ -1852,6 +1901,7 @@
+@@ -1852,6 +1904,7 @@
  		.send_ft_action = hostapd_wpa_auth_send_ft_action,
  		.add_sta = hostapd_wpa_auth_add_sta,
  		.add_sta_ft = hostapd_wpa_auth_add_sta_ft,
@@ -280,7 +283,7 @@ domain association; IGTK (the struct carries none) for a PMF station.
  		.set_vlan = hostapd_wpa_auth_set_vlan,
  		.get_vlan = hostapd_wpa_auth_get_vlan,
  		.set_identity = hostapd_wpa_auth_set_identity,
-@@ -1933,6 +1983,8 @@
+@@ -1933,6 +1986,8 @@
  				   "Failed to open ETH_P_OUI interface");
  			return -1;
  		}
