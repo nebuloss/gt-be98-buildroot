@@ -239,6 +239,13 @@ vp_case 1 'LAN_PORT_rnr2="native=921"\nLAN_PORTS="rnr2"'		# one or the other
 vp_case 0 'LAN_PORT_rnr2="native=921"\nLAN_PORTS="rnr3"' "ports=[rnr2] rnr2=921 "
 TRUNK=rnr2 vp_case 1 'LAN_PORT_rnr2="native=921"'			# the Wi-Fi trunk port
 TRUNK=rnr3 vp_case 0 'LAN_PORT_rnr2="native=921"' "ports=[rnr2] rnr2=921 "
+# the RT-BE86U's four jacks (labelled 4..1 = rnr3..rnr6), all on one network
+vp_case 0 'LAN_PORT_rnr3="native=10"\nLAN_PORT_rnr4="native=10"\nLAN_PORT_rnr5="native=10 enabled=1"\nLAN_PORT_rnr6="native=10 tagged=none"' "ports=[rnr3 rnr4 rnr5 rnr6] rnr3=10 rnr4=10 rnr5=10 rnr6=10 "
+vp_case 0 'LAN_PORT_rnr6="native=10 enabled=0"\nLAN_PORT_rnr4="native=20"' "ports=[rnr4] rnr4=20 "
+vp_case 1 'LAN_PORT_rnr5="native=10 tagged=all"'			# a bare port on the RT-BE86U too: tagged=none only
+vp_case 0 'LAN_PORT_rnr7="native=10"' "ports=[] "			# no such port on any board: not a profile key
+vp_case 0 'LAN_PORT_rnr6="native=10"\nLAN_PORTS="rnr4"' "ports=[rnr6] rnr6=10 "
+vp_case 1 'LAN_PORT_rnr4="native=10"\nLAN_PORTS="rnr4"'		# one or the other, rnr4 too
 
 # 4b0. the 2.5G jacks (RTL8372 ports 4..7): LAN_JACK_<n>, or RC9's
 # LAN_PORT_rnr1 for all four while no LAN_JACK_<n> line exists; a refused
@@ -1168,6 +1175,25 @@ role() {	# <lan conf> <network list>
 [ "$(role 'LAN_PORT_rnr0="tagged=20"' 'station=5gl\nssid=bh\nnetwork=1\ntrunk=1')" = uplink ] && ok "rnr0-role control: trunk=1 of another block (a network): uplink" || ko "rnr0-role other block"
 [ "$(role 'LAN_PORT_rnr0="tagged=20 enabled=0"' 'station=5gl\ntrunk=1')" = uplink ] && ok "rnr0-role control: the profile disabled: uplink" || ko "rnr0-role disabled"
 [ "$(role 'LAN_PORT_rnr0=""' 'station=5gl\ntrunk=1')" = uplink ] && ok "rnr0-role control: no profile: uplink" || ko "rnr0-role no profile"
+
+
+# RT-BE86U: the four bare jacks rnr3..rnr6 on one network (the client
+# bridge's VLAN 10): each joins its bridge, no RTL8372 module, no switch write
+mkdir -p "$T/svc/net/rnr4" "$T/svc/net/rnr5" "$T/svc/net/rnr6"
+rm -f "$T/svc/applied" "$T/svc/tripped"; : > "$T/svc/modules"
+printf 'WIFI_TRUNK="rnr0"\nWIFI_VLANS="brwifi9:10"\n' > "$T/svc/l2.conf"
+printf 'LAN_PORT_rnr3="native=10 tagged=none enabled=1"\nLAN_PORT_rnr4="native=10 tagged=none enabled=1"\nLAN_PORT_rnr5="native=10 tagged=none enabled=1"\nLAN_PORT_rnr6="native=10 tagged=none enabled=1"\n' > "$T/lan.conf"
+: > "$T/svc/seq"; svcj start; r=$?
+o=$(seqf)
+case "$o" in *modprobe*|*jack_profiles*) ko "RT-BE86U jacks: the RTL8372 touched: [$o]" ;; *) ok "RT-BE86U jacks: no RTL8372 module, no switch write" ;; esac
+n=0; for p in rnr3 rnr4 rnr5 rnr6; do grep -qx "ip link set $p master brwifi9" "$T/svc/seq" && n=$((n + 1)); done
+[ $r = 0 ] && [ $n = 4 ] && ok "RT-BE86U jacks: rc 0, all four (rnr3..rnr6) in brwifi9" || ko "RT-BE86U jacks: rc $r, $n of 4 in brwifi9: [$o]"
+check_applied "guard|vport rnr3 brwifi9 10|vport rnr4 brwifi9 10|vport rnr5 brwifi9 10|vport rnr6 brwifi9 10|"
+grep -q '^E ' "$T/svc/seq" && ko "RT-BE86U jacks: an error: $(grep '^E ' "$T/svc/seq")" || ok "RT-BE86U jacks: no error"
+# a profile on a port this board lacks (rnr6 absent): skipped, logged, the others bridged
+rm -rf "$T/svc/net/rnr6"; rm -f "$T/svc/applied" "$T"/svc/net/rnr[345]/master; : > "$T/svc/seq"; svcj start; r=$?
+grep -q 'rnr6: no such interface' "$T/svc/seq" && grep -qx "ip link set rnr5 master brwifi9" "$T/svc/seq" &&
+	ok "a port the board lacks: skipped with its reason, the others bridged" || ko "absent port: [$(tr '\n' '|' < "$T/svc/seq")]"
 
 echo "gt-be98-lan-test: $pass ok, $fail failed"
 [ $fail -eq 0 ]

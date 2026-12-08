@@ -139,7 +139,8 @@ GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
 #  - the FIRST-BOOT MODE is the 5 GHz CLIENT BRIDGE (board/rt-be86u/
 #    networks.conf): the Wi-Fi service runs at boot with a station on 5gl
 #    (4-address, psk2sae once an SSID is set) bridged into network 1
-#    ("Bridge", VLAN 10, /etc/gt-be98-networks.conf) with jack 4 (rnr3).
+#    ("Bridge", VLAN 10, /etc/gt-be98-networks.conf) with all four jacks
+#    (labelled 4..1 = rnr3..rnr6).
 #    Without an SSID (BRIDGE_SSID in the local configuration, or the web
 #    UI) the station only scans; the 10G port stays the management uplink
 #    (DHCP) until an address is set on the bridge.
@@ -153,7 +154,13 @@ define GT_BE98_OS_BOARD_FINALIZE
 	sed -i 's#^WIFI_NETWORKS=$$#WIFI_NETWORKS=/etc/hostapd/networks.conf#' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	grep -qx 'WIFI_NETWORKS=/etc/hostapd/networks.conf' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	sed -i 's/^LAN_PORT_rnr3=""$$/LAN_PORT_rnr3="native=10 tagged=none enabled=1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
-	grep -qx 'LAN_PORT_rnr3="native=10 tagged=none enabled=1"' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
+	printf '%s\n' '# RT-BE86U: its jacks labelled 3, 2, 1 (rnr4, rnr5, rnr6), bare ports as' \
+		'# jack 4 (rnr3); first boot: all four on the client bridge (network 1)' \
+		'LAN_PORT_rnr4="native=10 tagged=none enabled=1"' \
+		'LAN_PORT_rnr5="native=10 tagged=none enabled=1"' \
+		'LAN_PORT_rnr6="native=10 tagged=none enabled=1"' >> $(TARGET_DIR)/etc/conf.d/gt-be98-lan
+	for p in rnr3 rnr4 rnr5 rnr6; do \
+		test "$$(grep -c "^LAN_PORT_$$p=\"native=10 tagged=none enabled=1\"$$" $(TARGET_DIR)/etc/conf.d/gt-be98-lan)" = 1 || exit 1; done
 	for s in gt-be98-wifi gt-be98-buttons; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
 endef

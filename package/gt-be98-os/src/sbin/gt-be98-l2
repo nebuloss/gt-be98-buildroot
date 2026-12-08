@@ -16,7 +16,7 @@
 #       on a bridge gt-be98-gw holds, up), <trunk>.<vid> (created or adopted,
 #       IPv6 off, up, enslaved, not isolated; the trunk is brought up if
 #       down, never re-addressed); user
-#       recorded. <wired> (rnr1..rnr3, never the trunk; rnr0 only on a mesh
+#       recorded. <wired> (rnr1..rnr6, never the trunk; rnr0 only on a mesh
 #       leaf's bridge, trunk bhs: there rnr0 is no uplink but the leaf's
 #       LAN trunk, gt-be98-lan LAN_PORT_rnr0): the user's WIRED MEMBERS
 #       <wired>.<vid> too, created or adopted like the trunk VLAN and
@@ -155,10 +155,10 @@ trunk_dev() {
 	*) echo "$1" ;;
 	esac
 }
-# wired port $1 on trunk $2: rnr1..rnr3; rnr0 only on a mesh leaf (trunk bhs:
+# wired port $1 on trunk $2: rnr1..rnr6 (RT-BE86U jacks rnr3..rnr6); rnr0 only on a mesh leaf (trunk bhs:
 # rnr0 is not the uplink there, it is the leaf's LAN trunk)
 valid_wired() {
-	case "$1" in rnr[1-3]) return 0 ;; rnr0) [ "${2:-}" = bhs ] ;; *) return 1 ;; esac
+	case "$1" in rnr[1-6]) return 0 ;; rnr0) [ "${2:-}" = bhs ] ;; *) return 1 ;; esac
 }
 valid_vid() {
 	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
@@ -525,7 +525,7 @@ cmd_up() {
 	valid_trunk "$t" || { err "trunk '$t' refused (rnr0..rnr3, bhs)"; return 1; }
 	valid_vid "$v" || { err "VLAN '$v' refused (1-4094)"; return 1; }
 	for w; do
-		valid_wired "$w" "$t" || { err "wired port '$w' refused (rnr1..rnr3; rnr0 on a mesh leaf's bridge, trunk bhs, only)"; return 1; }
+		valid_wired "$w" "$t" || { err "wired port '$w' refused (rnr1..rnr6; rnr0 on a mesh leaf's bridge, trunk bhs, only)"; return 1; }
 		[ "$w" != "$t" ] || { err "wired port $w is the trunk: refused"; return 1; }
 		case " $wl " in *" $w "*) err "wired port $w named twice"; return 1 ;; esac
 		wl="$wl $w"; ws="$ws $w.$v"

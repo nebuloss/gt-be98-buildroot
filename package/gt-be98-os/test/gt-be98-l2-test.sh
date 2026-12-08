@@ -134,6 +134,11 @@ for a in "lan brwifi11 rnr0 55 rnr0" "lan brwifi11 rnr1 55 rnr1" "lan brwifi11 r
 done
 L up lan brwifi11 rnr0 55 rnr2; check "control: up lan brwifi11 rnr0 55 rnr2" "0 brwifi11" "$? $(master rnr2.55)"
 L down lan brwifi11
+# the RT-BE86U's jacks 3..1 (rnr4..rnr6) are wired members like rnr2/rnr3
+port rnr5
+L up lan brwifi11 rnr0 55 rnr5; check "RT-BE86U: up lan brwifi11 rnr0 55 rnr5 (jack 2)" "0 brwifi11" "$? $(master rnr5.55)"
+L down lan brwifi11
+L up lan brwifi11 rnr0 55 rnr7; check "refused: rnr7 (no such Runner jack on any board)" "1 no" "$? $(ex brwifi11)"
 # the bridge's VLAN moves: the wired member of the old VLAN goes
 L up lan brwifi12 rnr0 30 rnr1; L up wifi brwifi12 rnr0 31
 check "VLAN 30 -> 31: rnr1.30 deleted, no wired record, only wifi left" "no |wifi " "$(ex rnr1.30) $(wired brwifi12)|$(users brwifi12)"

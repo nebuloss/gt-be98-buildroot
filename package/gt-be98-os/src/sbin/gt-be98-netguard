@@ -67,14 +67,14 @@
 #      of the plan's bhmgmt line, bhm0 (the box's address) in no bridge.
 # One exception to 1., the wired LAN (gt-be98-lan, off by default): a bare
 # port listed in LAN_PORTS may be a port of the bridge LAN_BRIDGE (br-lan),
-# and of no other bridge, when it is rnr1, rnr2 or rnr3 and not the Wi-Fi
+# and of no other bridge, when it is rnr1..rnr6 and not the Wi-Fi
 # trunk port. rnr0 never is, even when listed: it is the uplink and the
 # management port, on the owner's LAN, and br-lan holds no rnr0 member of
 # any kind (rnr0 is detached by 1., its sub-interfaces are allowed in
 # brwifiN only), so no bridge ever joins a LAN jack to rnr0's segment
 # (docs: open-ethernet docs/eth-lan-2026-11-02.md §3).
 # Second exception, the VLAN jacks (gt-be98-lan LAN_PORT_<port>="native=<vid>
-# ..."): bare rnr2 or rnr3 (never rnr0, never the Wi-Fi trunk port) may
+# ..."): a bare rnr2..rnr6 (RT-BE86U: its jacks rnr3..rnr6; never rnr0, never the Wi-Fi trunk port) may
 # be a port of the brwifi bridge that gt-be98-l2 runs on <trunk>.<vid> with
 # that <vid> and the current trunk (its state /run/gt-be98-l2/<bridge>), and
 # of no other: a jack is never carried into another VLAN (a network whose
@@ -313,7 +313,7 @@ jack_vlan_ok() {
 	return 1
 }
 # wired LAN settings (gt-be98-lan): LAN_PORTS, LAN_BRIDGE, the VLAN-jack
-# profiles' native VLANs (VN_rnr1..3: "" = no jack), parsed not sourced
+# profiles' native VLANs (VN_rnr1..6: "" = no jack), parsed not sourced
 lan_conf() {
 	local p w n e
 	cfg_last "$LAN_CONF" LAN_PORTS 'A-Za-z0-9 '; LPORTS=$CFG
@@ -331,7 +331,7 @@ lan_conf() {
 		[ -n "$R0LAN" ] || VN_rnr0=
 		case "$VN_rnr0" in ''|0*|*[!0-9]*) VN_rnr0= ;; esac
 	fi
-	for p in rnr2 rnr3; do
+	for p in rnr2 rnr3 rnr4 rnr5 rnr6; do
 		cfg_last "$LAN_CONF" "LAN_PORT_$p" 'a-z0-9=, '
 		n= e=1
 		for w in $CFG; do
@@ -356,7 +356,7 @@ l2_state() {
 # may bare port $1 be a port of brwifi bridge $2 as a VLAN jack?
 vport_ok() {
 	local n
-	case "$1" in rnr[23]) ;; rnr0) [ -n "${R0LAN:-}" ] || return 1 ;; *) return 1 ;; esac	# bare rnr1: never (rnr1.<V>)
+	case "$1" in rnr[2-6]) ;; rnr0) [ -n "${R0LAN:-}" ] || return 1 ;; *) return 1 ;; esac	# bare rnr1: never (rnr1.<V>)
 	case "$2" in brwifi[0-9]*) ;; *) return 1 ;; esac
 	[ -n "$TRUNK" ] && [ "$1" != "$TRUNK" ] || return 1
 	eval "n=\${VN_$1:-}"
@@ -367,7 +367,7 @@ vport_ok() {
 # may bare port $1 be a port of bridge $2 as a wired LAN port?
 lan_port_ok() {
 	local p
-	case "$1" in rnr[1-3]) ;; *) return 1 ;; esac	# never rnr0, never another port
+	case "$1" in rnr[1-6]) ;; *) return 1 ;; esac	# never rnr0, never another port
 	[ "$2" = "$LBRIDGE" ] || return 1
 	case "$LBRIDGE" in brwifi*|'') return 1 ;; esac
 	[ "$1" != "$TRUNK" ] || return 1		# the Wi-Fi trunk port stays a trunk
@@ -450,7 +450,7 @@ verdict() {
 			VERDICT="latched off by the BPDU guard (rc-service gt-be98-lan restart clears it)"; return
 		fi
 		if protected "$1" && ! lan_port_ok "$1" "$2" && ! vport_ok "$1" "$2"; then
-			VERDICT="protected port: never bridged except a LAN_PORTS port in $LBRIDGE or a VLAN jack (rnr2, rnr3) in its native VLAN's network bridge"; return
+			VERDICT="protected port: never bridged except a LAN_PORTS port in $LBRIDGE or a VLAN jack (rnr2..rnr6) in its native VLAN's network bridge"; return
 		fi
 		if station "$1" && ! repeater_of "$1" "$2"; then
 			VERDICT="a Wi-Fi station: never bridged (a repeater only into its own repeated bridge)"; return
@@ -650,7 +650,7 @@ guard_locked() {
 			port) ;;
 			*) continue ;;
 			esac
-			case "$p" in rnr[023]) ;; *) continue ;; esac
+			case "$p" in rnr0|rnr[2-6]) ;; *) continue ;; esac
 			n=0
 			[ -r "$LAN_TRIPPED" ] && while read -r l _; do [ "$l" = "$p" ] && n=1; done < "$LAN_TRIPPED"
 			[ $n = 1 ] && continue
@@ -685,6 +685,9 @@ bh_ruleset() {
 		counter loop_rnr1 { }
 		counter loop_rnr2 { }
 		counter loop_rnr3 { }
+		counter loop_rnr4 { }
+		counter loop_rnr5 { }
+		counter loop_rnr6 { }
 		counter loop_other { }
 		chain pre {
 			type filter hook prerouting priority -300; policy accept;
@@ -692,6 +695,9 @@ bh_ruleset() {
 			ether saddr $1 iifname "rnr1.*" counter name loop_rnr1 drop
 			ether saddr $1 iifname "rnr2" counter name loop_rnr2 drop
 			ether saddr $1 iifname "rnr3" counter name loop_rnr3 drop
+			ether saddr $1 iifname "rnr4" counter name loop_rnr4 drop
+			ether saddr $1 iifname "rnr5" counter name loop_rnr5 drop
+			ether saddr $1 iifname "rnr6" counter name loop_rnr6 drop
 			ether saddr $1 iifname "rnr0*" counter name loop_rnr0 drop
 			ether saddr $1 counter name loop_other drop
 		}
@@ -712,11 +718,11 @@ bh_counts() {
 	done
 	set +f
 }
-# a loop came back on $1 (rnr1, rnr2, rnr3 or other): the jack(s) latched
+# a loop came back on $1 (rnr1, rnr2..rnr6 or other): the jack(s) latched
 bh_latch() {
 	local w jv= v n f x att=
 	case "$1" in
-	rnr0|rnr2|rnr3)
+	rnr0|rnr[2-6])
 		f=0; [ -r "$LAN_TRIPPED" ] && while read -r x _; do [ "$x" = "$1" ] && f=1; done < "$LAN_TRIPPED"
 		[ $f = 1 ] || echo "$1" >> "$LAN_TRIPPED"
 		TRIP_LIST="${TRIP_LIST:-$NL}$1$NL"
@@ -875,7 +881,7 @@ selftest() {
 	# VLAN jacks: <expect> <port> <bridge> <native of the port's profile> <l2 vid> <l2 trunk> <trunk>
 	L2_STATE=$(mktemp -d)
 	vcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=$7; VLANS=${VCV:-}; VN_rnr1= VN_rnr2= VN_rnr3=
+		LPORTS=; LBRIDGE=br-lan; TRUNK=$7; VLANS=${VCV:-}; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=
 		case "$2" in *.*) ;; *) eval "VN_$2=\$4" ;; esac
 		rm -f "$L2_STATE"/*
 		[ -n "$5" ] && printf 'trunk %s\nvid %s\nmade_bridge 1\nmade_vlan 1\nuser lan\n' "$6" "$5" > "$L2_STATE/$3"
@@ -896,6 +902,12 @@ selftest() {
 	vcheck detach rnr0 brwifi1  921 921 rnr1 rnr1	# ... not even when rnr1 is the trunk
 	vcheck detach rnr2 brwifi1  921 921 rnr2 rnr2	# the trunk port itself
 	vcheck keep   rnr3 brwifi7  30  30  rnr0 rnr0	# rnr3 (a direct jack)
+	# the RT-BE86U's jacks labelled 3..1 (rnr4..rnr6): bare ports like rnr3
+	vcheck keep   rnr4 brwifi100001 10 10 rnr0 rnr0	# jack 3 in the client bridge's network
+	vcheck keep   rnr6 brwifi100001 10 10 rnr0 rnr0	# jack 1
+	vcheck detach rnr5 brwifi100001 "" 10 rnr0 rnr0	# control: no profile
+	vcheck detach rnr5 brwifi100001 11 10 rnr0 rnr0	# the bridge carries another VLAN
+	vcheck detach rnr7 brwifi100001 10 10 rnr0 rnr0	# no rnr7 on any board
 	vcheck detach eth0 brwifi1  921 921 rnr0 rnr0	# the USB lifeline, never
 	# a jack latched by the BPDU guard: never a bridge port, profile or not
 	TRIP_LIST="${NL}rnr2$NL"
@@ -915,7 +927,7 @@ selftest() {
 	VCV="brwifi7:921" vcheck keep   rnr2     brwifi100003 930 930 rnr0 rnr0	# a bare jack (rnr2) native 930 in it
 	# the 2.5G jacks of VLAN V (rnr1.<V>): <expect> <port> <bridge> <l2 vid> <l2 trunk> <trunk> <l2 wired members>
 	jcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=$6; VLANS=; VN_rnr1= VN_rnr2= VN_rnr3=
+		LPORTS=; LBRIDGE=br-lan; TRUNK=$6; VLANS=; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=
 		rm -f "$L2_STATE"/*
 		if [ -n "$4" ]; then
 			printf 'trunk %s\nvid %s\nmade_bridge 1\nmade_vlan 1\nuser lan\n' "$5" "$4" > "$L2_STATE/$3"
@@ -994,7 +1006,7 @@ selftest() {
 	GW_VIDS=' '
 	# rule 7, the mesh backhaul: <expect> <port> <bridge> <its l2 state, printf format> <trunk> <WIFI_VLANS> <backhaul ifname>
 	mcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=$5; VLANS=$6; BHIF=$7; VN_rnr1= VN_rnr2= VN_rnr3=
+		LPORTS=; LBRIDGE=br-lan; TRUNK=$5; VLANS=$6; BHIF=$7; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=
 		rm -f "$L2_STATE"/* 2>/dev/null
 		[ -n "$4" ] && printf "$4" > "$L2_STATE/$3"
 		load_lists; verdict "$2" "$3"; c=$VERDICT; [ "$c" = keep ] || c=detach
@@ -1044,7 +1056,7 @@ selftest() {
 	# [RT-BE86U, owner 2026-12-07] a mesh leaf's rnr0 as its LAN trunk (the third exception):
 	# <expect> <port> <bridge> <its gt-be98-l2 state> <R0LAN> <VN_rnr0> [latched port]
 	lcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=${LT:-bhs}; VLANS=; BHIF=; VN_rnr1= VN_rnr2= VN_rnr3=; R0LAN=$5 VN_rnr0=$6
+		LPORTS=; LBRIDGE=br-lan; TRUNK=${LT:-bhs}; VLANS=; BHIF=; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=; R0LAN=$5 VN_rnr0=$6
 		TRIP_LIST="$NL${7:+$7$NL}"
 		rm -f "$L2_STATE"/* 2>/dev/null; [ -n "$4" ] && printf "$4" > "$L2_STATE/$3"
 		load_lists; verdict "$2" "$3"; c=$VERDICT; [ "$c" = keep ] || c=detach

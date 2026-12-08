@@ -32,7 +32,8 @@
 #     unloaded, which holds the RTL8372 in reset). VLAN 1 is never a jack's (bare rnr1: LAN_PORTS=rnr1, the
 #     routed LAN, which writes 4=1 5=1 6=1 7=1 and is refused together with
 #     an enabled jack profile).
-#   - the bare ports rnr2, rnr3: LAN_PORT_<port>="native=<vid> tagged=none",
+#   - the bare ports (GT-BE98: rnr2, rnr3; RT-BE86U: rnr3..rnr6 = the
+#     jacks labelled 4..1): LAN_PORT_<port>="native=<vid> tagged=none",
 #     the port itself in the bridge (tagged=none only: a bare port carries
 #     its native VLAN alone).
 #   - rnr0 on a MESH LEAF only (owner 2026-12-07, the RT-BE86U bridge box:
@@ -244,7 +245,14 @@ profile_parse() {
 	[ $n -le $JACK_TAGGED_MAX ] || { P_ERR="$1: $n tagged VLANs refused (at most $JACK_TAGGED_MAX per jack)"; P_NATIVE= P_TAGGED=; return 1; }
 }
 
-# the VLAN-jack profiles of the bare ports (rnr2, rnr3) into VPORTS and
+# the bare Runner ports a VLAN-jack profile may name: the GT-BE98's rnr2,
+# rnr3 (rnr1 is its RTL8372 uplink); the RT-BE86U's rnr3..rnr6 (its jacks
+# labelled 4..1, no rnr1/rnr2). A board without a port simply has no such
+# netdev: its profile is skipped at apply ("no such interface").
+BARE_PORTS="rnr2 rnr3 rnr4 rnr5 rnr6"
+
+# the VLAN-jack profiles of the bare ports (GT-BE98 rnr2, rnr3; RT-BE86U
+# rnr3..rnr6; a profile on a port the board lacks: skipped at apply) into VPORTS and
 # VNATIVE_<port>; an empty or enabled=0 profile is no jack. tagged=none only.
 # rnr1 is the RTL8372's uplink: its four jacks are jacks_conf's.
 vports_conf() {
@@ -252,7 +260,7 @@ vports_conf() {
 	VPORTS=
 	t=$(wifi_trunk)
 	R0_NATIVE= R0_TAGGED= R0_ON=
-	for p in rnr0 rnr2 rnr3; do
+	for p in rnr0 $BARE_PORTS; do
 		if [ "$p" = rnr0 ]; then
 			rnr0_conf || return 1
 			[ -n "$R0_NATIVE" ] || continue
@@ -483,8 +491,8 @@ load_conf() {
 	for p in $LAN_PORTS; do
 		case "$p" in
 		rnr0) eerror "rnr0 is the uplink and management port: never a LAN port"; return 1 ;;
-		rnr[1-3]) ;;
-		*) eerror "LAN port '$p' refused: rnr1, rnr2 or rnr3 only"; return 1 ;;
+		rnr[1-6]) ;;
+		*) eerror "LAN port '$p' refused: rnr1..rnr6 only"; return 1 ;;
 		esac
 		[ "$p" != "$t" ] || { eerror "$p is the Wi-Fi trunk port (WIFI_TRUNK): refused"; return 1; }
 		case " $VPORTS " in *" $p "*) eerror "$p has a VLAN profile (LAN_PORT_$p) and is in LAN_PORTS: one or the other"; return 1 ;; esac
@@ -832,7 +840,7 @@ iface_wait() {
 	[ -e "/sys/class/net/$1" ]
 }
 
-# (re)apply the VLAN jacks: the bare ports of VPORTS (rnr2, rnr3) each in
+# (re)apply the VLAN jacks: the bare ports of VPORTS (rnr2..rnr6) each in
 # the bridge of its native VLAN's network; the 2.5G jacks of JACKS: the
 # switch first (jack_profiles: each jack's native VLAN V and its tagged
 # VLANs, all tagged on rnr1, the others off; then the latch, jack_block),

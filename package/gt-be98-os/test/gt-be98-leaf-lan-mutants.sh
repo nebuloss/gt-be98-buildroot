@@ -49,6 +49,11 @@ mutant "netguard: rnr0.<vid> admitted without the applied role" $NG gt-be98-lan-
 mutant "netguard: bare rnr0 admitted without the applied role" $NG gt-be98-lan-test.sh 's/rnr0) \[ -n "${R0LAN:-}" \] || return 1 ;; \*) return 1 ;; esac	# bare rnr1/rnr0) ;; *) return 1 ;; esac	# bare rnr1/'
 mutant "netguard: a latched rnr0 keeps its rnr0.<vid>" $NG gt-be98-lan-test.sh 's/if \[ "${1%%.\*}" = rnr0 \] \&\& tripped rnr0; then/if false; then/'
 mutant "netguard: the role read without a leaf uplink" $NG gt-be98-lan-test.sh 's/	if \[ "$TRUNK" = bhs \] \&\& \[ -r "$LAN_APPLIED" \]; then/	if [ -r "$LAN_APPLIED" ]; then/'
-mutant "netguard: the backhaul loop guard does not latch rnr0" $NG gt-be98-lan-test.sh 's/	rnr0|rnr2|rnr3)$/	rnr2|rnr3)/'
+mutant "netguard: the backhaul loop guard does not latch rnr0" $NG gt-be98-lan-test.sh 's/	rnr0|rnr\[2-6\])$/	rnr[2-6])/'
+# the RT-BE86U's jacks 3..1 (rnr4..rnr6), bare ports like rnr3 (2026-12-08)
+mutant "lan: rnr4..rnr6 no profile ports" $LAN gt-be98-lan-test.sh 's/^BARE_PORTS="rnr2 rnr3 rnr4 rnr5 rnr6"$/BARE_PORTS="rnr2 rnr3"/'
+mutant "netguard: rnr4..rnr6 never VLAN jacks" $NG gt-be98-lan-test.sh 's/case "$1" in rnr\[2-6\]) ;; rnr0)/case "$1" in rnr[23]) ;; rnr0)/'
+mutant "netguard: rnr4..rnr6 profiles not read" $NG gt-be98-lan-test.sh 's/	for p in rnr2 rnr3 rnr4 rnr5 rnr6; do$/	for p in rnr2 rnr3; do/'
+mutant "l2: rnr4..rnr6 refused as wired members" $L2 gt-be98-l2-test.sh 's/case "$1" in rnr\[1-6\]) return 0 ;;/case "$1" in rnr[1-3]) return 0 ;;/'
 echo "leaf LAN (rnr0) mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
