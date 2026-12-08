@@ -313,7 +313,18 @@ wifi_loaded() { grep -q '^bca_pcie_ipc ' /proc/modules; }
 # line reloads the module (start: unloaded first; reload: stop + start).
 KO_SINGLE=${GT_BE98_WIFI_KO_SINGLE:-/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko}
 SYSMOD=${GT_BE98_SYSMODULE:-/sys/module}
-ko_mlo_wanted() { grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null; }
+# [KO-LIST-PATH] the network list's path BEFORE apply_hostapd's ap_override has run: start and reload
+# decide the module build (ko_mismatch / ko_for_list) and the MLO member set (mlo_members_want) first,
+# when WIFI_NETWORKS is still unset in a fresh service run (the web UI writes it to the -ap file only);
+# reading "${WIFI_NETWORKS:-/dev/null}" there kept the single-radio build loaded for an AP MLD (q623/q624:
+# "MLD: bcawl2 (phy1) and bcawl1 (phy3) are not on one wiphy", every radio refused).
+WIFI_AP_CONF=${GT_BE98_WIFI_AP_CONF:-/etc/conf.d/gt-be98-wifi-ap}
+wifi_networks_path() {
+	local n=${WIFI_NETWORKS:-}
+	[ -n "$n" ] || n=$(sed -n 's/^WIFI_NETWORKS="\{0,1\}\([A-Za-z0-9/_.-]*\)"\{0,1\}$/\1/p' "$WIFI_AP_CONF" 2>/dev/null | tail -n1)
+	echo "$n"
+}
+ko_mlo_wanted() { local n; n=$(wifi_networks_path); [ -n "$n" ] && grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "$n" 2>/dev/null; }
 # the module file the list wants ("" = modprobe, the image's own build)
 ko_for_list() {
 	if bench_sta_mlo; then echo "$WIFI_BENCH_STA_MLO"; return 0; fi
@@ -348,7 +359,7 @@ ko_mismatch() {
 
 # the web UI's settings (parsed, not sourced); WIFI_TRUNK defaults to rnr0
 ap_override() {
-	local f=/etc/conf.d/gt-be98-wifi-ap t
+	local f=$WIFI_AP_CONF t
 	[ -f "$f" ] || return 0
 	HOSTAPD_CONFS=$(sed -n 's/^HOSTAPD_CONFS="\([^"$`\;]*\)"$/\1/p' "$f" | tail -n1)
 	WIFI_BRIDGES=$(sed -n 's/^WIFI_BRIDGES="\([A-Za-z0-9 ]*\)"$/\1/p' "$f" | tail -n1)
@@ -1800,14 +1811,15 @@ MLO_MEMBERS_FILE=${MLO_MEMBERS_FILE:-/lib/firmware/brcm/bca/GT-BE98-mlo.txt}
 # radios, so it cannot run before the load): a network the generator then
 # refuses leaves a 3-member load with no 2.4 GHz link (warned by it, -G)
 mlo_members_want() {
-	[ -n "${WIFI_NETWORKS:-}" ] && [ -f "$WIFI_NETWORKS" ] || { echo 2; return; }
+	local n; n=$(wifi_networks_path)	# [KO-LIST-PATH]
+	[ -n "$n" ] && [ -f "$n" ] || { echo 2; return; }
 	awk '
 		function flush() { if (inn && ma && m2) f = 1 }
 		{ sub(/\r$/, ""); k = $0; sub(/=.*/, "", k); gsub(/[ \t]/, "", k); v = $0; sub(/^[^=]*=/, "", v); gsub(/[ \t]/, "", v) }
 		k == "network" || k == "radio" || k == "station" || k == "backhaul" { flush(); inn = (k == "network"); ma = 0; m2 = 0; next }
 		inn && k == "mld_ap" { ma = (v == "1") }
 		inn && k == "mld_2g" { m2 = (v == "1") }
-		END { flush(); print (f ? 3 : 2) }' "$WIFI_NETWORKS"
+		END { flush(); print (f ? 3 : 2) }' "$n"
 }
 # before a module load: the driver's member file for the wanted set, and the
 # record of what this load runs with ($STATE/mlo.members)

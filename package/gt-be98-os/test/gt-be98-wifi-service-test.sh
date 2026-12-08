@@ -1253,6 +1253,18 @@ check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprob
 	"0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
 : > "$T/modlog"; rc reload
 check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+# [KO-LIST-PATH] as on the box: WIFI_NETWORKS only in the -ap file (the web UI's), unset in each fresh service run
+# (start/reload decide the build before apply_hostapd's ap_override has read it): q623/q624 kept the single build.
+# Scored on the module calls only (this minimal -ap file resets the harness's other -ap settings: rc 2 is not under test)
+SAVE_NETS=$WIFI_NETWORKS; printf 'WIFI_NETWORKS="%s"\n' "$T/nets" > "$T/ap-conf"; WIFI_AP_CONF="$T/ap-conf"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; unset WIFI_NETWORKS; : > "$T/modlog"; rc reload
+check "KO-LIST-PATH: no AP MLD, list path only in the -ap file: the single-radio build loaded" "rmmod bca_pcie_ipc|insmod $KO_SINGLE|" "$(tr '\n' '|' < "$T/modlog")"
+mlo_nets > "$T/nets"; unset WIFI_NETWORKS; : > "$T/modlog"; rc reload
+check "KO-LIST-PATH: an AP MLD added, list path only in the -ap file: reloaded as the MLO build (modprobe)" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|" "$(tr '\n' '|' < "$T/modlog")"
+unset WIFI_NETWORKS; check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (2 for mld_ap=1 without mld_2g)" "2" "$(mlo_members_want)"
+mlo_nets | sed 's/^mld_ap=1$/mld_ap=1\nmld_2g=1/' > "$T/nets"; unset WIFI_NETWORKS
+check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (3 with mld_2g=1)" "3" "$(mlo_members_want)"
+WIFI_NETWORKS=$SAVE_NETS; WIFI_AP_CONF=/nonexistent/gt-be98-wifi-ap
 rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
 check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
 # [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W
