@@ -330,9 +330,17 @@
 #                                   radio of bands=); its bridge is its
 #                                   network's (vlan=, -L), else brwifiID
 #     ssid=...                      1-32 bytes
-#     security=open|owe|open-owe|psk2|psk2sae|sae|wpa2-eap|wpa3-eap|wpa2-wpa3-eap
+#     security=open|owe|open-owe|psk2|psk2sae|sae|sae-ext|sae-ext-only|wpa2-eap|wpa3-eap|wpa2-wpa3-eap
 #                                   open-owe: open on 2.4/5 GHz, OWE on 6 GHz;
 #                                   psk2sae: WPA2/WPA3, pure SAE on 6 GHz;
+#                                   sae-ext: WPA3 for Wi-Fi 7 clients too:
+#                                   SAE and SAE-EXT-KEY (AKM 24), CCMP and
+#                                   GCMP-256, H2E only, groups 19 20 (open-
+#                                   wifi docs/MLO-SEC-2026-12-08.md);
+#                                   sae-ext-only: SAE-EXT-KEY alone, GCMP-256
+#                                   data and group cipher, BIP-GMAC-256
+#                                   management protection (Wi-Fi 7 clients
+#                                   only);
 #                                   *-eap: Enterprise (802.1X, external RADIUS):
 #                                   wpa2-eap WPA-EAP; wpa3-eap WPA-EAP-SHA256,
 #                                   PMF required; wpa2-wpa3-eap both, PMF
@@ -469,7 +477,11 @@
 #                                   clients off the MLD); plan line "mld".
 #                                   Refused (with -S: the network skipped)
 #                                   without the MLO build (-M), unless
-#                                   security=sae (WPA3-Personal: PMF required),
+#                                   security=sae, sae-ext, sae-ext-only,
+#                                   psk2sae or owe (MLO-SEC: every link the
+#                                   network's security; psk2sae's 6 GHz link
+#                                   is SAE as on any 6 GHz BSS and its SAE is
+#                                   H2E only; owe without PMKSA caching),
 #                                   without bands 6g and 5gh, with wds=1,
 #                                   hidden=1, a schedule, repeated=/routed=, a
 #                                   second MLO network; and while radio 6g
@@ -816,7 +828,8 @@ live_chans() {
 features() {
 	cat <<-'EOF'
 	# gt-be98-wifi-gen features: <what> <values>
-	security open owe open-owe psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap
+	security open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap
+	mlo_security sae sae-ext sae-ext-only psk2sae owe
 	max_clients 1 2007
 	width 2g 20 40
 	width 5gl 20 40 80 160
@@ -992,6 +1005,10 @@ function lastbyte(a,    o) { parsemac(a, o); return o[5] }
 function printable(s) { return s ~ /^[ -~]*$/ }
 function ishex64(s) { return length(s) == 64 && s ~ /^[0-9A-Fa-f]+$/ }
 function iseap(s) { return s == "wpa2-eap" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" }
+# [MLO-SEC] an SAE-only family mode (WPA3-Personal, PMF required)
+function issae(s) { return s == "sae" || s == "sae-ext" || s == "sae-ext-only" }
+# [MLO-SEC] a security mode an MLO network may carry (mldcheck)
+function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" }
 function isport(s) { return isnum(s) && s + 0 >= 1 && s + 0 <= 65535 }
 # a unicast IP literal (auth_server_addr takes no host name)
 function isip(s,    p, n, i, c) {
@@ -1250,7 +1267,10 @@ function schedon(s, dow, mn,    w, n, i, wd, prev) {
 # the setting to change. Radio settings are read as listed (before defaults)
 function mldcheck(i, tag,    b, li, n, j, ch, w) {
 	if (!mlocap) { nerrf(i, tag ": mld_ap=1 needs the MLO build of the Wi-Fi driver (one multi-radio wiphy: the 5 GHz-high and 6 GHz radios on one wiphy); this image runs the single-radio build"); return }
-	if (sec[i] != "sae") { nerrf(i, tag ": mld_ap=1 needs security=sae (WPA3-Personal: PMF required, H2E); Wi-Fi 7 multi-link is offered on WPA3 only"); return }
+	# [MLO-SEC] the security modes a multi-link device carries (header security=, mld_ap=):
+	# WPA3-Personal (sae, sae-ext, sae-ext-only), WPA2/WPA3 transition (psk2sae: its MLD links
+	# SAE H2E only, WPA2 clients join one link) and OWE; never open, WPA2-only or Enterprise
+	if (!mldsecok(sec[i])) { nerrf(i, tag ": mld_ap=1 needs security=sae, sae-ext, sae-ext-only, psk2sae or owe (Wi-Fi 7 multi-link is offered on WPA3-Personal, the WPA2/WPA3 transition and OWE; security=" sec[i] " is not)"); return }
 	if (!((i, "6g") in hasb) || !((i, "5gh") in hasb)) { nerrf(i, tag ": mld_ap=1 needs bands 6g and 5gh (the multi-link device: the 6 GHz link and the 5 GHz-high link)"); return }
 	if (wds[i]) { nerrf(i, tag ": mld_ap=1 refused with wds=1 (4-address clients on a multi-link device are not offered)"); return }
 	if (rep[i] || rtd[i] != "") { nerrf(i, tag ": mld_ap=1 needs a vlan= network (not repeated or routed)"); return }
@@ -1555,7 +1575,7 @@ END {
 		} else if (s == "psk2") {
 			if (!((printable(pass[i]) && length(pass[i]) >= 8 && length(pass[i]) <= 63) || ishex64(pass[i])))
 				nerrf(i, tag ": the WPA2 passphrase must be 8-63 printable ASCII characters, or 64 hex digits")
-		} else if (s == "psk2sae" || s == "sae") {
+		} else if (s == "psk2sae" || issae(s)) {
 			if (!(printable(pass[i]) && length(pass[i]) >= 8 && length(pass[i]) <= 63))
 				nerrf(i, tag ": the WPA3 (SAE) passphrase must be 8-63 printable ASCII characters")
 		} else if (iseap(s)) {
@@ -1571,7 +1591,7 @@ END {
 				if (ak[i] == "") ak[i] = rk[i]
 				else if (!secretok(ak[i])) nerrf(i, tag ": radius_acct_secret must be 1-128 printable ASCII characters, no leading/trailing space")
 			}
-		} else nerrf(i, tag ": security must be open, owe, open-owe, psk2, psk2sae, sae, wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
+		} else nerrf(i, tag ": security must be open, owe, open-owe, psk2, psk2sae, sae, sae-ext, sae-ext-only, wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
 		if (!iseap(s) && nra[i]) nerrf(i, tag ": radius_* only with security wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
 		if (nb[i] == 0) nerrf(i, tag ": no band")
 		# custom addresses (bssid=, bssid.<band>=)
@@ -1591,7 +1611,7 @@ END {
 			else cseen[a] = "network " id " on " b
 		}
 		if (((i, "6g") in hasb) && (s == "open" || s == "psk2" || s == "wpa2-eap"))
-			nerrf(i, tag ": 6 GHz needs WPA3: SAE (sae, psk2sae), OWE (owe, open-owe) or WPA3-Enterprise (wpa3-eap, wpa2-wpa3-eap)")
+			nerrf(i, tag ": 6 GHz needs WPA3: SAE (sae, sae-ext, sae-ext-only, psk2sae), OWE (owe, open-owe) or WPA3-Enterprise (wpa3-eap, wpa2-wpa3-eap)")
 		# WPS (wps=1): WPA2-Personal or WPA2/WPA3 transition only, never hidden,
 		# never a 6 GHz-only network (header)
 		if (wps[i]) {
@@ -1662,11 +1682,12 @@ END {
 				b = (n == 1) ? "6g" : "5gh"; m = 0
 				for (j = 1; j <= nnet; j++) if (!(j in bad) && !bh[j] && ((j, b) in hasb)) m++
 				if (m) continue
-				newnet(n == 1 ? MLPH6 : MLPH5); mlph[ci] = 1; hid[ci] = 1; sec[ci] = "sae"; pass[ci] = pass[mldi]
+				# [MLO-SEC] the placeholder: SAE (for an OWE network OWE, which takes no passphrase)
+				newnet(n == 1 ? MLPH6 : MLPH5); mlph[ci] = 1; hid[ci] = 1; sec[ci] = (sec[mldi] == "owe") ? "owe" : "sae"; pass[ci] = pass[mldi]
 				ssid[ci] = "gt-be98-mlo-" b; vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; nb[ci] = 1; hasb[ci, b] = 1
 			}
 		}
-		newnet(MLDID); mlk[ci] = 1; mlkof = mldi; sec[ci] = "sae"; pass[ci] = pass[mldi]; ssid[ci] = ssid[mldi]
+		newnet(MLDID); mlk[ci] = 1; mlkof = mldi; sec[ci] = sec[mldi]; pass[ci] = pass[mldi]; ssid[ci] = ssid[mldi]
 		vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; iso[ci] = iso[mldi]; maxc[ci] = maxc[mldi]
 		nb[ci] = 2; hasb[ci, "6g"] = 1; hasb[ci, "5gh"] = 1; mldk = ci
 	}
@@ -2290,7 +2311,10 @@ END {
 			else if (s == "open-owe") s = "open"
 			if (s == "open") print "wpa=0" > f
 			else {
-				print "wpa=2" > f; print "rsn_pairwise=CCMP" > f
+				# [MLO-SEC] sae-ext: GCMP-256 for the SAE-EXT-KEY (Wi-Fi 7) clients beside CCMP; the
+				# firmware renders the pairwise list from these (ap_algos_from_crypto: GCMP-256 then
+				# CCMP, the order hostapd writes); sae-ext-only: GCMP-256 alone (group cipher GCMP-256)
+				print "wpa=2" > f; print "rsn_pairwise=" (s == "sae-ext" ? "CCMP GCMP-256" : s == "sae-ext-only" ? "GCMP-256" : "CCMP") > f
 				if (s == "owe") {
 					print "wpa_key_mgmt=OWE" > f; print "ieee80211w=2" > f
 					# no PMKSA caching on OWE: the firmware composes the association
@@ -2303,11 +2327,19 @@ END {
 				else if (s == "wpa2-eap") print "wpa_key_mgmt=WPA-EAP" > f
 				else if (s == "wpa2-wpa3-eap") { print "wpa_key_mgmt=WPA-EAP WPA-EAP-SHA256" > f; print "ieee80211w=1" > f }
 				else if (s == "wpa3-eap") { print "wpa_key_mgmt=WPA-EAP-SHA256" > f; print "ieee80211w=2" > f }
-				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK SAE" > f; print "ieee80211w=1" > f; print "sae_pwe=2" > f }
+				# [MLO-SEC] the SAE of an MLD link is H2E only (as sae below): sae_pwe=1 there
+				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK SAE" > f; print "ieee80211w=1" > f; print "sae_pwe=" (mlk[i] ? 1 : 2) > f }
+				# [MLO-SEC] SAE-EXT-KEY (AKM 24, 802.11-2024 12.4): H2E only; groups 19 (P-256) and
+				# 20 (P-384), whose longer key the AKM exists for; the driver maps AKM 24 to the
+				# firmware wpa_auth bit 23 (bca_cfg80211_ap_crypto.c AP AKM table)
+				else if (s == "sae-ext") { print "wpa_key_mgmt=SAE SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f }
+				# sae-ext-only: BIP-GMAC-256 as the group-management cipher (the driver stamps it as the
+				# firmware `bip`, so the beacon RSN element names it as M3 of hostapd does)
+				else if (s == "sae-ext-only") { print "wpa_key_mgmt=SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
 				else { print "wpa_key_mgmt=SAE" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i]) ? 1 : 2) > f }
 				# beacon protection (-B: the driver advertises it): SAE and
 				# OWE BSSes, PMF on in each (stock: bcnprot 1 on SAE, 0 on WPA2)
-				if ((b in bpok) && (s == "sae" || s == "psk2sae" || s == "owe")) print "beacon_prot=1" > f
+				if ((b in bpok) && (issae(s) || s == "psk2sae" || s == "owe")) print "beacon_prot=1" > f
 				if (iseap(s)) {
 					# 802.1X: hostapd is the authenticator, the EAP
 					# conversation is relayed to the RADIUS server

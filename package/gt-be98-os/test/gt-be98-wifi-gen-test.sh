@@ -1148,7 +1148,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
 check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
-check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap" \
+check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap" \
 	"$(sed -n 's/^security //p' "$T/feat")"
 # the manifest both ways: every band x width the generator accepts on the
 # band's default channel is listed by -F, and nothing else
@@ -2097,7 +2097,9 @@ check "single-radio build (-M 0), 6g 1: fils_discovery_max_interval=20 on 6 GHz 
 # the refusals (each names the setting)
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m2"; rm -f "$T/slots"; gen "$T/m2" -c
 check "MLO refuse: the single-radio build (no -M, no shared wiphy)" "1 yes" "$? $(grep -qF 'needs the MLO build' "$T/err" && echo yes || echo no)"
-{ mlo_radios; mlo_net 1 Home psk2sae "2g 5gl 5gh 6g"; } > "$T/m3"; mlo_refuse "$T/m3" "needs security=sae"
+# [MLO-SEC] WPA2-only, open and Enterprise are refused; sae, sae-ext, sae-ext-only, psk2sae and owe are not (below)
+{ mlo_radios; mlo_net 1 Home psk2 "2g 5gl 5gh 6g"; } > "$T/m3"; mlo_refuse "$T/m3" "needs security=sae, sae-ext, sae-ext-only, psk2sae or owe"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=open\nbands=2g 5gl 5gh\nvlan=921\nmld_ap=1\n'; } > "$T/m3o"; mlo_refuse "$T/m3o" "needs security=sae, sae-ext"
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 6g"; } > "$T/m4"; mlo_refuse "$T/m4" "needs bands 6g and 5gh"
 { printf 'country=FR\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=auto\nwidth=80\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m5"; mlo_refuse "$T/m5" "radio 5gh channel=auto"
 { printf 'country=US\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=100\nwidth=80\nzwdfs=1\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m6"; mlo_refuse "$T/m6" "radio 5gh zwdfs=1"
@@ -2144,10 +2146,34 @@ check "MLO build: monitor=1 on 2g (not a member, MLO-TWO-MEMBERS) accepted" 0 $?
 { printf 'country=FR\nradio=6g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/k5"; rm -f "$T/slots"; gen "$T/k5" -c -M 0
 check "single-radio build (-M 0): monitor=1 on 6g accepted" 0 $?
 # -S (the service): a refused MLO network is skipped, every other network and radio still rendered
-{ mlo_radios; mlo_net 1 Home psk2sae "2g 5gh 6g"; printf 'network=2\nssid=Guest\nsecurity=sae\npassphrase=password2\nbands=2g 5gh 6g\nvlan=922\n'; } > "$T/m17"
+{ mlo_radios; mlo_net 1 Home psk2 "2g 5gh 6g"; printf 'network=2\nssid=Guest\nsecurity=sae\npassphrase=password2\nbands=2g 5gh 6g\nvlan=922\n'; } > "$T/m17"
 rm -f "$T/slots"; gen "$T/m17" -c -M 1 -S
 check "MLO -S: the refused MLO network skipped, the others rendered, no MLD" "0 yes 1 0" \
 	"$? $(grep -q 'network 1 skipped' "$T/err" && echo yes || echo no) $(grep -c '^skipped 1$' "$T/o/plan") $(grep -c 'mld' "$T/o/plan")"
+# [MLO-SEC] the security modes of an MLO network: every MLD link (and placeholder) carries the network's
+{ mlo_radios; mlo_net 1 Home sae-ext "2g 5gl 5gh 6g"; } > "$T/ms1"; rm -f "$T/slots"; gen "$T/ms1" -c -M 1
+check "MLO-SEC sae-ext: accepted, an MLD" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+check "MLO-SEC sae-ext: both links SAE + SAE-EXT-KEY, CCMP + GCMP-256, PMF required, H2E, groups 19 20" "yes yes yes yes yes yes yes yes yes yes" \
+	"$(has bcawl2-mld0 'wpa_key_mgmt=SAE SAE-EXT-KEY') $(has bcawl1-mld0 'wpa_key_mgmt=SAE SAE-EXT-KEY') $(has bcawl2-mld0 'rsn_pairwise=CCMP GCMP-256') $(has bcawl1-mld0 'rsn_pairwise=CCMP GCMP-256') $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 ieee80211w=2) $(has bcawl2-mld0 sae_pwe=1) $(has bcawl1-mld0 sae_pwe=1) $(has bcawl2-mld0 'sae_groups=19 20') $(has bcawl1-mld0 'sae_groups=19 20')"
+check "MLO-SEC sae-ext: the plain 2.4/5 GHz-low BSSes carry the same mode" "yes yes" "$(has bcawl3 'wpa_key_mgmt=SAE SAE-EXT-KEY') $(has bcawl0 'wpa_key_mgmt=SAE SAE-EXT-KEY')"
+conf_ok "MLO-SEC sae-ext configs"
+{ mlo_radios; mlo_net 1 Home sae-ext-only "5gh 6g"; } > "$T/ms2"; rm -f "$T/slots"; gen "$T/ms2" -c -M 1
+check "MLO-SEC sae-ext-only: accepted; links SAE-EXT-KEY alone, GCMP-256, BIP-GMAC-256" "0 yes yes yes yes yes yes" \
+	"$? $(has bcawl2-mld0 wpa_key_mgmt=SAE-EXT-KEY) $(has bcawl1-mld0 wpa_key_mgmt=SAE-EXT-KEY) $(has bcawl2-mld0 rsn_pairwise=GCMP-256) $(has bcawl1-mld0 rsn_pairwise=GCMP-256) $(has bcawl2-mld0 group_mgmt_cipher=BIP-GMAC-256) $(has bcawl1-mld0 group_mgmt_cipher=BIP-GMAC-256)"
+conf_ok "MLO-SEC sae-ext-only configs"
+{ mlo_radios; mlo_net 1 Home psk2sae "2g 5gh 6g"; } > "$T/ms3"; rm -f "$T/slots"; gen "$T/ms3" -c -M 1
+check "MLO-SEC psk2sae: accepted, an MLD" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+check "MLO-SEC psk2sae: the 6 GHz link SAE, PMF required; the 5 GHz-high link WPA-PSK SAE, PMF optional, H2E" "yes yes yes yes yes" \
+	"$(has bcawl2-mld0 wpa_key_mgmt=SAE) $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 'wpa_key_mgmt=WPA-PSK SAE') $(has bcawl1-mld0 ieee80211w=1) $(has bcawl1-mld0 sae_pwe=1)"
+check "MLO-SEC psk2sae: the plain 2.4 GHz BSS keeps sae_pwe=2" "yes" "$(has bcawl3 sae_pwe=2)"
+conf_ok "MLO-SEC psk2sae configs"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=owe\nbands=2g 5gh 6g\nvlan=921\nmld_ap=1\n'; } > "$T/ms4"; rm -f "$T/slots"; gen "$T/ms4" -c -M 1
+check "MLO-SEC owe: accepted, an MLD; links OWE, PMF required, no PMKSA caching, no passphrase" "0 1 yes yes yes yes yes yes 0" \
+	"$? $(grep -c '^mld mld0 ' "$T/o/plan") $(has bcawl2-mld0 wpa_key_mgmt=OWE) $(has bcawl1-mld0 wpa_key_mgmt=OWE) $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 ieee80211w=2) $(has bcawl2-mld0 disable_pmksa_caching=1) $(has bcawl1-mld0 disable_pmksa_caching=1) $(cat "$T/o/sec-bcawl2-mld0" "$T/o/sec-bcawl1-mld0" | grep -c -E '^wpa_(passphrase|psk)=')"
+check "MLO-SEC owe: the hidden placeholders are OWE" "yes yes" "$(has bcawl2 wpa_key_mgmt=OWE) $(has bcawl1 wpa_key_mgmt=OWE)"
+conf_ok "MLO-SEC owe configs"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=sae-ext\npassphrase=short\nbands=5gh 6g\nvlan=921\nmld_ap=1\n'; } > "$T/ms5"; mlo_refuse "$T/ms5" "passphrase must be 8-63"
+check "MLO-SEC -F: the MLO security list" "mlo_security sae sae-ext sae-ext-only psk2sae owe" "$($SH "$G" -F | grep '^mlo_security ')"
 # -F: the feature follows the driver build
 check "MLO -F: feature mlo 0 without the MLO build, 1 with -M 1" "feature mlo 0|feature mlo 1" \
 	"$($SH "$G" -F | grep '^feature mlo')|$($SH "$G" -M 1 -F | grep '^feature mlo')"
