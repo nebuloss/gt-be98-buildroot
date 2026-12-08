@@ -1205,9 +1205,17 @@ rm -f "$T/slots"; gen "$T/x8"; check "monitor=1 with enabled=0: no monitor" "0 0
 { printf 'radio=2g\nled=0\nradio=6g\nled=1\n'; net 1 a sae password1 2g 1; } > "$T/x9"
 rm -f "$T/slots"; gen "$T/x9"; check "led=0 on 2g (a string \"0\"), led=1 on 6g" "led 2g bcawl3 0|led 6g bcawl2 1" \
 	"$(grep -E '^led (2g|6g) ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "no txpower line by default (auto)" "" "$(grep '^txpower ' "$T/o/plan")"
+# [THERMAL/TXPWR] txpower=auto|1..31 dBm: a plan line per radio with a value
+{ printf 'radio=5gl\ntxpower=20\nradio=6g\ntxpower=auto\nradio=2g\ntxpower=31\n'; net 1 a sae password1 2g 1; } > "$T/xt"
+rm -f "$T/slots"; gen "$T/xt"; check "txpower=20 on 5gl, 31 on 2g, auto on 6g: two plan lines in band order" \
+	"0 txpower 2g bcawl3 31|txpower 5gl bcawl0 20" "$? $(grep '^txpower ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "txpower: nothing in the hostapd configs" "" "$(grep -h txpower "$T"/o/hostapd-*.conf)"
+check "-F: feature txpower 1, range 1 31" "feature txpower 1|txpower 1 31" \
+	"$($SH "$G" -F | grep -E '^(feature )?txpower ' | tr '\n' '|' | sed 's/|$//')"
 rm -f "$T/slots"; gen "$T/x9"; cp "$T/slots.keep" "$T/slots.keep0"; cp "$T/slots" "$T/slots.keep"	# refuse() compares with this state
 for kv in 'radio=6g ax=0' 'radio=2g ax=2' 'radio=5gl be=2' 'radio=5gl twt=x' 'radio=2g zwdfs=1' 'radio=6g zwdfs=1' 'radio=5gl zwdfs=01' \
-	'radio=5gh monitor=yes' 'radio=2g led=2'; do
+	'radio=5gh monitor=yes' 'radio=2g led=2' 'radio=5gl txpower=0' 'radio=5gl txpower=32' 'radio=6g txpower=020' 'radio=2g txpower=max'; do
 	{ printf '%s\n%s\n' "${kv%% *}" "${kv#* }"; net 1 a sae password1 2g 1; } > "$T/r"; refuse "$kv" "$T/r"
 done
 { net 1 a sae password1 2g 1; printf 'twt=1\n'; } > "$T/r"; refuse "network twt=1 (TWT is radio-wide)" "$T/r"

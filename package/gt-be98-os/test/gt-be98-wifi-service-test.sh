@@ -133,6 +133,7 @@ case "$*" in
 "phy "*" interface add "*" type __ap addr "*" radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog"; echo "iw add $5" >> "$FAKE/seq" ;;
 "phy "*" interface add "*" type monitor radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set freq "*) echo "$*" >> "$FAKE/iwlog" ;;
+"dev "*" set txpower "*) echo "$*" >> "$FAKE/iwlog" ;;
 esac
 exit 0
 X
@@ -476,6 +477,20 @@ apply
 check "led=0 on 2g and 6g: WIFI_LEDS_OFF in band order" 'WIFI_LEDS_OFF="bcawl3 bcawl2"' "$(grep -v '^#' "$T/run/gt-be98-wifi/leds")"
 { net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"; apply
 check "led default: none off" 'WIFI_LEDS_OFF=""' "$(grep -v '^#' "$T/run/gt-be98-wifi/leds")"
+# [THERMAL/TXPWR] txpower=N: iw ... set txpower limit N*100 after the start;
+# no longer listed: back to auto, once
+{ printf 'radio=5gh\ntxpower=17\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
+: > "$T/iwlog"; apply
+check "txpower=17 on 5gh: limit 1700 on bcawl1, owned" "0 dev bcawl1 set txpower limit 1700 bcawl1" \
+	"$rc $(grep txpower "$T/iwlog") $(cat "$T/run/gt-be98-wifi/txpower")"
+: > "$T/iwlog"; apply
+check "txpower=17 again: set again (the firmware may have restarted)" "dev bcawl1 set txpower limit 1700" "$(grep txpower "$T/iwlog")"
+{ net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
+: > "$T/iwlog"; apply
+check "txpower dropped: bcawl1 back to auto, none owned" "0 dev bcawl1 set txpower auto " \
+	"$rc $(grep txpower "$T/iwlog") $(cat "$T/run/gt-be98-wifi/txpower")"
+: > "$T/iwlog"; apply
+check "no txpower anywhere: no iw txpower call" "" "$(grep txpower "$T/iwlog")"
 # a monitor alone (no BSS anywhere): the process stops, the monitor is made
 { printf 'radio=5gl\nmonitor=1\n'; printf 'radio=2g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
 : > "$T/iwlog"; apply
