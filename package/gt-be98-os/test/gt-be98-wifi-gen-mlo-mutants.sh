@@ -23,7 +23,8 @@ mutant() {	# name sed-expression: the expression must change the generator
 		echo "killed   $1 ($(grep -c '^FAIL' "$T/log") FAIL)"; killed=$((killed + 1))
 	fi
 }
-mutant "no SAE-only rule" 's/	if (sec\[i\] != "sae") { nerrf(i, tag ": mld_ap=1 needs security=sae/	if (0) { nerrf(i, tag ": mld_ap=1 needs security=sae/'
+mutant "no MLO security rule (MLO-SEC)" 's/	if (!mldsecok(sec\[i\])) { nerrf(i, tag ": mld_ap=1 needs security=sae/	if (0) { nerrf(i, tag ": mld_ap=1 needs security=sae/'
+mutant "MLO security takes psk2 (MLO-SEC)" 's/function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" }/function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "psk2" }/'
 mutant "no MLO-build rule" 's/	if (!mlocap) { nerrf/	if (0) { nerrf/'
 mutant "no member-monitor rule (MLO build)" 's/		if (mlocap \&\& rmon\[b\] \&\& /		if (0 \&\& rmon[b] \&\& /'
 mutant "no weather-block rule" 's/		if (BHI >= 120 \&\& BLO <= 128) { nerrf(i, tag ": mld_ap=1 refused with radio 5gh channel/		if (0) { nerrf(i, tag ": mld_ap=1 refused with radio 5gh channel/'
