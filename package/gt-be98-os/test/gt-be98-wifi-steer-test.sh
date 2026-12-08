@@ -13,10 +13,12 @@
 #       (AKMSuiteSelector=, supp_op_classes=: hostapd's own keys); GET_CONFIG
 #       prints bssid= and the key_mgmt= of the generator's own bss-IF.conf
 #       (hostapd's format: each name followed by a space); BSS_TM_REQ
-#       answers OK. Every command is
+#       answers OK; TRACK_STA_LIST prints $T/hap/IF.track; DENY_ACL
+#       ADD_MAC/DEL_MAC/SHOW/CLEAR edit $T/hap/IF.deny. Every command is
 #       logged to $T/cmds as "IF CMD ...". A BSS with $T/hap/IF.down does
 #       not answer (not running)
 #   iw dev IF station dump               prints $T/iw/IF
+#   iw dev IF survey dump                prints $T/iw/IF.survey
 # Each check is two-way: what must happen, and what must not.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -53,10 +55,19 @@ GET_CONFIG) echo "bssid=$(awk -v i="$ifn" '$1 == "bss" && $3 == i { print $7 }' 
 	km=$(sed -n 's/^wpa_key_mgmt=//p' "$FAKE/run/gt-be98-wifi/gen/bss-$ifn.conf" 2>/dev/null)
 	if [ -n "$km" ]; then echo wpa=2; printf 'key_mgmt='; for k in $km; do printf '%s ' "$k"; done; echo; else echo wpa=0; fi ;;
 BSS_TM_REQ) echo OK ;;
+TRACK_STA_LIST) cat "$FAKE/hap/$ifn.track" 2>/dev/null ;;
+DENY_ACL) dl=$FAKE/hap/$ifn.deny; touch "$dl"
+	case $2 in
+	ADD_MAC) grep -qx "$3" "$dl" || echo "$3" >> "$dl"; echo OK ;;
+	DEL_MAC) grep -vx "$3" "$dl" > "$dl.n"; mv "$dl.n" "$dl"; echo OK ;;
+	SHOW) sed 's/$/ VLAN_ID=0/' "$dl" ;;
+	CLEAR) : > "$dl"; echo OK ;;
+	*) echo FAIL ;;
+	esac ;;
 *) echo "UNKNOWN COMMAND" ;;
 esac
 X
-printf '#!/bin/sh\n[ "$1 $3 $4" = "dev station dump" ] && cat "$FAKE/iw/$2" 2>/dev/null\nexit 0\n' > "$T/bin/iw"
+printf '#!/bin/sh\n[ "$1 $3 $4" = "dev station dump" ] && cat "$FAKE/iw/$2" 2>/dev/null\n[ "$1 $3 $4" = "dev survey dump" ] && cat "$FAKE/iw/$2.survey" 2>/dev/null\nexit 0\n' > "$T/bin/iw"
 # logger -t TAG -- MSG
 printf '#!/bin/sh\nshift 3\necho "$*" >> "$FAKE/log"\n' > "$T/bin/logger"
 chmod +x "$T/bin/"*
@@ -142,9 +153,9 @@ printf 'AKMSuiteSelector=00-0f-ac-8\nsupp_op_classes=51517374\n' > "$T/hap/sta.$
 RXF=1000 FN=0 GON=$A2 ION=$A2
 fill() {	# the station dumps of one sample; F's traffic grows 100 kB per sample
 	RXF=$((RXF + 100000)) FN=$((FN + 1))
-	# J: -59 -63 -62 then -62 (within the hysteresis once counting); K: -59 -66 alternating
-	case $FN in 1) sj=-59 ;; 2) sj=-63 ;; *) sj=${SJV:--62} ;; esac
-	sk=-59; [ $((FN % 2)) = 0 ] && sk=-66
+	# J: -59 -66 -64 then -64 (within the hysteresis once counting, below -62 to start one); K: -59 -68 alternating
+	case $FN in 1) sj=-59 ;; 2) sj=-66 ;; *) sj=${SJV:--64} ;; esac
+	sk=-59; [ $((FN % 2)) = 0 ] && sk=-68
 	{ sta $SA -50 1000 1000; sta $SB -50 1000 1000; sta $SC -68 1000 1000; sta $SX -50 1000 1000
 	  sta $SJ "$sj" 1000 1000; sta $SK "$sk" 1000 1000
 	  [ "$GON" = "$A2" ] && sta $SG -50 1000 1000; [ "$ION" = "$A2" ] && sta $SI -50 1000 1000; } > "$T/iw/$A2"
@@ -162,7 +173,7 @@ check "upgrade: the request (5gl then 6g, hostapd's own bssid_info/op class/chan
 check "upgrade: one STEER line, stable format" "STEER kind=upgrade if=$A2 sta=$SA rssi=-50 n=3 target=$(bid "$A5") excl=- rc=OK" "$(grep "^STEER .*sta=$SA" "$T/log")"
 check "upgrade: the non-BTM station B: no request, one STEER-SKIP no-btm" "0 STEER-SKIP reason=no-btm kind=upgrade if=$A2 sta=$SB rssi=-50 n=3" \
 	"$(reqs $SB) $(grep "sta=$SB" "$T/log")"
-check "upgrade: station C at -68 dBm (below -60): never counted" "0 0" "$(reqs $SC) $(grep -c "sta=$SC" "$T/log")"
+check "upgrade: station C at -68 dBm (below -62): never counted" "0 0" "$(reqs $SC) $(grep -c "sta=$SC" "$T/log")"
 check "steer=0 network 2: its strong BTM station D is never asked" "0 0" "$(grep -c "BSS_TM_REQ $SD" "$T/cmds") $(grep -c "sta=$SD" "$T/log")"
 # capability: the station's band (Supported Operating Classes) and security (AKM)
 want="$A2 BSS_TM_REQ $SG pref=1 abridged=1 valid_int=255 neighbor=$(bid "$A5"),0x0000008f,128,36,9,0301ff0603002a00"
@@ -174,8 +185,8 @@ check "single-band: a 2.4 GHz-only station (classes 81..84, the 130 delimiter sk
 want="$A2 BSS_TM_REQ $SI pref=1 abridged=1 valid_int=255 neighbor=$(bid "$A5"),0x0000008f,128,36,9,0301ff0603002a00"
 check "band: a 2.4 + 5 GHz station (no 6 GHz class) is offered 5 GHz only, 6g excluded as band" \
 	"$want|excl=$I6:band" "$(grep " BSS_TM_REQ $SI" "$T/cmds")|$(grep "^STEER .*sta=$SI" "$T/log" | grep -o 'excl=[^ ]*')"
-check "hysteresis: J at -59 -63 -62 (the count goes on within 5 dB) is asked at the 3rd sample" "1" "$(reqs $SJ)"
-check "hysteresis control: K at -59 -66 -59 (below -65 resets it) is not" "0 0" "$(reqs $SK) $(grep -c "sta=$SK" "$T/log")"
+check "hysteresis: J at -59 -66 -64 (the count goes on within 5 dB of -62) is asked at the 3rd sample" "1" "$(reqs $SJ)"
+check "hysteresis control: K at -59 -68 -59 (below -67 resets it) is not" "0 0" "$(reqs $SK) $(grep -c "sta=$SK" "$T/log")"
 check "assist: weak idle E (5gl): not yet at the 3rd sample (the 1st set its byte baseline)" "0" "$(reqs $SE)"
 GON=$A5	# G follows its request; A, I and J stay where they are
 fill; tick
@@ -214,6 +225,90 @@ check "refused twice: A is never asked again (no request in 6 samples past the c
 check "refused twice control: J, refused once, is asked again once strong (the rule bites at 2, per station)" "1" "$(grep -c " BSS_TM_REQ $SJ" "$T/cmds.a")"
 check "never a disconnect: no DEAUTHENTICATE/DISASSOCIATE/disassoc_imminent anywhere" "0" \
 	"$(cat "$T/cmds" "$T/cmds.a" "$T/log" | grep -ciE 'deauth|disassoc')"
+
+# ---- 2b. load (bsd's bandwidth-utilisation rule): a busy 5gl channel moves
+# the station taking the largest share of the air to a quieter sibling ----
+: > "$T/log"; : > "$T/cmds.a"
+SL1=00:00:5e:00:53:3a SL2=00:00:5e:00:53:3b
+for m in $SL1 $SL2; do echo 000008 > "$T/hap/sta.$m"; echo '[AUTH][ASSOC][AUTHORIZED][MFP]' > "$T/hap/sta.$m.flags"; echo 'AKMSuiteSelector=00-0f-ac-8' > "$T/hap/sta.$m.x"; done
+stl() { sta "$1" "$2" "$3" "$4"; printf '\ttx bitrate:\t%s MBit/s VHT-MCS 9\n' "$5"; }
+SV=0 L1=0 L2=0 BU5=90
+surv() {	# one pass of cumulative channel counters: 5gl busy BU5 %, 2.4 50 %, 6g 10 %
+	SV=$((SV + 5000))
+	for x in "$A2:50" "$A5:$BU5" "$A6:10"; do
+		eval "c=\${CB_${x%%:*}:-0}"; c=$((c + ${x#*:} * 50)); eval "CB_${x%%:*}=$c"
+		printf 'Survey data from %s\n\tfrequency:\t\t\t5180 MHz [in use]\n\tnoise:\t\t\t\t-92 dBm\n\tchannel active time:\t\t%s ms\n\tchannel busy time:\t\t%s ms\n\tchannel receive time:\t\t1 ms\nSurvey data from %s\n\tfrequency:\t\t\t5200 MHz\n\tchannel active time:\t\t77 ms\n\tchannel busy time:\t\t77 ms\n' \
+			"${x%%:*}" "$SV" "$c" "${x%%:*}" > "$T/iw/${x%%:*}.survey"
+	done
+}
+lfill() {	# SL1: 8 Mbit/s at 50 Mbit/s (16 % of the air), SL2: 2 Mbit/s (4 %)
+	fill; surv; L1=$((L1 + 5000000)) L2=$((L2 + 1250000))
+	{ stl $SL1 -55 "$L1" 1000 50.0; stl $SL2 -55 "$L2" 1000 50.0; } >> "$T/iw/$A5"
+}
+for i in 1 2 3; do lfill; tick; cat "$T/cmds" >> "$T/cmds.a"; done
+check "load: no request in the 3 samples that make 2 busy intervals" "0" "$(grep -c " BSS_TM_REQ $SL1" "$T/cmds.a")"
+lfill; tick
+want="$A5 BSS_TM_REQ $SL1 pref=1 abridged=1 valid_int=255 neighbor=$I6,0x0000008f,131,69,14,0301ff neighbor=$(bid "$A2"),0x0000008f,81,1,7,0301fe"
+check "load: the 3rd busy interval (90 %): one request for SL1, 6g (10 %) then 2.4 (50 %)" "$want" "$(grep " BSS_TM_REQ $SL1" "$T/cmds")"
+check "load: the STEER line (util, share of the air)" "STEER kind=load if=$A5 sta=$SL1 rssi=-55 n=3 util=90 air=16 target=$I6 excl=- rc=OK" "$(grep "^STEER kind=load" "$T/log")"
+check "load control: SL2 (4 % of the air) never asked; 2.4 (50 %) and 6g never load-steer" "0 0" \
+	"$(grep -c "BSS_TM_REQ $SL2" "$T/cmds") $(grep -c "kind=load if=$A2\|kind=load if=$A6" "$T/log")"
+: > "$T/cmds.a"; for i in 1 2 3; do lfill; tick; cat "$T/cmds" >> "$T/cmds.a"; done
+check "load: 3 more busy samples: SL1 in its cooldown, said once, no other request" "0 1 0" \
+	"$(grep -c " BSS_TM_REQ $SL1" "$T/cmds.a") $(grep -c "^STEER-SKIP reason=cooldown kind=load if=$A5 sta=$SL1 " "$T/log") $(grep -c "BSS_TM_REQ $SL2" "$T/cmds.a")"
+BU5=60; : > "$T/cmds.a"; l0=$(grep -c . "$T/log")
+for i in 1 2 3 4; do lfill; tick; cat "$T/cmds" >> "$T/cmds.a"; done
+check "load control: 5gl at 60 % (< 80): no load decision" "0" "$(tail -n +$((l0 + 1)) "$T/log" | grep -c 'kind=load')"
+rm -f "$T"/iw/*.survey
+
+# ---- 2c. band steering by silence: 2.4 GHz stays silent to a station heard
+# on 5/6 GHz (DENY_ACL), bounded, with bsd's bounce detection ----
+: > "$T/log"
+HA=00:00:5e:00:53:4a HB=00:00:5e:00:53:4b HC=00:00:5e:00:53:4c HD=00:00:5e:00:53:4d
+hfill() { fill; sta $HC -70 1000 1000 >> "$T/iw/$A2"; [ "${HAON:-}" = 1 ] && sta $HA -50 1000 1000 >> "$T/iw/$A5"; return 0; }
+# A heard on 5gl at -60, 2 s ago; B at -90 (too weak); C heard but associated
+# on 2.4; D heard on 6g with no signal (0: unknown, taken)
+printf '%s 2 -60\n%s 1 -90\n%s 3 -55\n' $HA $HB $HC > "$T/hap/$A5.track"
+printf '%s 4 0\n' $HD > "$T/hap/$A6.track"
+hfill; tick
+check "hold: A and D put on the 2.4 GHz deny list, B (-90) and C (associated) not" "$(srt $HA $HD)" "$(srt $(cat "$T/hap/$A2.deny"))"
+check "hold: the STEER-HOLD lines (signal, where it was heard)" \
+	"STEER-HOLD hold if=$A2 sta=$HA rssi=-60 on=$A5 rc=OK|STEER-HOLD hold if=$A2 sta=$HD rssi=- on=$A6 rc=OK" \
+	"$(grep "^STEER-HOLD hold" "$T/log" | LC_ALL=C sort | tr '\n' '|' | sed 's/|$//')"
+check "hold control: nothing on the 5/6 GHz BSSes' lists, nothing on network 2's 2.4 GHz" "0 0 0" \
+	"$(cat "$T/hap/$A5.deny" "$T/hap/$A6.deny" 2>/dev/null | wc -l | tr -d ' ') $(grep -c "^$B2 DENY_ACL ADD" "$T/cmds") $(grep -c "DENY_ACL ADD_MAC $HC" "$T/cmds")"
+hfill; tick
+check "hold: held stations are not added again" "0" "$(grep -c 'DENY_ACL ADD_MAC' "$T/cmds")"
+HAON=1; hfill; tick
+check "release: A joins 5gl: released (joined), off the list" "1 no" \
+	"$(grep -c "^STEER-HOLD release reason=joined if=$A2 sta=$HA held=10 rc=OK" "$T/log") $(grep -qx $HA "$T/hap/$A2.deny" && echo yes || echo no)"
+check "release control: A associated is never held again" "0" "$(grep -c "DENY_ACL ADD_MAC $HA" "$T/cmds")"
+# hostapd restarted (its list empty): the record goes, D is held again
+: > "$T/hap/$A2.deny"; hfill; tick
+check "hostapd lost the list: D held again (one ADD)" "1 yes" "$(grep -c "DENY_ACL ADD_MAC $HD" "$T/cmds") $(grep -qx $HD "$T/hap/$A2.deny" && echo yes || echo no)"
+# D, still heard, never joins: released after 30 s, held again, released
+# again within 60 s: a bounce, left alone for 180 s
+for i in 1 2 3 4 5 6; do hfill; tick; done
+check "timeout: D released after 30 s (one timeout), held again at once" "1 1" \
+	"$(grep -c "^STEER-HOLD release reason=timeout if=$A2 sta=$HD held=30 " "$T/log") $(grep -qx $HD "$T/hap/$A2.deny" && echo 1 || echo 0)"
+for i in 1 2 3 4 5 6; do hfill; tick; done
+check "bounce: 2nd timeout within 60 s: dwell 180 s, off the list" "2 1 no" \
+	"$(grep -c "release reason=timeout if=$A2 sta=$HD" "$T/log") $(grep -c "^STEER-HOLD dwell if=$A2 sta=$HD bounces=2 " "$T/log") $(grep -qx $HD "$T/hap/$A2.deny" && echo yes || echo no)"
+: > "$T/cmds.a"; for i in 1 2 3 4 5 6; do hfill; tick; cat "$T/cmds" >> "$T/cmds.a"; done
+check "bounce: not held during the dwell" "0" "$(grep -c "DENY_ACL ADD_MAC $HD" "$T/cmds.a")"
+echo "$(( $(cut -d. -f1 "$T/uptime") + 180 )).00 1.00" > "$T/uptime"; hfill; tick
+check "bounce control: held again after the dwell" "1" "$(grep -c "DENY_ACL ADD_MAC $HD" "$T/cmds")"
+: > "$T/hap/$A6.track"; hfill; tick
+check "release: D no longer heard on 5/6 GHz (unseen)" "1 no" \
+	"$(grep -c "^STEER-HOLD release reason=unseen if=$A2 sta=$HD " "$T/log") $(grep -qx $HD "$T/hap/$A2.deny" && echo yes || echo no)"
+check "never a disconnect of an associated station: no DENY_ACL ADD of C; no deauth/disassoc" "0 0" \
+	"$(grep -c "ADD_MAC $HC" "$T/cmds.a" "$T/cmds" | awk -F: '{ s += $2 } END { print s }') $(cat "$T/cmds" "$T/cmds.a" | grep -ciE 'deauth|disassoc')"
+# run: a list left by an instance that died is cleared when run starts
+printf '%s 2 -60\n' $HB > "$T/hap/$A5.track"; echo $HB > "$T/hap/$A2.deny"; echo 1 > "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"
+timeout 10 $SH "$S" run; r=$?
+check "run: a leftover 2.4 GHz deny list is cleared at start (and the run exits: pid file)" "0 1 0" \
+	"$r $(grep -c "^STEER-HOLD clear if=$A2 rc=OK" "$T/log") $(wc -l < "$T/hap/$A2.deny" | tr -d ' ')"
+rm -f "$T/hap/$A5.track" "$T/hap/$A6.track" "$T/run/gt-be98-wifi-steer.pid"
 
 # ---- 3. a BSS leaves the network: its entries are removed from the siblings ----
 : > "$T/log"

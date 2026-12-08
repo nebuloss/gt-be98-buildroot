@@ -957,15 +957,20 @@ conf_ok "ft"
 { net 1 a sae password1 2g 1; printf 'ft=1\n'; } > "$T/fts"
 rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/fts"
 check "ft=1 on sae: refused, naming FT-PSK" "1" "$(grep -c 'network 1: ft=1 (802.11r) needs security=psk2 or psk2sae' "$T/err")"
-# steer=1 (gt-be98-wifi-steer): only with kv=1; the hostapd configs do not
-# change, only the plan's kv line
+# steer=1 (gt-be98-wifi-steer): only with kv=1; the BSS sections do not
+# change: the plan's kv line, and hostapd's station tracking on its radios
 check "-F: feature steer follows KV (0 | 1)" "feature steer 0|feature steer 1" \
 	"$(GT_BE98_KV=0 $SH "$G" -F | grep '^feature steer ')|$($SH "$G" -F | grep '^feature steer ')"
 sed '/^kv=1$/a steer=1' "$T/kv" > "$T/kvs"
 rm -f "$T/slots"; GT_BE98_KV=1 gen "$T/kvs"
 check "KV=1 steer=1: plan line kv 1 1, the same three BSSes, no warning" "0 1 1 1@bcawl3 1@bcawl0 1@bcawl2 0" "$? $(kvp) $(kvl) $(grep -c 'steer' "$T/err")"
-check "KV=1 steer=1: every BSS line (and so every hostapd config) as with steer=0" \
+check "KV=1 steer=1: every BSS line as with steer=0" \
 	"$(grep '^bss ' "$T/plan.kv0" | sed 's#/[^ ]*/##g')" "$(grep '^bss ' "$T/o/plan" | sed 's#/[^ ]*/##g')"
+check "KV=1 steer=1: track_sta_max_num=100 + track_sta_max_age=180 once in each of the 3 radio configs" "3 3" \
+	"$(grep -l '^track_sta_max_num=100$' "$T"/o/hostapd-*.conf | wc -l | tr -d ' ') $(grep -l '^track_sta_max_age=180$' "$T"/o/hostapd-*.conf | wc -l | tr -d ' ')"
+# (no conf_ok: the confcheck builds lack CONFIG_WNM_AP, so kv=1 configs do not parse there)
+rm -f "$T/slots"; GT_BE98_KV=1 gen "$T/kv"
+check "KV=1 steer=0: no station tracking in any config" "0" "$(cat "$T"/o/hostapd-*.conf | grep -c '^track_sta_')"
 rm -f "$T/slots"; GT_BE98_KV=0 gen "$T/kvs"
 check "KV=0 steer=1: dropped with kv=1, said in the same warning, no kv line" "0 1 " \
 	"$? $(grep -c 'network 1: kv=1 ignored: .*steer=1 (client steering) is ignored with it' "$T/err") $(kvp)"
