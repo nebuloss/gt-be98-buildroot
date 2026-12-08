@@ -1,0 +1,212 @@
+# ASUS RT-BE86U (BCM4916, 1 GiB) mainline development OS: the GT-BE98's
+# (gt-be98_mainline_defconfig) for the board RT-BE86U. NOT YET RUN ON THE BOARD.
+# Day-1 scope and procedure: docs/RT-BE86U-DAY1.md. What the board option
+# (BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U) changes:
+#  - post-image.sh: the board dts rt-be86u-mlboot.dts (open-ethernet
+#    tools/mainline-boot), a 128 MB MPM pool, mkbootfs.py --board RT-BE86U
+#    (conf_lx_RT-BE86U and _2666 boot it), NAND=off enforced;
+#  - gt-be98-vendor-firmware: RT-BE86U.nvm instead of GT-BE98.nvm, no 6717a0
+#    firmware, no BCM84891L firmware;
+#  - gt-be98-os: no LED service, WIFI_RADIO_DEVS="5gl=bcawl1" (one radio).
+# The Wi-Fi driver (open-wifi bca_board.c) picks its RT-BE86U table from the
+# device tree's compatible "asus,rt-be86u". The kernel configuration is the
+# GT-BE98's (same SoC). Build with DEFCONFIG=rt-be86u_mainline_defconfig in
+# the local configuration (board/gt-be98-mainline/build.sh), own OUT.
+# Linux 7.2.9 + the open-ethernet patch series, OpenRC, glibc, upstream tools.
+# Build: board/gt-be98-mainline/build.sh (sets the local configuration file).
+# Design, image layout, sizes: board/gt-be98-mainline/README.md.
+
+# --- target ---------------------------------------------------------------------
+BR2_aarch64=y
+BR2_cortex_a53=y
+
+# --- toolchain: Buildroot internal, glibc, default (stable) GCC -----------------
+BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+BR2_KERNEL_HEADERS_AS_KERNEL=y
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_7_1=y
+BR2_SHARED_STATIC_LIBS=y
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_GT_BE98_PATH)/board/gt-be98-mainline/patches"
+BR2_ENABLE_LOCALE_PURGE=y
+BR2_ENABLE_LOCALE_WHITELIST="C en_US"
+BR2_OPTIMIZE_2=y
+BR2_STRIP_strip=y
+# keep the prebuilt web UI byte-identical to its delivery (webui.sha256)
+BR2_STRIP_EXCLUDE_FILES="webui"
+
+# --- system ---------------------------------------------------------------------
+BR2_TARGET_GENERIC_HOSTNAME="rt-be86u"
+BR2_TARGET_GENERIC_ISSUE="RT-BE86U mainline development OS"
+BR2_INIT_OPENRC=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+BR2_SYSTEM_BIN_SH_BASH=y
+# no console login: the box has no accessible UART and root has no password
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_GT_BE98_PATH)/board/gt-be98-mainline/post-image.sh"
+
+# --- kernel: 7.2.9 + kernel-patches/mainline (gt-be98-open-ethernet) -----------
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.2.9"
+BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_GT_BE98_PATH)/board/gt-be98-mainline/linux/linux.config"
+BR2_LINUX_KERNEL_IMAGE=y
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+
+# --- GT-BE98 packages -----------------------------------------------------------
+BR2_PACKAGE_GT_BE98_OS=y
+BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U=y
+BR2_PACKAGE_GT_BE98_OPEN_ETHERNET=y
+# no RTL8372 on the RT-BE86U: its four 2.5G jacks are a 10G-QXGMII quad PHY on
+# SerDes 1 (no driver yet: not day-1 scope)
+# BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RTL8372 is not set
+BR2_PACKAGE_GT_BE98_OPEN_WIFI=y
+# BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH is not set
+BR2_PACKAGE_GT_BE98_VENDOR_FIRMWARE=y
+BR2_PACKAGE_GT_BE98_RESCUE_BUSYBOX=y
+BR2_PACKAGE_GT_BE98_WEBUI=y
+
+# --- base userland (no BusyBox in the rootfs) -------------------------------------
+# BR2_PACKAGE_BUSYBOX is not set
+BR2_PACKAGE_BASH=y
+BR2_PACKAGE_COREUTILS=y
+BR2_PACKAGE_FINDUTILS=y
+BR2_PACKAGE_GREP=y
+BR2_PACKAGE_SED=y
+BR2_PACKAGE_GAWK=y
+BR2_PACKAGE_DIFFUTILS=y
+BR2_PACKAGE_WHICH=y
+BR2_PACKAGE_LESS=y
+BR2_PACKAGE_NANO=y
+BR2_PACKAGE_TAR=y
+BR2_PACKAGE_GZIP=y
+BR2_PACKAGE_XZ=y
+BR2_PACKAGE_PROCPS_NG=y
+BR2_PACKAGE_PSMISC=y
+BR2_PACKAGE_HTOP=y
+BR2_PACKAGE_LSOF=y
+BR2_PACKAGE_KMOD=y
+BR2_PACKAGE_KMOD_TOOLS=y
+BR2_PACKAGE_UTIL_LINUX=y
+BR2_PACKAGE_UTIL_LINUX_BINARIES=y
+BR2_PACKAGE_UTIL_LINUX_FSCK=y
+BR2_PACKAGE_UTIL_LINUX_KILL=y
+BR2_PACKAGE_UTIL_LINUX_LOGGER=y
+BR2_PACKAGE_UTIL_LINUX_LOSETUP=y
+BR2_PACKAGE_UTIL_LINUX_MORE=y
+BR2_PACKAGE_UTIL_LINUX_MOUNT=y
+BR2_PACKAGE_UTIL_LINUX_MOUNTPOINT=y
+BR2_PACKAGE_UTIL_LINUX_NSENTER=y
+BR2_PACKAGE_UTIL_LINUX_UNSHARE=y
+BR2_PACKAGE_UTIL_LINUX_IRQTOP=y
+BR2_PACKAGE_UTIL_LINUX_LSFD=y
+BR2_PACKAGE_UTIL_LINUX_LSMEM=y
+
+# --- networking -----------------------------------------------------------------
+BR2_PACKAGE_IPROUTE2=y
+BR2_PACKAGE_NET_TOOLS=y
+BR2_PACKAGE_IPUTILS=y
+BR2_PACKAGE_ETHTOOL=y
+BR2_PACKAGE_DHCPCD=y
+BR2_PACKAGE_OPENSSH=y
+BR2_PACKAGE_CHRONY=y
+BR2_PACKAGE_NFTABLES=y
+BR2_PACKAGE_CONNTRACK_TOOLS=y
+BR2_PACKAGE_TCPDUMP=y
+BR2_PACKAGE_IPERF3=y
+BR2_PACKAGE_SOCAT=y
+BR2_PACKAGE_NETCAT_OPENBSD=y
+BR2_PACKAGE_RSYNC=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_LIBOPENSSL=y
+BR2_PACKAGE_DNSMASQ=y
+# PPPoE WAN (gt-be98-wan WAN_PROTO=pppoe): pppd and its pppoe.so plugin
+# (the kernel's PPPoE, CONFIG_PPPOE). rp-pppoe is not needed for a client.
+BR2_PACKAGE_PPPD=y
+# IPTV over a routed WAN (gt-be98-router ROUTER_IGMP_PROXY=1, off by default):
+# the IGMP proxy that drives the kernel's multicast routing (CONFIG_IP_MROUTE)
+BR2_PACKAGE_IGMPPROXY=y
+
+# --- Wi-Fi userland ---------------------------------------------------------------
+BR2_PACKAGE_IW=y
+BR2_PACKAGE_WIRELESS_REGDB=y
+BR2_PACKAGE_HOSTAPD=y
+BR2_PACKAGE_HOSTAPD_DRIVER_NL80211=y
+BR2_PACKAGE_HOSTAPD_WPA3=y
+BR2_PACKAGE_HOSTAPD_ACS=y
+# WPA2/WPA3-Enterprise (gt-be98-wifi-gen security=wpa2-eap|wpa3-eap|wpa2-wpa3-eap):
+# Buildroot's one EAP switch. It drops CONFIG_NO_RADIUS/CONFIG_NO_ACCOUNTING
+# (the RADIUS client + accounting: what an external RADIUS server needs) and
+# turns on CONFIG_EAP (hostapd's integrated EAP server and its methods) and
+# CONFIG_RADIUS_SERVER. Those two cannot be left out separately; they are
+# dormant unless a config sets eap_server=1 / radius_server_clients=, which
+# the generator never writes.
+BR2_PACKAGE_HOSTAPD_EAP=y
+# Wi-Fi Protected Setup (CONFIG_WPS: push-button and PIN; UPnP and NFC are
+# left out by package/gt-be98-os/gt-be98-os.mk). Off unless a hostapd config
+# sets wps_state=. Needed to test the driver's WPS element on a secondary BSS.
+BR2_PACKAGE_HOSTAPD_WPS=y
+# MBO (CONFIG_MBO; Buildroot has no switch for it, see
+# package/gt-be98-os/Config.in). Off unless a hostapd config sets mbo=1.
+BR2_PACKAGE_GT_BE98_OS_HOSTAPD_MBO=y
+# FILS discovery frames for 6 GHz (CONFIG_FILS; package/gt-be98-os/Config.in).
+BR2_PACKAGE_GT_BE98_OS_HOSTAPD_FILS=y
+# airtime policy (CONFIG_AIRTIME_POLICY: airtime_mode, per-station weights the
+# driver maps onto the firmware's airtime management; off unless a config sets it).
+BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AIRTIME_POLICY=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+
+# --- logging ----------------------------------------------------------------------
+BR2_PACKAGE_SYSKLOGD=y
+
+# --- NAND, read-only tools only (NAND.md): no erase/write/format tools ------------
+BR2_PACKAGE_MTD=y
+BR2_PACKAGE_MTD_MTDINFO=y
+BR2_PACKAGE_MTD_NANDDUMP=y
+BR2_PACKAGE_MTD_UBIATTACH=y
+BR2_PACKAGE_MTD_UBIDETACH=y
+BR2_PACKAGE_MTD_UBINFO=y
+# BR2_PACKAGE_MTD_FLASHCP is not set
+# BR2_PACKAGE_MTD_FLASH_ERASE is not set
+# BR2_PACKAGE_MTD_FLASH_LOCK is not set
+# BR2_PACKAGE_MTD_FLASH_UNLOCK is not set
+# BR2_PACKAGE_MTD_MTD_DEBUG is not set
+# BR2_PACKAGE_MTD_NANDTEST is not set
+# BR2_PACKAGE_MTD_NANDWRITE is not set
+# BR2_PACKAGE_MTD_UBICRC32 is not set
+# BR2_PACKAGE_MTD_UBIFORMAT is not set
+# BR2_PACKAGE_MTD_UBIHEALTHD is not set
+# BR2_PACKAGE_MTD_UBIMKVOL is not set
+# BR2_PACKAGE_MTD_UBINIZE is not set
+# BR2_PACKAGE_MTD_UBIRENAME is not set
+# BR2_PACKAGE_MTD_UBIRMVOL is not set
+# BR2_PACKAGE_MTD_UBIRSVOL is not set
+# BR2_PACKAGE_MTD_UBIUPDATEVOL is not set
+# BR2_PACKAGE_MTD_UBIBLOCK is not set
+
+# --- debugging / driver development -------------------------------------------------
+BR2_PACKAGE_STRACE=y
+BR2_PACKAGE_GDB=y
+BR2_PACKAGE_GDB_SERVER=y
+BR2_PACKAGE_LINUX_TOOLS_PERF=y
+BR2_PACKAGE_ELFUTILS=y
+BR2_PACKAGE_TRACE_CMD=y
+BR2_PACKAGE_MEMTOOL=y
+BR2_PACKAGE_PCIUTILS=y
+
+# --- root filesystem: squashfs (xz), packed into the kernel's initramfs ------------
+BR2_TARGET_ROOTFS_SQUASHFS=y
+BR2_TARGET_ROOTFS_SQUASHFS4_XZ=y
+BR2_TARGET_ROOTFS_SQUASHFS_BS_1024K=y
+BR2_TARGET_ROOTFS_SQUASHFS_EXTREME_COMP=y
+# BR2_TARGET_ROOTFS_TAR is not set
+
+# --- host tools for the FIT ---------------------------------------------------------
+BR2_PACKAGE_HOST_UBOOT_TOOLS=y
+BR2_PACKAGE_HOST_UBOOT_TOOLS_FIT_SUPPORT=y
+BR2_PACKAGE_HOST_DTC=y

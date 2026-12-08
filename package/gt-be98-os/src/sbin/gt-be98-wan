@@ -155,7 +155,11 @@ load() {
 	W_IPV6=$(val WAN_IPV6 "$f"); W_IPV6=${W_IPV6:-0}
 	W_PD_LANS=$(val WAN_PD_LANS "$f"); W_PD_LEN=$(val WAN_PD_LEN "$f")
 	case "$W_PROTO" in dhcp|static|pppoe) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static or pppoe"; return 1 ;; esac
-	case "$W_PORT" in rnr[0-3]) ;; *) echo "WAN_PORT '$W_PORT': rnr0..rnr3"; return 1 ;; esac
+	case "$W_PORT" in
+	rnr[0-3]) ;;
+	rnr[4-6]) [ -e "$SYSNET/$W_PORT" ] || { echo "WAN_PORT '$W_PORT': not on this board (rnr0..rnr3; rnr4..rnr6 where present)"; return 1; } ;;
+	*) echo "WAN_PORT '$W_PORT': rnr0..rnr3 (rnr4..rnr6 where present)"; return 1 ;;
+	esac
 	if [ -n "$W_VLAN" ]; then
 		num_in "$W_VLAN" 1 4094 || { echo "WAN_VLAN '$W_VLAN': 1..4094"; return 1; }
 		wifi_trunk_vlans
@@ -703,14 +707,14 @@ router_reroute() {
 # leaves the WAN without IPv6 until the old lease's valid lifetime ends (q338:
 # a Rebind with another arm's rnr0.30 lease; no IA_NA on the box). Same
 # settings applied again (the config check text unchanged): leases kept. A
-# bare WAN port (rnr0..rnr3) is never touched: it is not re-created, and its
+# bare WAN port (rnr0..rnr6) is never touched: it is not re-created, and its
 # lease is the management port's. $RUN/conf.check: the check text applied.
 wan_check_text() { cmd_check "$(active_conf)" 2>/dev/null; }
 lease_drop() {
 	local i
 	for i; do
 		case "$i" in
-		rnr[0-3].[0-9]*|"$PPP_IF") ;;
+		rnr[0-6].[0-9]*|"$PPP_IF") ;;
 		*) continue ;;
 		esac
 		if [ -e "$DHCPCD_DB/$i.lease" ] || [ -e "$DHCPCD_DB/$i.lease6" ]; then

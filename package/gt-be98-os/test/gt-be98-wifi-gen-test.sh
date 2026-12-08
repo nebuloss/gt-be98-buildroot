@@ -2536,6 +2536,19 @@ rm -f "$T/slots"; gen "$T/m4"; check "mbssid: 5gl dropped (6 GHz only)" "0 no 1"
 rm -f "$T/slots"; gen "$T/m5"; check "mbssid: a BSSID index that is not the rank -> dropped" "0 no 1" "$? $(hdr_has bcawl2 mbssid=1) $(grep -c 'radio 6g: mbssid=1 ignored: network 2 has BSSID index 3, not its rank 1' "$T/err")"
 check "features: punct and mbssid offered" "2" "$($SH "$G" -F | grep -c '^feature \(punct\|mbssid\) 1$')"
 
+# [RT-BE86U] a board with one radio: -d names only it (5gl=bcawl1); the others are not on the board
+{ stab 5gl ssid=mesh-bh security=sae passphrase=saepassword1 repeater=multiap trunk=1 carry=20,30 mgmt_vid=20; } > "$T/b86a"
+rm -f "$T/slots"; gen "$T/b86a" -d "5gl=bcawl1"
+check "one-radio board (-d 5gl only): the pure bridge leaf on bcawl1" "0 bhmgmt 20 brwifi200020|bhtrunk bcawl1 20,30|station 5gl bcawl1" \
+	"$? $(awk '$1 == "bhtrunk" || $1 == "bhmgmt" || $1 == "station" { print $1, $2, $3 }' "$T/o/plan" | sort | tr '\n' '|' | sed 's/|$//')"
+rm -f "$T/slots"; gen "$T/b86a"; check "control: the same list with the default -d (four radios): accepted, the station on bcawl0" "0 station 5gl bcawl0" \
+	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan")"
+{ stab 2g ssid=mesh-bh security=sae passphrase=saepassword1; } > "$T/b86b"
+rm -f "$T/slots"; gen "$T/b86b" -d "5gl=bcawl1"; check "one-radio board: a station on a radio not on the board is refused" "1 yes" \
+	"$? $(grep -q 'radio 2g: not on this board' "$T/err" && echo yes)"
+{ net 1 a sae password1 "2g 5gl" 10; } > "$T/b86c"
+rm -f "$T/slots"; gen "$T/b86c" -d "5gl=bcawl1"; check "one-radio board: a network on 2g+5gl renders on 5gl only, warned" "0 yes bcawl1" \
+	"$? $(grep -q 'radio 2g: not on this board (-d): its networks are not rendered there' "$T/err" && echo yes) $(awk '$1 == "bss" { print $2 }' "$T/o/plan" | sort -u | tr '\n' ' ' | sed 's/ $//')"
 # ---- [STA-BRIDGE] the CLIENT Wi-Fi bridge (owner plan client bridge): psk2sae, roaming, the band order ----
 check "-F: station_fallback 1, station_roam 1" "feature station_fallback 1|feature station_roam 1" \
 	"$($SH "$G" -F | grep -E '^feature station_(fallback|roam) ' | tr '\n' '|' | sed 's/|$//')"

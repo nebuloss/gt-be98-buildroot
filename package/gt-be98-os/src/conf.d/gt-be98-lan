@@ -36,7 +36,14 @@
 # The bare ports, one profile each:
 #   LAN_PORT_<port>="native=<vid> tagged=none [enabled=0|1]"
 # <port>: rnr2 (1G jack), rnr3 (10G jack); never rnr0 (the uplink), never
-# the Wi-Fi trunk port.
+# the Wi-Fi trunk port. Except on a MESH LEAF (a station trunk=1 in the Wi-Fi
+# network list; `gt-be98-lan rnr0-role` says lan): there rnr0 is the leaf's
+# LAN port, its uplink being the Wi-Fi backhaul (the RT-BE86U bridge box):
+#   LAN_PORT_rnr0="native=<vid>|none tagged=none|<vid>[,<vid>...] [enabled=0|1]"
+# e.g. "native=none tagged=20,30": a trunk to a managed switch (VLANs 20 and
+# 30 tagged, one access port each); "native=20 tagged=30": VLAN 20 untagged.
+# rnr0 then has no DHCP client and no management address (management: the
+# leaf's mgmt_vid network over the Wi-Fi, and the USB lifeline).
 # The bare ports take tagged=none only. A jack that receives a BPDU,
 # untagged or tagged with one of its VLANs (it reaches a switch: a loop
 # risk) is cut at once (BPDU guard; a 2.5G jack is cut inside the switch,
@@ -54,6 +61,7 @@ LAN_JACK_5=""
 LAN_JACK_6=""
 LAN_JACK_7=""
 LAN_PORT_rnr1=""
+LAN_PORT_rnr0=""
 LAN_PORT_rnr2=""
 LAN_PORT_rnr3=""
 #

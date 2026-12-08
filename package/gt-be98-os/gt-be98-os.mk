@@ -11,6 +11,8 @@ GT_BE98_OS_LICENSE = GPL-2.0
 GT_BE98_OS_INSTALL_IMAGES = YES
 GT_BE98_OS_DEPENDENCIES = host-lzop host-dtc host-uboot-tools
 GT_BE98_OS_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
+# the board (Config.in choice): GT-BE98 (default) or RT-BE86U
+GT_BE98_OS_BOARD = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_BOARD))
 
 GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
@@ -116,6 +118,7 @@ define GT_BE98_OS_FINALIZE
 		gt-be98-buttons gt-be98-boot-done gt-be98-leds gt-be98-wan \
 		gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
+	$(GT_BE98_OS_BOARD_FINALIZE)
 	GT_BE98_LOCAL_CONF="$(GT_BE98_OS_LOCAL_CONF)" TARGET_DIR="$(TARGET_DIR)" \
 		GT_BE98_RELEASE="$(BR2_PACKAGE_GT_BE98_OS_RELEASE)" \
 		HOST_DIR="$(HOST_DIR)" \
@@ -124,9 +127,51 @@ define GT_BE98_OS_FINALIZE
 	  echo "open-ethernet $(GT_BE98_OPEN_ETHERNET_VERSION)"; \
 	  echo "open-wifi $(GT_BE98_OPEN_WIFI_VERSION)"; \
 	  echo "built $$(date -u +%Y-%m-%dT%H:%MZ)"; \
-	  echo "release-mode $(if $(BR2_PACKAGE_GT_BE98_OS_RELEASE),yes,no)"; } > $(TARGET_DIR)/etc/gt-be98-release
+	  echo "release-mode $(if $(BR2_PACKAGE_GT_BE98_OS_RELEASE),yes,no)"; \
+	  $(if $(BR2_PACKAGE_GT_BE98_OS_BOARD_GT_BE98),,echo "board $(GT_BE98_OS_BOARD)";) \
+	} > $(TARGET_DIR)/etc/gt-be98-release
 endef
 GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
+
+# RT-BE86U (docs/RT-BE86U-DAY1.md): the board's own defaults, applied before
+# the local configuration (which may still override a conf.d value).
+#  - its LEDs (the board device tree's, GPIOs of ASUS rc/init.c) with their
+#    own map (board/rt-be86u/gt-be98-leds); the GT-BE98's map must never
+#    reach this board (its GPIO 43 = the GT-BE98's red WAN LED is the
+#    RT-BE86U's 2.4 GHz radio supply). Its buttons: gt-be98-buttons;
+#  - one radio: the 5 GHz BCM6726 on PCI domain 1, bcawl1 (the Wi-Fi
+#    driver's board table: wl1), the OS's "5gl" radio (the radio itself
+#    covers the whole 5 GHz band; the GT-BE98 mesh root's backhaul= is on
+#    its 5gl, 36-64). The 2.4 GHz BCM6711 has no open driver;
+#  - the FIRST-BOOT MODE is the 5 GHz CLIENT BRIDGE (board/rt-be86u/
+#    networks.conf): the Wi-Fi service runs at boot with a station on 5gl
+#    (4-address, psk2sae once an SSID is set) bridged into network 1
+#    ("Bridge", VLAN 10, /etc/gt-be98-networks.conf) with all four jacks
+#    (labelled 4..1 = rnr3..rnr6).
+#    Without an SSID (BRIDGE_SSID in the local configuration, or the web
+#    UI) the station only scans; the 10G port stays the management uplink
+#    (DHCP) until an address is set on the bridge.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
+define GT_BE98_OS_BOARD_FINALIZE
+	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-leds $(TARGET_DIR)/etc/conf.d/gt-be98-leds
+	sed -i 's/^WIFI_RADIO_DEVS=$$/WIFI_RADIO_DEVS="5gl=bcawl1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
+	grep -qx 'WIFI_RADIO_DEVS="5gl=bcawl1"' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
+	$(INSTALL) -D -m 0600 $(GT_BE98_OS_DIR)/board/rt-be86u/networks.conf $(TARGET_DIR)/etc/hostapd/networks.conf
+	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-networks.conf $(TARGET_DIR)/etc/gt-be98-networks.conf
+	sed -i 's#^WIFI_NETWORKS=$$#WIFI_NETWORKS=/etc/hostapd/networks.conf#' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
+	grep -qx 'WIFI_NETWORKS=/etc/hostapd/networks.conf' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
+	sed -i 's/^LAN_PORT_rnr3=""$$/LAN_PORT_rnr3="native=10 tagged=none enabled=1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
+	printf '%s\n' '# RT-BE86U: its jacks labelled 3, 2, 1 (rnr4, rnr5, rnr6), bare ports as' \
+		'# jack 4 (rnr3); first boot: all four on the client bridge (network 1)' \
+		'LAN_PORT_rnr4="native=10 tagged=none enabled=1"' \
+		'LAN_PORT_rnr5="native=10 tagged=none enabled=1"' \
+		'LAN_PORT_rnr6="native=10 tagged=none enabled=1"' >> $(TARGET_DIR)/etc/conf.d/gt-be98-lan
+	for p in rnr3 rnr4 rnr5 rnr6; do \
+		test "$$(grep -c "^LAN_PORT_$$p=\"native=10 tagged=none enabled=1\"$$" $(TARGET_DIR)/etc/conf.d/gt-be98-lan)" = 1 || exit 1; done
+	for s in gt-be98-wifi gt-be98-buttons; do \
+		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
+endef
+endif
 
 $(eval $(generic-package))
 

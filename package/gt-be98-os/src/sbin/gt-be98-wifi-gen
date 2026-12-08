@@ -48,7 +48,10 @@
 #   -s  slot state file: read, and rewritten when the plan is valid (unless
 #       -N). Sticky slot and BSSID index per (network, radio).
 #   -m  the radios' own MAC addresses (default: /sys/class/net/<dev>/address)
-#   -d  band -> radio netdev (default the driver's fixed names, ifname_fixed=1)
+#   -d  band -> radio netdev (default the driver's fixed names, ifname_fixed=1);
+#       a band it leaves out is a radio the board does not have (the
+#       RT-BE86U: -d "5gl=bcawl1"): a radio=/station=/backhaul= block on it is
+#       refused, a network's bands= with it is rendered on the others
 #   -C  BSSes per radio, the anchor included, 1..8 (default 4). The service
 #       passes the count the driver advertises (`iw phy`: #{ AP } <= N, the
 #       firmware's own mbss8 on this box); 8 is also all the BSSID rule
@@ -2531,7 +2534,16 @@ END {
 	}
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
-		if (!(b in dev)) { err("no netdev for radio " b " (-d)"); continue }
+		# a radio -d does not name is not on this board (the RT-BE86U: 5gl only):
+		# refused only when a radio=, station= or backhaul= block names it; the
+		# networks with it in bands= render nowhere there (as a radio with no
+		# address, below). The default -d names all four.
+		if (!(b in dev)) {
+			if ((b in rseen) || (nsta && stab == b) || (bhi && bhband == b)) err("radio " b ": not on this board (no netdev for it in -d)")
+			else for (i = 1; i <= nnet; i++) if ((i, b) in hasb) { warn("radio " b ": not on this board (-d): its networks are not rendered there"); break }
+			delete bmac[b]	# no address: every later step treats it as an absent radio
+			continue
+		}
 		# rax/rtwt/rzw/rmon/rled hold numbers (the "0" string trap)
 		if (rzw[b] && b != "5gl" && b != "5gh") err("radio " b ": zwdfs=1 refused (zero-wait DFS: 5gl, 5gh only)")
 		# the MLO build (header): a member radio never a monitor

@@ -1,0 +1,111 @@
+#!/bin/sh
+# shellcheck shell=busybox
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-buttons: act on the box's buttons (the board device tree's
+# gpio-keys / gpio-keys-polled node "keys"; RT-BE86U: WPS, reset, LED, the
+# GPIOs of ASUS's rc/init.c). A board without such a node (the GT-BE98)
+# has no buttons device: `run` then waits and does nothing.
+#
+#   gt-be98-buttons run           read the buttons' event device (the
+#                                 service gt-be98-buttons runs this)
+#   gt-be98-buttons event C V [T] act on one key event: code C (decimal),
+#                                 value V (1 press, 0 release, 2 repeat),
+#                                 T = seconds since boot (default: now)
+#   gt-be98-buttons device        the event device (none: exit 1)
+#
+# What each button does (stock's actions that cannot cut the box off):
+#   WPS   (KEY_WPS_BUTTON 529)    release: `gt-be98-wps pbc`, a push-button
+#                                 session on the network that runs WPS (a
+#                                 list without wps=1 refuses it: logged)
+#   LED   (KEY_LIGHTS_TOGGLE 542) release: every LED off / back on
+#                                 (`gt-be98-leds off` / `apply`), as stock's
+#                                 LED button; the state is not saved
+#   reset (KEY_RESTART 408)       held >= RESET_HOLD s (default 5), then
+#                                 released: a reboot. ⛔Never a factory
+#                                 reset: the settings stay (stock erases
+#                                 them; here that is the web UI's or the
+#                                 USB lifeline's job)
+# Every action is logged (logger -t gt-be98-buttons).
+set -u
+# (GT_BE98_*: the offline test harness only)
+INPUT=${GT_BE98_INPUT:-/sys/class/input}
+DEVDIR=${GT_BE98_DEVDIR:-/dev/input}
+STATE=${GT_BE98_BUTTONS_STATE:-/run/gt-be98-buttons}
+UPTIME=${GT_BE98_UPTIME:-/proc/uptime}
+WPS=${GT_BE98_WPS:-/usr/sbin/gt-be98-wps}
+LEDS=${GT_BE98_LEDS_TOOL:-/usr/sbin/gt-be98-leds}
+REBOOT=${GT_BE98_REBOOT:-reboot}
+RESET_HOLD=${RESET_HOLD:-5}
+KEYS_NAME=${KEYS_NAME:-keys}
+
+log() { logger -t gt-be98-buttons "$*" 2>/dev/null; echo "gt-be98-buttons: $*"; }
+now() { local u; read -r u _ < "$UPTIME" 2>/dev/null || u=0; echo "${u%%.*}"; }
+
+# the event device of the input device named $KEYS_NAME (gpio-keys: the
+# device tree node's name)
+device() {
+	local e n
+	for e in "$INPUT"/event*; do
+		[ -e "$e" ] || continue
+		n=$(cat "$e/device/name" 2>/dev/null)
+		[ "$n" = "$KEYS_NAME" ] || continue
+		echo "$DEVDIR/${e##*/}"; return 0
+	done
+	return 1
+}
+
+event() {	# code value [seconds]
+	local c=$1 v=$2 t=${3:-} p
+	case "$c$v" in *[!0-9]*|'') return 2 ;; esac
+	[ -n "$t" ] || t=$(now)
+	mkdir -p "$STATE" 2>/dev/null
+	case "$c" in
+	529)	[ "$v" = 0 ] || return 0
+		if "$WPS" pbc >/dev/null 2>&1; then log "WPS button: push-button session started"
+		else log "WPS button: refused (no network runs WPS)"; fi ;;
+	542)	[ "$v" = 0 ] || return 0
+		if [ -f "$STATE/leds-off" ]; then
+			rm -f "$STATE/leds-off"; "$LEDS" apply >/dev/null 2>&1; log "LED button: LEDs on"
+		else
+			: > "$STATE/leds-off"; "$LEDS" off >/dev/null 2>&1; log "LED button: LEDs off"
+		fi ;;
+	408)	case "$v" in
+		1) echo "$t" > "$STATE/reset-down" ;;
+		0) p=$(cat "$STATE/reset-down" 2>/dev/null); rm -f "$STATE/reset-down"
+		   case "$p" in ''|*[!0-9]*) return 0 ;; esac
+		   if [ $((t - p)) -ge "$RESET_HOLD" ]; then
+			log "reset button held $((t - p)) s: reboot (the settings are kept)"
+			"$REBOOT"
+		   else
+			log "reset button: held $((t - p)) s, < $RESET_HOLD s: nothing done"
+		   fi ;;
+		esac ;;
+	esac
+	return 0
+}
+
+# struct input_event on arm64: 24 bytes = tv_sec, tv_usec (8 + 8), type,
+# code (u16), value (s32); one event per read: od prints 12 u16 words
+run() {
+	local d ev
+	while :; do
+		d=$(device) || { sleep 30; continue; }
+		log "reading $d"
+		while :; do
+			ev=$(dd if="$d" bs=24 count=1 2>/dev/null | od -An -v -t u2 | tr -s ' \n' '  ')
+			# shellcheck disable=SC2086
+			set -- $ev
+			[ $# = 12 ] || break	# the device went away
+			[ "$9" = 1 ] || continue	# EV_KEY only
+			event "${10}" "${11}"
+		done
+		sleep 1
+	done
+}
+
+case "${1:-}" in
+run) run ;;
+event) shift; event "$@" ;;
+device) device ;;
+*) echo "usage: gt-be98-buttons run | event CODE VALUE [SECONDS] | device" >&2; exit 2 ;;
+esac

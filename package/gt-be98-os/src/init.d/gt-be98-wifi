@@ -381,7 +381,9 @@ ap_override() {
 	[ -z "$t" ] || WIFI_MAX_BSS=$t
 }
 
-valid_trunk() { case "$1" in rnr[0-3]) return 0 ;; *) return 1 ;; esac; }
+# rnr0..rnr3 (the GT-BE98's ports); rnr4..rnr6 only where the board has the
+# netdev (the RT-BE86U's jacks 3..1)
+valid_trunk() { case "$1" in rnr[0-3]) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
 # the effective trunk of the network bridges: a wired one, or the mesh
 # leaf's station (bhs, header: Mesh backhaul)
 valid_net_trunk() { valid_trunk "$1" || [ "$1" = bhs ]; }
@@ -463,7 +465,7 @@ vlan_prune() {
 	# shellcheck disable=SC2013 # one validated name per line
 	for s in $(cat "$STATE/vlans" 2>/dev/null); do
 		case " $1 " in *" $s "*) continue ;; esac
-		case "$s" in rnr[0-3].[0-9]*) ;; *) continue ;; esac
+		case "$s" in rnr[0-6].[0-9]*) ;; *) continue ;; esac
 		if [ -e "/sys/class/net/$s" ]; then
 			ebegin "Deleting VLAN $s"
 			ip link del dev "$s"
@@ -2044,7 +2046,7 @@ apply_hostapd() {
 		"$WIFI_L2" uplink "$LEAF_STA" || { eerror "mesh leaf: $LEAF_STA not made the uplink trunk: no network bridged"; rc=1; }
 	fi
 	t=${WIFI_TRUNK:-rnr0}
-	valid_net_trunk "$t" || { eerror "trunk '$t' refused (rnr0..rnr3): no Wi-Fi network bridged"; t=; rc=1; }
+	valid_net_trunk "$t" || { eerror "trunk '$t' refused (rnr0..rnr3, or rnr4..rnr6 where the board has them): no Wi-Fi network bridged"; t=; rc=1; }
 	check_vlans || rc=1
 	write_l2
 	write_leds
@@ -2236,6 +2238,9 @@ apply_hostapd() {
 	# the routed networks (address, DHCP/DNS, NAT out of the station)
 	"$WIFI_STA" route || rc=1
 	sta_mon_apply
+	# a client bridge's network carries no wired trunk VLAN (gt-be98-l2
+	# reads the plan's repeater lines): the bridges follow the new plan
+	[ ! -x "$WIFI_L2" ] || "$WIFI_L2" sync > /dev/null 2>&1 || ewarn "gt-be98-l2 sync: a bridge's trunk VLAN could not follow its mode"
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1
 	members_up

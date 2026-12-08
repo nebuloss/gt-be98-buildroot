@@ -21,6 +21,37 @@ config BR2_PACKAGE_GT_BE98_OS
 
 if BR2_PACKAGE_GT_BE98_OS
 
+choice
+	prompt "board"
+	default BR2_PACKAGE_GT_BE98_OS_BOARD_GT_BE98
+	help
+	  The router the image is for. It selects the board device tree
+	  (post-image.sh), the configurations of the stock bootfs FIT that
+	  boot it (mkbootfs.py --board), the vendor firmware set
+	  (gt-be98-vendor-firmware) and the board's OS defaults (radios,
+	  LEDs, LAN switch). The Wi-Fi driver finds the board by itself,
+	  from the device tree's compatible.
+
+config BR2_PACKAGE_GT_BE98_OS_BOARD_GT_BE98
+	bool "ASUS GT-BE98"
+
+config BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U
+	bool "ASUS RT-BE86U"
+	help
+	  BCM4916, 1 GiB. Day-1 scope (docs/RT-BE86U-DAY1.md): eth0 (the
+	  10G port, rnr0), the 5 GHz radio (PCI domain 1, bcawl1), the
+	  USB-Ethernet lifeline. Not yet: the four 2.5G ports (a 10G-QXGMII
+	  quad PHY), the 2.4 GHz radio (BCM6711, no open driver), the LEDs,
+	  NAND (the image's NAND must be off until its layout is read on the
+	  board).
+
+endchoice
+
+config BR2_PACKAGE_GT_BE98_OS_BOARD
+	string
+	default "GT-BE98" if BR2_PACKAGE_GT_BE98_OS_BOARD_GT_BE98
+	default "RT-BE86U" if BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U
+
 config BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF
 	string "local configuration file (build host, not in git)"
 	default ""

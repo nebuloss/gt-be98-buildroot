@@ -67,14 +67,14 @@
 #      of the plan's bhmgmt line, bhm0 (the box's address) in no bridge.
 # One exception to 1., the wired LAN (gt-be98-lan, off by default): a bare
 # port listed in LAN_PORTS may be a port of the bridge LAN_BRIDGE (br-lan),
-# and of no other bridge, when it is rnr1, rnr2 or rnr3 and not the Wi-Fi
+# and of no other bridge, when it is rnr1..rnr6 and not the Wi-Fi
 # trunk port. rnr0 never is, even when listed: it is the uplink and the
 # management port, on the owner's LAN, and br-lan holds no rnr0 member of
 # any kind (rnr0 is detached by 1., its sub-interfaces are allowed in
 # brwifiN only), so no bridge ever joins a LAN jack to rnr0's segment
 # (docs: open-ethernet docs/eth-lan-2026-11-02.md §3).
 # Second exception, the VLAN jacks (gt-be98-lan LAN_PORT_<port>="native=<vid>
-# ..."): bare rnr2 or rnr3 (never rnr0, never the Wi-Fi trunk port) may
+# ..."): a bare rnr2..rnr6 (RT-BE86U: its jacks rnr3..rnr6; never rnr0, never the Wi-Fi trunk port) may
 # be a port of the brwifi bridge that gt-be98-l2 runs on <trunk>.<vid> with
 # that <vid> and the current trunk (its state /run/gt-be98-l2/<bridge>), and
 # of no other: a jack is never carried into another VLAN (a network whose
@@ -101,6 +101,16 @@
 # the jack is cut inside the switch, the other jacks of VLAN V keep
 # working); the mask is written again whenever the driver's differs (a
 # module reload; gt-be98-lan also writes it after every jack_profiles).
+# Third exception, a MESH LEAF's rnr0 (owner 2026-12-07, the RT-BE86U bridge
+# box; gt-be98-lan LAN_PORT_rnr0, `gt-be98-lan rnr0-role` = lan): while
+# gt-be98-lan has applied it (its "rnr0lan" line) and the trunk is the
+# leaf's bhs, rnr0 is the leaf's LAN trunk, not its uplink: bare rnr0 may be
+# a port of the brwifi bridge gt-be98-l2 runs on bhs.<V> for its applied
+# native VLAN V (a "vport rnr0" line), and rnr0.<V> of the bridge on bhs.<V>
+# that records it as a wired member, as rnr1.<V> above; nowhere else. Its
+# BPDU guard counter bpdu_in_rnr0 (rnr0 and every rnr0.<vid>) and the
+# backhaul loop guard's loop_rnr0 latch the WHOLE port ("rnr0" in the
+# tripped file): bare rnr0 and every rnr0.<vid> are detached.
 # Loop guard (RLDP): the RTL8372 probes its four jacks with its own frames
 # and flags a jack whose probe comes back (a loop through equipment that
 # sends no BPDU: a dumb switch with two of its ports cabled, two jacks into
@@ -219,7 +229,7 @@ wifi_conf() {
 	cfg_last "$f" WIFI_TRUNK 'A-Za-z0-9'; TRUNK=${CFG:-rnr0}
 	cfg_last "$f" WIFI_MCAST_TO_UNICAST '01'; M2U=${CFG:-1}
 	# bhs: a mesh leaf's trunk (its station, rule 7)
-	case "$TRUNK" in rnr[0-3]|bhs) ;; *) TRUNK= ;; esac
+	case "$TRUNK" in rnr[0-6]|bhs) ;; *) TRUNK= ;; esac
 	# the root's backhaul BSS (plan line "backhaul <band> <dev> <ifname> ..."): BHIF
 	# and its one leaf (the generator's accept-<ifname>): BHLEAF
 	BHIF= BHLEAF= BHMGMT=
@@ -289,25 +299,39 @@ wifi_vlan_ok() {
 	l2_state "$2"
 	[ -n "$L2V" ] && [ "$L2T" = "$TRUNK" ] && [ "$1" = "$TRUNK.$L2V" ]
 }
-# is sub-interface $1 (rnr1.<V>: the 2.5G jacks of VLAN V) the wired member
-# gt-be98-l2 records for brwifi bridge $2, which it runs on <trunk>.<V>?
+# is sub-interface $1 (rnr1.<V>: the 2.5G jacks of VLAN V; on a mesh leaf
+# whose rnr0 is its LAN trunk also rnr0.<V>) the wired member gt-be98-l2
+# records for brwifi bridge $2, which it runs on <trunk>.<V>?
 jack_vlan_ok() {
-	case "$1" in rnr1.*) ;; *) return 1 ;; esac
+	local w=${1%%.*}
+	case "$1" in rnr1.*) ;; rnr0.*) [ -n "${R0LAN:-}" ] && [ "$TRUNK" = bhs ] || return 1 ;; *) return 1 ;; esac
 	case "$2" in brwifi[0-9]*) ;; *) return 1 ;; esac
-	[ -n "$TRUNK" ] && [ "$TRUNK" != rnr1 ] || return 1
+	[ -n "$TRUNK" ] && [ "$TRUNK" != "$w" ] || return 1
 	l2_state "$2"
-	[ -n "$L2V" ] && l2_on_trunk && [ "$1" = "rnr1.$L2V" ] || return 1
+	[ -n "$L2V" ] && l2_on_trunk && [ "$1" = "$w.$L2V" ] || return 1
 	case " $L2W " in *" $1 "*) return 0 ;; esac
 	return 1
 }
 # wired LAN settings (gt-be98-lan): LAN_PORTS, LAN_BRIDGE, the VLAN-jack
-# profiles' native VLANs (VN_rnr1..3: "" = no jack), parsed not sourced
+# profiles' native VLANs (VN_rnr1..6: "" = no jack), parsed not sourced
 lan_conf() {
 	local p w n e
 	cfg_last "$LAN_CONF" LAN_PORTS 'A-Za-z0-9 '; LPORTS=$CFG
 	cfg_last "$LAN_CONF" LAN_BRIDGE 'A-Za-z0-9_-'; LBRIDGE=${CFG:-br-lan}
 	VN_rnr1=	# the 2.5G jacks: rnr1.<V>, never bare rnr1 (jack_vlan_ok)
-	for p in rnr2 rnr3; do
+	# a mesh leaf's rnr0 (the third exception): as gt-be98-lan applied it
+	R0LAN= VN_rnr0=
+	if [ "$TRUNK" = bhs ] && [ -r "$LAN_APPLIED" ]; then
+		while read -r w p n e; do
+			case "$w" in
+			rnr0lan) R0LAN=1 ;;
+			vport) [ "$p" = rnr0 ] && VN_rnr0=$e ;;
+			esac
+		done < "$LAN_APPLIED"
+		[ -n "$R0LAN" ] || VN_rnr0=
+		case "$VN_rnr0" in ''|0*|*[!0-9]*) VN_rnr0= ;; esac
+	fi
+	for p in rnr2 rnr3 rnr4 rnr5 rnr6; do
 		cfg_last "$LAN_CONF" "LAN_PORT_$p" 'a-z0-9=, '
 		n= e=1
 		for w in $CFG; do
@@ -332,7 +356,7 @@ l2_state() {
 # may bare port $1 be a port of brwifi bridge $2 as a VLAN jack?
 vport_ok() {
 	local n
-	case "$1" in rnr[23]) ;; *) return 1 ;; esac	# bare rnr1: never (rnr1.<V>)
+	case "$1" in rnr[2-6]) ;; rnr0) [ -n "${R0LAN:-}" ] || return 1 ;; *) return 1 ;; esac	# bare rnr1: never (rnr1.<V>)
 	case "$2" in brwifi[0-9]*) ;; *) return 1 ;; esac
 	[ -n "$TRUNK" ] && [ "$1" != "$TRUNK" ] || return 1
 	eval "n=\${VN_$1:-}"
@@ -343,7 +367,7 @@ vport_ok() {
 # may bare port $1 be a port of bridge $2 as a wired LAN port?
 lan_port_ok() {
 	local p
-	case "$1" in rnr[1-3]) ;; *) return 1 ;; esac	# never rnr0, never another port
+	case "$1" in rnr[1-6]) ;; *) return 1 ;; esac	# never rnr0, never another port
 	[ "$2" = "$LBRIDGE" ] || return 1
 	case "$LBRIDGE" in brwifi*|'') return 1 ;; esac
 	[ "$1" != "$TRUNK" ] || return 1		# the Wi-Fi trunk port stays a trunk
@@ -402,7 +426,11 @@ verdict() {
 		return ;;
 	esac
 	case "$1" in
-	*.*)	# 802.1Q sub-interface of a protected port: listed trunk VLANs only
+	*.*)	# a leaf's rnr0 latched (BPDU or backhaul loop): every rnr0.<vid> too
+		if [ "${1%%.*}" = rnr0 ] && tripped rnr0; then
+			VERDICT="latched off with rnr0 by a guard (rc-service gt-be98-lan restart clears it)"; return
+		fi
+		# 802.1Q sub-interface of a protected port: listed trunk VLANs only
 		# a mesh leaf's bridge: its uplink is the backhaul, never a wired
 		# trunk VLAN (rule 7: a loop through the upstream LAN)
 		if protected "${1%%.*}" && leaf_bridge "$2" && ! jack_vlan_ok "$1" "$2"; then
@@ -422,7 +450,7 @@ verdict() {
 			VERDICT="latched off by the BPDU guard (rc-service gt-be98-lan restart clears it)"; return
 		fi
 		if protected "$1" && ! lan_port_ok "$1" "$2" && ! vport_ok "$1" "$2"; then
-			VERDICT="protected port: never bridged except a LAN_PORTS port in $LBRIDGE or a VLAN jack (rnr2, rnr3) in its native VLAN's network bridge"; return
+			VERDICT="protected port: never bridged except a LAN_PORTS port in $LBRIDGE or a VLAN jack (rnr2..rnr6) in its native VLAN's network bridge"; return
 		fi
 		if station "$1" && ! repeater_of "$1" "$2"; then
 			VERDICT="a Wi-Fi station: never bridged (a repeater only into its own repeated bridge)"; return
@@ -622,7 +650,7 @@ guard_locked() {
 			port) ;;
 			*) continue ;;
 			esac
-			case "$p" in rnr[23]) ;; *) continue ;; esac
+			case "$p" in rnr0|rnr[2-6]) ;; *) continue ;; esac
 			n=0
 			[ -r "$LAN_TRIPPED" ] && while read -r l _; do [ "$l" = "$p" ] && n=1; done < "$LAN_TRIPPED"
 			[ $n = 1 ] && continue
@@ -653,9 +681,13 @@ bh_ruleset() {
 	table bridge gt_be98_bh_guard
 	delete table bridge gt_be98_bh_guard
 	table bridge gt_be98_bh_guard {
+		counter loop_rnr0 { }
 		counter loop_rnr1 { }
 		counter loop_rnr2 { }
 		counter loop_rnr3 { }
+		counter loop_rnr4 { }
+		counter loop_rnr5 { }
+		counter loop_rnr6 { }
 		counter loop_other { }
 		chain pre {
 			type filter hook prerouting priority -300; policy accept;
@@ -663,6 +695,10 @@ bh_ruleset() {
 			ether saddr $1 iifname "rnr1.*" counter name loop_rnr1 drop
 			ether saddr $1 iifname "rnr2" counter name loop_rnr2 drop
 			ether saddr $1 iifname "rnr3" counter name loop_rnr3 drop
+			ether saddr $1 iifname "rnr4" counter name loop_rnr4 drop
+			ether saddr $1 iifname "rnr5" counter name loop_rnr5 drop
+			ether saddr $1 iifname "rnr6" counter name loop_rnr6 drop
+			ether saddr $1 iifname "rnr0*" counter name loop_rnr0 drop
 			ether saddr $1 counter name loop_other drop
 		}
 	}
@@ -682,11 +718,11 @@ bh_counts() {
 	done
 	set +f
 }
-# a loop came back on $1 (rnr1, rnr2, rnr3 or other): the jack(s) latched
+# a loop came back on $1 (rnr1, rnr2..rnr6 or other): the jack(s) latched
 bh_latch() {
 	local w jv= v n f x att=
 	case "$1" in
-	rnr2|rnr3)
+	rnr0|rnr[2-6])
 		f=0; [ -r "$LAN_TRIPPED" ] && while read -r x _; do [ "$x" = "$1" ] && f=1; done < "$LAN_TRIPPED"
 		[ $f = 1 ] || echo "$1" >> "$LAN_TRIPPED"
 		TRIP_LIST="${TRIP_LIST:-$NL}$1$NL"
@@ -845,7 +881,7 @@ selftest() {
 	# VLAN jacks: <expect> <port> <bridge> <native of the port's profile> <l2 vid> <l2 trunk> <trunk>
 	L2_STATE=$(mktemp -d)
 	vcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=$7; VLANS=${VCV:-}; VN_rnr1= VN_rnr2= VN_rnr3=
+		LPORTS=; LBRIDGE=br-lan; TRUNK=$7; VLANS=${VCV:-}; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=
 		case "$2" in *.*) ;; *) eval "VN_$2=\$4" ;; esac
 		rm -f "$L2_STATE"/*
 		[ -n "$5" ] && printf 'trunk %s\nvid %s\nmade_bridge 1\nmade_vlan 1\nuser lan\n' "$6" "$5" > "$L2_STATE/$3"
@@ -866,6 +902,20 @@ selftest() {
 	vcheck detach rnr0 brwifi1  921 921 rnr1 rnr1	# ... not even when rnr1 is the trunk
 	vcheck detach rnr2 brwifi1  921 921 rnr2 rnr2	# the trunk port itself
 	vcheck keep   rnr3 brwifi7  30  30  rnr0 rnr0	# rnr3 (a direct jack)
+	# the RT-BE86U's jacks labelled 3..1 (rnr4..rnr6): bare ports like rnr3
+	vcheck keep   rnr4 brwifi100001 10 10 rnr0 rnr0	# jack 3 in the client bridge's network
+	vcheck keep   rnr6 brwifi100001 10 10 rnr0 rnr0	# jack 1
+	vcheck detach rnr5 brwifi100001 "" 10 rnr0 rnr0	# control: no profile
+	vcheck detach rnr5 brwifi100001 11 10 rnr0 rnr0	# the bridge carries another VLAN
+	vcheck detach rnr7 brwifi100001 10 10 rnr0 rnr0	# no rnr7 on any board
+	# the profiles as lan_conf reads them from the LAN conf (rnr2..rnr6)
+	LC=$(mktemp); LAN_CONF_SAVE=$LAN_CONF; LAN_CONF=$LC
+	printf 'LAN_PORT_rnr3="native=10 tagged=none enabled=1"\nLAN_PORT_rnr5="native=10 tagged=none enabled=1"\nLAN_PORT_rnr6="native=10 enabled=0"\n' > "$LC"
+	TRUNK=rnr0; lan_conf
+	n=$((n + 1))
+	if [ "$VN_rnr3|$VN_rnr4|$VN_rnr5|$VN_rnr6" = "10||10|" ]; then echo "ok   lan_conf: RT-BE86U profiles rnr3 10, rnr5 10, rnr6 disabled, rnr4 none"
+	else echo "FAIL lan_conf: RT-BE86U profiles read as [$VN_rnr3|$VN_rnr4|$VN_rnr5|$VN_rnr6]"; fail=$((fail + 1)); fi
+	LAN_CONF=$LAN_CONF_SAVE; rm -f "$LC"
 	vcheck detach eth0 brwifi1  921 921 rnr0 rnr0	# the USB lifeline, never
 	# a jack latched by the BPDU guard: never a bridge port, profile or not
 	TRIP_LIST="${NL}rnr2$NL"
@@ -885,7 +935,7 @@ selftest() {
 	VCV="brwifi7:921" vcheck keep   rnr2     brwifi100003 930 930 rnr0 rnr0	# a bare jack (rnr2) native 930 in it
 	# the 2.5G jacks of VLAN V (rnr1.<V>): <expect> <port> <bridge> <l2 vid> <l2 trunk> <trunk> <l2 wired members>
 	jcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=$6; VLANS=; VN_rnr1= VN_rnr2= VN_rnr3=
+		LPORTS=; LBRIDGE=br-lan; TRUNK=$6; VLANS=; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=
 		rm -f "$L2_STATE"/*
 		if [ -n "$4" ]; then
 			printf 'trunk %s\nvid %s\nmade_bridge 1\nmade_vlan 1\nuser lan\n' "$5" "$4" > "$L2_STATE/$3"
@@ -964,7 +1014,7 @@ selftest() {
 	GW_VIDS=' '
 	# rule 7, the mesh backhaul: <expect> <port> <bridge> <its l2 state, printf format> <trunk> <WIFI_VLANS> <backhaul ifname>
 	mcheck() {
-		LPORTS=; LBRIDGE=br-lan; TRUNK=$5; VLANS=$6; BHIF=$7; VN_rnr1= VN_rnr2= VN_rnr3=
+		LPORTS=; LBRIDGE=br-lan; TRUNK=$5; VLANS=$6; BHIF=$7; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=
 		rm -f "$L2_STATE"/* 2>/dev/null
 		[ -n "$4" ] && printf "$4" > "$L2_STATE/$3"
 		load_lists; verdict "$2" "$3"; c=$VERDICT; [ "$c" = keep ] || c=detach
@@ -1011,6 +1061,45 @@ selftest() {
 	vmcheck detach bhm0p brwifi10 ""		# no management planned
 	vmcheck detach bhm0  brwifi10 brwifi10	# the box's own address side: never a port
 	BHMGMT=
+	# [RT-BE86U, owner 2026-12-07] a mesh leaf's rnr0 as its LAN trunk (the third exception):
+	# <expect> <port> <bridge> <its gt-be98-l2 state> <R0LAN> <VN_rnr0> [latched port]
+	lcheck() {
+		LPORTS=; LBRIDGE=br-lan; TRUNK=${LT:-bhs}; VLANS=; BHIF=; VN_rnr1= VN_rnr2= VN_rnr3= VN_rnr4= VN_rnr5= VN_rnr6=; R0LAN=$5 VN_rnr0=$6
+		TRIP_LIST="$NL${7:+$7$NL}"
+		rm -f "$L2_STATE"/* 2>/dev/null; [ -n "$4" ] && printf "$4" > "$L2_STATE/$3"
+		load_lists; verdict "$2" "$3"; c=$VERDICT; [ "$c" = keep ] || c=detach
+		n=$((n + 1))
+		if [ "$c" = "$1" ]; then echo "ok   $1 leaf rnr0: $2 in $3 (rnr0lan '$5', native '$6', latched '${7:-}', trunk ${LT:-bhs})"
+		else echo "FAIL want $1, got $c: leaf rnr0 $2 in $3 (rnr0lan '$5', native '$6', latched '${7:-}', trunk ${LT:-bhs}): $VERDICT"; fail=$((fail + 1)); fi
+	}
+	B='trunk bhs\nuplink bhs\nvid 20\nmade_bridge 1\nmade_vlan 1\nuser wifi\nuser lan\n'
+	lcheck keep   rnr0.20 brwifi200020 "${B}wired lan rnr0.20 1\n" 1 ""		# the tagged VLAN 20 of the leaf's LAN trunk
+	lcheck detach rnr0.20 brwifi200020 "${B}wired lan rnr0.20 1\n" "" ""		# control: rnr0 not applied as the leaf's LAN port
+	lcheck detach rnr0.20 brwifi200020 "$B" 1 ""					# not a recorded wired member
+	lcheck detach rnr0.30 brwifi200020 "${B}wired lan rnr0.30 1\n" 1 ""		# another VLAN than the bridge's
+	lcheck detach rnr0.20 brwifi200020 "${B}wired lan rnr0.20 1\n" 1 "" rnr0	# latched (BPDU or backhaul loop): the whole port
+	lcheck keep   rnr0.20 brwifi200020 "${B}wired lan rnr0.20 1\n" 1 "" rnr2	# control: another port latched
+	lcheck detach rnr0.20 br-lan "" 1 ""						# never outside brwifi
+	LT=rnr2 lcheck detach rnr0.20 brwifi200020 "${B}wired lan rnr0.20 1\n" 1 ""	# no leaf uplink (trunk rnr2): the old rule
+	lcheck keep   rnr0    brwifi200020 "$B" 1 20					# the untagged network (native 20)
+	lcheck detach rnr0    brwifi200020 "$B" 1 30					# native 30: not this bridge
+	lcheck detach rnr0    brwifi200020 "$B" "" 20					# control: not applied
+	lcheck detach rnr0    brwifi200020 "$B" 1 20 rnr0				# latched
+	lcheck detach rnr0    br-lan "" 1 20						# never br-lan
+	R0LAN= VN_rnr0= TRIP_LIST=$NL; LT=
+	# lan_conf reads the applied file of gt-be98-lan: <expect "R0LAN VN_rnr0"> <trunk> <applied lines>
+	LCA=$(mktemp)
+	acheck0() {
+		TRUNK=$2; printf "$3" > "$LCA"; LAN_APPLIED=$LCA; LAN_CONF=/nonexistent
+		lan_conf; c="$R0LAN $VN_rnr0"
+		n=$((n + 1))
+		if [ "$c" = "$1" ]; then echo "ok   lan_conf on trunk $2: R0LAN/VN_rnr0 '$1'"; else echo "FAIL lan_conf on trunk $2: want '$1' got '$c'"; fail=$((fail + 1)); fi
+	}
+	acheck0 "1 20" bhs 'rnr0lan\nguard\nvport rnr0 brwifi200020 20\nporttag rnr0 brwifi200030 30\n'
+	acheck0 "1 " bhs 'rnr0lan\nguard\nporttag rnr0 brwifi200030 30\n'
+	acheck0 " " rnr0 'rnr0lan\nvport rnr0 brwifi200020 20\n'		# control: no leaf uplink
+	acheck0 " " bhs 'guard\nvport rnr2 brwifi200020 20\n'			# control: rnr0 not applied as a LAN port
+	rm -f "$LCA"; R0LAN= VN_rnr0=; LAN_APPLIED=/nonexistent; LAN_CONF=/nonexistent
 	# the loop guard's counters: <expect> <nft listing>
 	bcheck() {
 		c=$(printf "$2" | bh_counts | tr '\n' '|')
@@ -1030,6 +1119,7 @@ selftest() {
 	}
 	latchk "rnr2 " rnr2 ""				# the bare jack the loop came back on
 	latchk "rnr3 " rnr3 " 4:10"			# ... rnr3, whatever the 2.5G jacks
+	latchk "rnr0 " rnr0 ""				# a leaf's rnr0 trunk (rnr0 or rnr0.<vid>): the whole port
 	latchk "jack4 jack6 " rnr1 " 4:10 6:20 4:20"	# a 2.5G jack, no switch lookup: every jack carrying a VLAN, once each
 	latchk "" rnr1 ""				# no jack applied: nothing to latch
 	latchk "" other " 4:10"				# a Wi-Fi port: dropped and logged, nothing latched

@@ -11,25 +11,28 @@
 # created) when the last user lets go: a Wi-Fi restart never drops the wired
 # members, and a VLAN with jacks and no running SSID still has its bridge.
 #
-#   gt-be98-l2 up <user> <bridge> <trunk> <vid> [<wired>]
+#   gt-be98-l2 up <user> <bridge> <trunk> <vid> [<wired>...]
 #       the bridge (created or adopted: no STP, forward_delay 0, IPv6 off but
 #       on a bridge gt-be98-gw holds, up), <trunk>.<vid> (created or adopted,
 #       IPv6 off, up, enslaved, not isolated; the trunk is brought up if
 #       down, never re-addressed); user
-#       recorded. <wired> (rnr1..rnr3, never rnr0, never the trunk): the
-#       user's WIRED MEMBER <wired>.<vid> too, created or adopted like the
-#       trunk VLAN and recorded as that user's (the RTL8372 tags each jack's
-#       native VLAN V on rnr1, so the jacks of VLAN V reach the SoC on
-#       rnr1.V: gt-be98-lan passes rnr1). An `up` without <wired>, or with
-#       another one, drops the user's former wired member (deleted when
-#       this tool created it): one call states all the user wants.
+#       recorded. <wired> (rnr1..rnr6, never the trunk; rnr0 only on a mesh
+#       leaf's bridge, trunk bhs: there rnr0 is no uplink but the leaf's
+#       LAN trunk, gt-be98-lan LAN_PORT_rnr0): the user's WIRED MEMBERS
+#       <wired>.<vid> too, created or adopted like the trunk VLAN and
+#       recorded as that user's (the RTL8372 tags each jack's native VLAN V
+#       on rnr1, so the jacks of VLAN V reach the SoC on rnr1.V: gt-be98-lan
+#       passes rnr1; a leaf's rnr0 carries VLAN V tagged: rnr0.V). An `up`
+#       drops the user's former wired members it does not name (deleted when
+#       this tool created them): one call states all the user wants.
 #       A bridge whose trunk or VLAN changed loses the old
 #       sub-interface first (deleted when this tool created it), its wired
 #       members and its bare wired ports (rnr*: they joined the old VLAN),
 #       and forgets its other users (they come back with `up`). A failed up
 #       is undone (as by `down` of that user). Refused: a
 #       VLAN another bridge holds, a name that is not brwifi<digits>,
-#       rnr0..rnr3, 1..4094, a wired port that is rnr0 or the trunk.
+#       rnr0..rnr3, 1..4094, a wired port that is the trunk, or rnr0 on a
+#       bridge whose trunk is not bhs.
 #   gt-be98-l2 down <user> <bridge>
 #       the user let go (its wired member is removed: deleted when this
 #       tool created it); the last one deletes the sub-interface and the bridge
@@ -116,6 +119,7 @@ VLANCFG=${GT_BE98_VLANCFG:-/proc/net/vlan/config}
 PROCNET=${GT_BE98_PROCNET:-/proc/sys/net}
 NETWORKS=${GT_BE98_NETWORKS:-/etc/gt-be98-networks.conf}
 GW_HOLD=${GT_BE98_GW_HOLD:-$RUNDIR/gt-be98-gw/hold}
+WIFI_PLAN=${GT_BE98_WIFI_PLAN:-$RUNDIR/gt-be98-wifi/gen/plan}
 
 err() { echo "gt-be98-l2: $*" >&2; logger -t gt-be98-l2 -- "$*" 2>/dev/null; return 1; }
 
@@ -123,7 +127,9 @@ valid_bridge() {
 	case "$1" in brwifi[0-9]*) ;; *) return 1 ;; esac
 	case "${1#brwifi}" in *[!0-9]*) return 1 ;; esac
 }
-valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; *) return 1 ;; esac; }
+# rnr0..rnr3, bhs; rnr4..rnr6 only where the board has the netdev (the
+# RT-BE86U's jacks 3..1)
+valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
 # a mesh link netdev: an AP_VLAN (<bss>.sta<aid>) or a Wi-Fi station
 valid_link() {
 	case "$1" in bcawl[0-9]*|wlan[0-9]*) ;; *) return 1 ;; esac
@@ -152,7 +158,11 @@ trunk_dev() {
 	*) echo "$1" ;;
 	esac
 }
-valid_wired() { case "$1" in rnr[1-3]) return 0 ;; *) return 1 ;; esac; }
+# wired port $1 on trunk $2: rnr1..rnr6 (RT-BE86U jacks rnr3..rnr6); rnr0 only on a mesh leaf (trunk bhs:
+# rnr0 is not the uplink there, it is the leaf's LAN trunk)
+valid_wired() {
+	case "$1" in rnr[1-6]) return 0 ;; rnr0) [ "${2:-}" = bhs ] ;; *) return 1 ;; esac
+}
 valid_vid() {
 	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
 	[ ${#1} -le 4 ] && [ "$1" -ge 1 ] && [ "$1" -le 4094 ]
@@ -225,13 +235,14 @@ wired_drop() {
 		ip link set dev "$d" nomaster || return 1
 	fi
 }
-# the wired members of bridge $1 of user $2 ("" = every user) except dev $3
-# leave it; S_WIRED keeps the others (and one whose removal failed)
+# the wired members of bridge $1 of user $2 ("" = every user) except the
+# devs of list $3 leave it; S_WIRED keeps the others (and one whose removal
+# failed)
 wired_prune() {
 	local w u d k=
 	for w in $S_WIRED; do
 		u=${w%%:*}; d=${w#*:}; d=${d%%:*}
-		if { [ -z "$2" ] || [ "$u" = "$2" ]; } && [ "$d" != "${3:-}" ]; then
+		if { [ -z "$2" ] || [ "$u" = "$2" ]; } && ! case " ${3:-} " in *" $d "*) true ;; *) false ;; esac; then
 			wired_drop "$1" "$w" && continue
 			err "$1: wired member $d not removed"
 		fi
@@ -259,24 +270,40 @@ sub_drop() {
 # reaches its LAN through the station, so the wired trunk VLAN would close a
 # loop through that LAN, netguard rule 4); else vlan. Keys in any order,
 # unknown keys ignored; read with `read` (no fork).
+# A CLIENT BRIDGE's network (the Wi-Fi plan names bridge $2 on a "repeater
+# <dev> <mode> <bridge>" line: a station of the list is a port of it) is
+# gateway too, from the plan, i.e. before the station joins and while it
+# has fallen back to 3-address (the hold above covers only the joined
+# station): its LAN reaches the upstream through the Wi-Fi, a wired trunk
+# VLAN would close a loop through that LAN. Opt-in: wired_trunk=1 on the
+# network's line of the network list carries the trunk VLAN anyway.
 vid_mode() {
-	local l w v m
+	local l w v m k rep= opt=
 	MODE=vlan
 	[ -n "${2:-}" ] && [ -e "$GW_HOLD/$2" ] && { MODE=gateway; return 0; }
 	[ -n "${2:-}" ] && [ -e "$L2/uplink-wifi/$2" ] && { MODE=gateway; return 0; }
+	if [ -n "${2:-}" ] && [ -r "$WIFI_PLAN" ]; then
+		while read -r k w m l _; do
+			[ "$k" = repeater ] && [ "$l" = "$2" ] && { rep=1; break; }
+		done < "$WIFI_PLAN"
+	fi
 	case "$1" in 1) return 0 ;; esac
-	[ -r "$NETWORKS" ] || return 0
-	set -f
-	while IFS= read -r l || [ -n "$l" ]; do
-		case "$l" in ''|'#'*) continue ;; esac
-		v= m=
-		# shellcheck disable=SC2086 # word split, no glob
-		for w in $l; do
-			case "$w" in vlan=*) v=${w#vlan=} ;; mode=*) m=${w#mode=} ;; esac
-		done
-		[ "$v" = "$1" ] && [ "$m" = gateway ] && { MODE=gateway; break; }
-	done < "$NETWORKS"
-	set +f
+	if [ -r "$NETWORKS" ]; then
+		set -f
+		while IFS= read -r l || [ -n "$l" ]; do
+			case "$l" in ''|'#'*) continue ;; esac
+			v= m= k=
+			# shellcheck disable=SC2086 # word split, no glob
+			for w in $l; do
+				case "$w" in vlan=*) v=${w#vlan=} ;; mode=*) m=${w#mode=} ;; wired_trunk=*) k=${w#wired_trunk=} ;; esac
+			done
+			[ "$v" = "$1" ] || continue
+			[ "$m" = gateway ] && { MODE=gateway; set +f; return 0; }
+			[ "$k" = 1 ] && opt=1
+		done < "$NETWORKS"
+		set +f
+	fi
+	[ -n "$rep" ] && [ -z "$opt" ] && MODE=gateway
 	return 0
 }
 
@@ -510,19 +537,23 @@ cmd_trunks() {
 }
 
 cmd_up() {
-	local u=$1 b=$2 t=$3 v=$4 s=$3.$4 w=${5:-} ws= f o p x made
+	local u=$1 b=$2 t=$3 v=$4 s=$3.$4 wl= ws= w f o p x
+	shift 4
 	valid_user "$u" || { err "user '$u' refused"; return 1; }
 	valid_bridge "$b" || { err "bridge '$b' refused (brwifiN only)"; return 1; }
-	valid_trunk "$t" || { err "trunk '$t' refused (rnr0..rnr3, bhs)"; return 1; }
+	valid_trunk "$t" || { err "trunk '$t' refused (rnr0..rnr3, bhs; rnr4..rnr6 where present)"; return 1; }
 	valid_vid "$v" || { err "VLAN '$v' refused (1-4094)"; return 1; }
-	if [ -n "$w" ]; then
-		valid_wired "$w" || { err "wired port '$w' refused (rnr1..rnr3)"; return 1; }
+	for w; do
+		valid_wired "$w" "$t" || { err "wired port '$w' refused (rnr1..rnr6; rnr0 on a mesh leaf's bridge, trunk bhs, only)"; return 1; }
 		[ "$w" != "$t" ] || { err "wired port $w is the trunk: refused"; return 1; }
-		ws=$w.$v
-	fi
+		case " $wl " in *" $w "*) err "wired port $w named twice"; return 1 ;; esac
+		wl="$wl $w"; ws="$ws $w.$v"
+	done
 	x=$(trunk_dev "$t")
 	[ -n "$x" ] && [ -e "$SYSNET/$x" ] || { err "trunk $t not present: $b not bridged"; return 1; }
-	[ -z "$w" ] || [ -e "$SYSNET/$w" ] || { err "wired port $w not present: $b not bridged"; return 1; }
+	for w in $wl; do
+		[ -e "$SYSNET/$w" ] || { err "wired port $w not present: $b not bridged"; return 1; }
+	done
 	# one bridge per VLAN of a trunk (a lan-only bridge of a network
 	# without an SSID yields to the Wi-Fi's: header)
 	for f in "$L2"/brwifi*; do
@@ -550,10 +581,10 @@ cmd_up() {
 		o=$(master_of "$s")
 		[ -z "$o" ] || [ "$o" = "$b" ] || { err "$s is a port of $o: $b refused"; return 1; }
 	fi
-	if [ -n "$ws" ]; then
-		o=$(master_of "$ws")
-		[ -z "$o" ] || [ "$o" = "$b" ] || { err "$ws is a port of $o: $b refused"; return 1; }
-	fi
+	for w in $ws; do
+		o=$(master_of "$w")
+		[ -z "$o" ] || [ "$o" = "$b" ] || { err "$w is a port of $o: $b refused"; return 1; }
+	done
 	st_read "$b" || { S_TRUNK=$t S_UPLINK=$t S_VID=$v; S_MB=0 S_MV=0 S_USERS= S_WIRED=; }
 	# the bridge's VLAN changed: the old one goes first
 	if [ "$S_UPLINK.$S_VID" != "$s" ]; then
@@ -606,10 +637,15 @@ cmd_up() {
 	# the mesh root's downlink trunks (bh<k>): their backhaul VLAN of this
 	# bridge (none on a leaf's bridge); a failure is logged, the bridge runs
 	bh_attach_all "$b"
-	# the user's wired member: what it named, and nothing else of its own
+	# the user's wired members: what it named, and nothing else of its own
 	wired_prune "$b" "$u" "$ws"; st_write "$b"
-	[ -n "$ws" ] || return 0
-	made=
+	for w in $wl; do wired_add "$b" "$u" "$w" "$v" || return 1; done
+	return 0
+}
+
+# wired member $3.$4 of user $2 into bridge $1 (created or adopted; state S_*)
+wired_add() {
+	local b=$1 u=$2 w=$3 v=$4 ws=$3.$4 x o made=
 	for x in $S_WIRED; do
 		o=${x#*:}
 		[ "${o%%:*}" = "$ws" ] || continue
@@ -711,7 +747,7 @@ cmd_list() {
 
 c=${1:-}; [ $# -gt 0 ] && shift
 case "$c" in
-up)	[ $# = 4 ] || [ $# = 5 ] || { err "usage: up <user> <bridge> <trunk> <vid> [<wired>]"; exit 2; }
+up)	[ $# -ge 4 ] && [ $# -le 8 ] || { err "usage: up <user> <bridge> <trunk> <vid> [<wired>...]"; exit 2; }
 	# a failed up leaves nothing of this user (what it created is undone)
 	lock || exit 1; cmd_up "$@"; r=$?; [ $r = 0 ] || cmd_down "$1" "$2"; unlock; exit $r ;;
 down)	[ $# = 2 ] || { err "usage: down <user> <bridge>"; exit 2; }

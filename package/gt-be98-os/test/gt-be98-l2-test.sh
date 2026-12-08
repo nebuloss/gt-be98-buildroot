@@ -134,6 +134,19 @@ for a in "lan brwifi11 rnr0 55 rnr0" "lan brwifi11 rnr1 55 rnr1" "lan brwifi11 r
 done
 L up lan brwifi11 rnr0 55 rnr2; check "control: up lan brwifi11 rnr0 55 rnr2" "0 brwifi11" "$? $(master rnr2.55)"
 L down lan brwifi11
+# a trunk on rnr4..rnr6 (the RT-BE86U's jacks): only where the netdev exists
+L up wifi brwifi11 rnr5 56; check "trunk rnr5 absent: refused" "1 no" "$? $(ex brwifi11)"
+check "... the message names the ports" 1 "$(grep -c "trunk 'rnr5' refused (rnr0..rnr3, bhs; rnr4..rnr6 where present)" "$T/err")"
+L up wifi brwifi11 rnr7 56; check "trunk rnr7: refused" "1 no" "$? $(ex brwifi11)"
+mkdir -p "$N/rnr5"
+L up wifi brwifi11 rnr5 56; check "trunk rnr5 present: accepted, rnr5.56 in the bridge" "0 brwifi11" "$? $(master rnr5.56)"
+L down wifi brwifi11; check "trunk rnr5: down deletes rnr5.56" "no" "$(ex rnr5.56)"
+rm -rf "$N/rnr5"
+# the RT-BE86U's jacks 3..1 (rnr4..rnr6) are wired members like rnr2/rnr3
+port rnr5
+L up lan brwifi11 rnr0 55 rnr5; check "RT-BE86U: up lan brwifi11 rnr0 55 rnr5 (jack 2)" "0 brwifi11" "$? $(master rnr5.55)"
+L down lan brwifi11
+L up lan brwifi11 rnr0 55 rnr7; check "refused: rnr7 (no such Runner jack on any board)" "1 no" "$? $(ex brwifi11)"
 # the bridge's VLAN moves: the wired member of the old VLAN goes
 L up lan brwifi12 rnr0 30 rnr1; L up wifi brwifi12 rnr0 31
 check "VLAN 30 -> 31: rnr1.30 deleted, no wired record, only wifi left" "no |wifi " "$(ex rnr1.30) $(wired brwifi12)|$(users brwifi12)"
@@ -207,6 +220,24 @@ check "up while held: the bridge's IPv6 left to gt-be98-gw (disable_ipv6 not rew
 rm -f "$T/run/gt-be98-gw/hold/brwifi30"
 L up lan brwifi30 rnr0 30 rnr1; check "control: up when not held: IPv6 off on the bridge (disable_ipv6=1)" 1 "$(cat "$T/procnet/ipv6/conf/brwifi30/disable_ipv6")"
 L sync; check "released, then sync: rnr0.30 carried again, rnr1.30 kept" "0 brwifi30 brwifi30" "$? $(master rnr0.30) $(master rnr1.30)"
+# a CLIENT BRIDGE's network (the Wi-Fi plan: a station is a repeater port of
+# its bridge): no wired trunk VLAN, before and without the station's hold
+# (owner 2026-12-08: the 10G port never trunks it by default); wired_trunk=1
+# on the network's line is the opt-in
+mkdir -p "$T/run/gt-be98-wifi/gen"
+printf 'station 5gl bcawl1 /x/sta-bcawl1.conf 0 -\nrepeater bcawl1 4addr brwifi30\n' > "$T/run/gt-be98-wifi/gen/plan"
+check "mode 30 of a client bridge's bridge (plan repeater line): gateway" gateway "$(L mode 30 brwifi30)"
+check "control: mode 30 of another bridge: vlan" vlan "$(L mode 30 brwifi31)"
+L sync; check "sync, client bridge: rnr0.30 removed, rnr1.30 kept" "0 no brwifi30" "$? $(ex rnr0.30) $(master rnr1.30)"
+L up lan brwifi30 rnr0 30 rnr1; check "up, client bridge: still no rnr0.30" "0 no" "$? $(ex rnr0.30)"
+sed -i 's/^\(.*vlan=30 subnet=192.168.30.1\/24\)$/\1 wired_trunk=1/' "$GT_BE98_NETWORKS"
+check "opt-in wired_trunk=1: mode 30 vlan" vlan "$(L mode 30 brwifi30)"
+L sync; check "opt-in, sync: rnr0.30 carried again" "0 brwifi30" "$? $(master rnr0.30)"
+sed -i 's/ wired_trunk=1$//' "$GT_BE98_NETWORKS"
+check "opt-in removed: gateway again" gateway "$(L mode 30 brwifi30)"
+rm -f "$T/run/gt-be98-wifi/gen/plan"
+check "control: no plan, mode 30 vlan" vlan "$(L mode 30 brwifi30)"
+L sync
 # the last down of a gateway bridge: nothing of a trunk to delete, bridge gone
 L down wifi brwifi9; ip link set dev rnr3 nomaster; L down lan brwifi9
 check "last down of a gateway bridge: bridge and rnr1.44 deleted, state gone" "no no no" "$(ex brwifi9) $(ex rnr1.44) $([ -e "$T/run/gt-be98-l2/brwifi9" ] && echo yes || echo no)"
@@ -296,5 +327,20 @@ L sync; check "uplink-wifi hold: rnr0.970 removed (the network reaches its LAN t
 rm -f "$T/run/gt-be98-l2/uplink-wifi/brwifi100070"; L sync
 check "control: the hold gone: rnr0.970 carried again" "brwifi100070" "$(master rnr0.970)"
 L down net brwifi100070
+# [RT-BE86U] a mesh LEAF's rnr0 is its LAN trunk (gt-be98-lan LAN_PORT_rnr0): rnr0.<vid> is a wired
+# member of a leaf bridge (trunk bhs), beside the 2.5G jacks' rnr1.<vid>; never on a wired trunk
+port bcawl6; L uplink bcawl6
+L up lan brwifi150 bhs 50 rnr0; check "leaf: up lan brwifi150 bhs 50 rnr0: bhs.50 and rnr0.50 in it, rnr0.50 recorded lan's (made)" \
+	"0 brwifi150 brwifi150 lan rnr0.50 1|" "$? $(master bhs.50) $(master rnr0.50) $(wired brwifi150)"
+L up lan brwifi150 bhs 50 rnr1 rnr0; check "leaf: rnr1.50 and rnr0.50 both wired members of one user" "0 brwifi150 brwifi150 2" \
+	"$? $(master rnr1.50) $(master rnr0.50) $(wired brwifi150 | tr '|' '\n' | grep -c '^lan ')"
+L up lan brwifi153 bhs 53 rnr1 rnr0; check "leaf: one fresh up with rnr1 and rnr0: both made, both recorded" "0 brwifi153 brwifi153 lan rnr1.53 1|lan rnr0.53 1|" \
+	"$? $(master rnr1.53) $(master rnr0.53) $(wired brwifi153)"
+L down lan brwifi153
+L up lan brwifi150 bhs 50 rnr1; check "an up that no longer names rnr0: rnr0.50 deleted, rnr1.50 kept" "0 no brwifi150" "$? $(ex rnr0.50) $(master rnr1.50)"
+L up lan brwifi151 rnr2 51 rnr0; check "control: rnr0 as a wired member on a wired trunk (not a leaf): refused, nothing made" "1 no no" "$? $(ex brwifi151) $(ex rnr0.51)"
+L up lan brwifi152 rnr0 52 rnr0; check "control: rnr0 on its own trunk: refused" "1 no" "$? $(ex brwifi152)"
+L up lan brwifi150 bhs 50 rnr0 rnr0; check "a wired port named twice: refused" 1 $?
+L down lan brwifi150; L uplink -
 echo "gt-be98-l2-test: $pass ok, $fail failed"
 [ $fail -eq 0 ]

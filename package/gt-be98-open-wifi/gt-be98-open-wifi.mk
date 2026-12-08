@@ -100,6 +100,31 @@
 # dev-int 2026-12-08 (imgdev3): om-dev-int-2026-12-08 ebfdc2fa = imgdev1 e4973120 + mcopt, wfd-flush, coredump,
 #  wpa3r3 (OCV), twt-sr, steer, wps-sta, stastats, qos + mscs, zwdfs-wide, atf, afc, sta-roam, monitor, gate
 #  declarations (tools/om/declared/dev-int3-2026-12-08.txt) and the param census of the merged make bench (395+4).
+# om-board-rtbe86u-2026-12-07 bf8b35ab (lane rtbe86u): main d936b346 (= RC16 b1572415 + the RC15.1 AP-PMKSA-STALE
+#  fix 63863541) + BOARD TABLE (bca_board.{h,c}: the .nvm name, each radio's nvram block and the PCI-domain band/unit/MLO
+#  map as data, picked from the device tree's compatible; "asus,rt-be86u" = RT-BE86U.nvm, the 5 GHz radio on domain 1 =
+#  block 1, the whole 5 GHz band, bcawl1; any other tree = the GT-BE98 values as before). No module parameter, no
+#  mutable global; gates vs main: G1-G3, G8, G9 PASS, G4/G7 declared (tools/om/declared/board-rtbe86u.txt).
+# om-67263-vstep-2026-12-08 239384ce (lane be86u-eth): bf8b35ab + the "67263" 5 GHz voltage step (bca_vstep.c, from the
+#  vendor GPL siutils.c si_cnfrm_voltage_and_reset_otp_ctrl): board quirk BCA_QUIRK_67263_VSTEP on the RT-BE86U's
+#  domain 1 only (WLC_GET_REVINFO, then the AVS DAC step to 850 mV + the OTP control reset); a 67263 on a firmware
+#  without the vendor's "disable AVS for 67263" is refused (radio down). GT-BE98: no extra ioctl, no change. No param.
+# om-67263-vstep-2026-12-08 a64570bb: 239384ce + the image flag moved from bca_dev to struct bca_chip (G9 ratchet), gate
+#  declarations tools/om/declared/67263-vstep.txt; same behaviour.
+# om-rtbe86u-fw-2026-12-08 232b1c1c (lane be86u-eth): a64570bb + per-build firmware selection by signature (bca_fwbuild.c:
+#  build named from its bytes, data layout verified on 9 literal-pool anchors, a shifted build refused; ADDBA site by its
+#  signature; trap-scan window from the image). The RT-BE86U board tries brcm/bca/6726b0/rtecdc-rt-be86u.bin first
+#  (vendor-firmware option RT_BE86U_WIFI, local conf WIFI_BOARD_FW=1), else the shared build. Gates GREEN vs a64570bb.
+# om-rtbe86u-2026-12-08 fb0f4b51 (the RT-BE86U Wi-Fi lanes combined): 232b1c1c + the board's single radio: PCIe cores
+#  0/2 and the NIC-mode BCM6711 (dom3) are BCA_ROLE_NONE and refused at probe, so one radio of ours (5 GHz, dom1); no MLO
+#  group on a board with fewer than two MLO members (single-link radio, own wiphy). The voltage step kept is bca_vstep.c,
+#  cross-checked instruction by instruction against the stock RT-BE86U dhd.ko. GT-BE98: unchanged. No param.
+# om-rtbe86u-2026-12-08 f489723e: fb0f4b51 + the firmware data-layout check scans every 0x1000 shift in +-0x8000 and
+#  refuses a majority anchor match at any non-zero shift (GT-BE19000 +0x3000, GT-BE98 Pro +0x4000, GT-BE19000AI +0x7000
+#  used to load unverified); host self-test on ten real images + mutants in G6. Gates GREEN vs fb0f4b51. No param.
+# [boardconf 12-08] br-boardconf-2026-12-08 = dev-int + br-rtbe86u-bridge: the pin stays dev-int's; the RT-BE86U
+#  open-wifi commits (f489723e, above) are NOT in it yet (an integration merge, conflicts in not yet tried): an RT-BE86U
+#  build needs that merged pin first. The GT-BE98 build is dev-int's.
 GT_BE98_OPEN_WIFI_VERSION = ebfdc2fac15e8c2967311d571dc94f636e0cb8ad
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git

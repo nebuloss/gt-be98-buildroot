@@ -31,6 +31,9 @@ BR_CONFIG=${BR2_CONFIG:?run from Buildroot}
 LOCAL_CONF=$(sed -n 's/^BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF="\(.*\)"$/\1/p' "$BR_CONFIG")
 RELEASE_MODE=no
 grep -q '^BR2_PACKAGE_GT_BE98_OS_RELEASE=y' "$BR_CONFIG" && RELEASE_MODE=yes
+# the board (gt-be98-os Config.in): GT-BE98 when the .config names none
+BOARD=$(sed -n 's/^BR2_PACKAGE_GT_BE98_OS_BOARD="\(.*\)"$/\1/p' "$BR_CONFIG")
+BOARD=${BOARD:-GT-BE98}
 STOCK_BOOTFS=
 RESCUE=0
 WDT_MAX=600
@@ -38,6 +41,10 @@ IMAGE=netroot
 ROOTFS_URL=
 PAD_TOTAL_MB=30
 NAND=off
+# the FIT header signature (the STIF record the Broadcom TPL checks on a
+# secure unit, fithdrsig.py): an RSA private key, kept outside git (the
+# PUBLIC Broadcom demo key Krot-fld.pem, local.conf.example); empty: unsigned
+BOOTFS_SIGN_KEY=
 [ -n "$LOCAL_CONF" ] && . "$LOCAL_CONF"
 SHARE=$HOST_DIR/share/gt-be98-mainline/mainline-boot
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -51,17 +58,52 @@ die() { echo "post-image: $*" >&2; exit 1; }
 [ -f "$SHARE/mkbootfs.py" ] || die "$SHARE missing (gt-be98-open-ethernet)"
 [ -n "$STOCK_BOOTFS" ] || die "STOCK_BOOTFS not set in the local configuration ($LOCAL_CONF)"
 [ -f "$STOCK_BOOTFS" ] || die "STOCK_BOOTFS $STOCK_BOOTFS missing"
+if [ -n "$BOOTFS_SIGN_KEY" ]; then
+	[ -f "$BOOTFS_SIGN_KEY" ] || die "BOOTFS_SIGN_KEY $BOOTFS_SIGN_KEY missing"
+	[ -f "$SHARE/fithdrsig.py" ] || die "$SHARE/fithdrsig.py missing (gt-be98-open-ethernet too old)"
+	# a pinned.sha256 next to the key (the fetched input's pin): must match
+	k=$(dirname "$BOOTFS_SIGN_KEY")/pinned.sha256
+	if [ -f "$k" ]; then
+		(cd "$(dirname "$BOOTFS_SIGN_KEY")" && grep " \*\{0,1\}$(basename "$BOOTFS_SIGN_KEY")\$" pinned.sha256 | sha256sum -c --status) ||
+			die "BOOTFS_SIGN_KEY $BOOTFS_SIGN_KEY does not match $k"
+	fi
+fi
 case "$RESCUE" in 0|1) ;; *) die "RESCUE must be 0 or 1" ;; esac
 case "$IMAGE" in netroot|initrd) ;; *) die "IMAGE must be netroot or initrd" ;; esac
 case "$NAND" in off|ro|rw-jffs) ;; *) die "NAND must be off, ro or rw-jffs" ;; esac
 case "$ROOTFS_URL" in ''|http://*) ;; *) die "ROOTFS_URL: http:// only (BusyBox wget)" ;; esac
 case "$ROOTFS_URL" in *[!A-Za-z0-9:/._~%+@-]*) die "ROOTFS_URL: unexpected characters" ;; esac
+# the board: its dts (open-ethernet tools/mainline-boot), its MPM pool, and the
+# stock FIT configurations that boot it (mkbootfs.py --board)
+case "$BOARD" in
+GT-BE98)
+	BOARD_DTS=gt-be98-mlboot.dts MPM_SIZE=0x10000000 MKBOOTFS_BOARD=
+	# stock mtdparts: 2097152(loader),265289728@2097152(image), crashlog after
+	NAND_IMAGE_SIZE=0xfd00000 ;;
+RT-BE86U)
+	# 1 GiB: stock's own MPM buffer pool (dt_reserved_bufmem, 128 MB)
+	BOARD_DTS=rt-be86u-mlboot.dts MPM_SIZE=0x8000000 MKBOOTFS_BOARD="--board RT-BE86U"
+	# NAND: its stock env (env_NAND_2M_RT-BE86U.conf) has IMAGE=NAND:2M,1024M
+	# and no crashlog partition: "image" runs from 2 MiB to the end of the
+	# chip (whose size is not known before the box: the 1022 MiB partition
+	# is cut to the device by the MTD core, "size truncated"). UBI volume
+	# ids/names are SDK constants, as on the GT-BE98; its LEB size (126976
+	# on a 2 KiB-page chip, which UBI_VID_OFFSET=2048 assumes) is read on the
+	# box first: gt-be98-flash.sh refuses any other, so a slot-1 rootfs only
+	# exists where it holds. Read-only only (NAND=ro): no NAND write until
+	# the layout and its /jffs are read on the board (docs/RT-BE86U-DAY1.md)
+	NAND_IMAGE_SIZE=0x3fe00000
+	[ "$NAND" != rw-jffs ] || die "BOARD=RT-BE86U: NAND=rw-jffs refused until its flash layout and /jffs are read on the board (NAND=ro or off; docs/RT-BE86U-DAY1.md)"
+	;;
+*) die "unknown board '$BOARD'" ;;
+esac
+[ -f "$SHARE/$BOARD_DTS" ] || die "$SHARE/$BOARD_DTS missing (open-ethernet too old for board $BOARD)"
 # a release image carries no lab address: no HTTP rootfs fallback (the
 # initramfs then boots a GTBE98-ROOT USB partition or slot 1's vol 4 only)
 [ "$RELEASE_MODE" = no ] || [ -z "$ROOTFS_URL" ] ||
 	die "RELEASE=1: ROOTFS_URL must be empty (it is written into the initramfs)"
-[ "$IMAGE" = netroot ] && [ -z "$ROOTFS_URL" ] &&
-	echo "post-image: WARNING: IMAGE=netroot without ROOTFS_URL: only a GTBE98-ROOT USB root can boot"
+[ "$IMAGE" = netroot ] && [ -z "$ROOTFS_URL" ] && [ "$NAND" = off ] &&
+	echo "post-image: WARNING: IMAGE=netroot without ROOTFS_URL and NAND=off: only a GTBE98-ROOT USB root can boot"
 
 # ---- 1. initramfs + kernel relink ---------------------------------------------------
 # the rootfs for HTTP / USB / slot 1 (UBI vol 4 "rootfs1"): its sha256 and
@@ -135,9 +177,9 @@ grep -q '^CONFIG_CMDLINE_FORCE=y' "$LINUX_DIR/.config" || die "CONFIG_CMDLINE_FO
 D=$B/dt
 mkdir -p "$D"
 printf '#define ML_BOOTARGS "%s"\n' "$CMDLINE" > "$D/mlboot-bootargs.h"
-cat > "$D/gt-be98-os.dts" <<'EOF'
-/* GT-BE98 mainline OS: the diagnostic board dts (+ the rootfs initrd) */
-#include "gt-be98-mlboot.dts"
+printf '/* GT-BE98 mainline OS: the diagnostic board dts (+ the rootfs initrd), board %s */\n#include "%s"\n' \
+	"$BOARD" "$BOARD_DTS" > "$D/gt-be98-os.dts"
+cat >> "$D/gt-be98-os.dts" <<'EOF'
 
 /*
  * NAND=ro (PHASE 1, read-only): the BCM4916 NAND controller (mainline
@@ -172,7 +214,7 @@ cat > "$D/gt-be98-os.dts" <<'EOF'
 
 		partition@200000 {
 			label = "image";
-			reg = <0x200000 0xfd00000>;
+			reg = <0x200000 ML_NAND_IMAGE_SIZE>;
 #ifndef ML_NAND_RW_JFFS
 			read-only;
 #endif
@@ -225,11 +267,11 @@ BUILD_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(sha256sum "$B/Image.lzo" | cut -c1-12)-$N
 mkdtb() {	# [initrd start, initrd end]
 	set -- ${1:+-DML_INITRD_START=$1 -DML_INITRD_END=$2} "-DML_BUILD_ID=\"$BUILD_ID\""
 	case "$NAND" in
-	ro) set -- "$@" -DML_NAND_RO ;;
-	rw-jffs) set -- "$@" -DML_NAND_RO -DML_NAND_RW_JFFS ;;
+	ro) set -- "$@" -DML_NAND_RO -DML_NAND_IMAGE_SIZE=$NAND_IMAGE_SIZE ;;
+	rw-jffs) set -- "$@" -DML_NAND_RO -DML_NAND_RW_JFFS -DML_NAND_IMAGE_SIZE=$NAND_IMAGE_SIZE ;;
 	esac
 	cpp -nostdinc -undef -D__DTS__ -DML_USB -DML_PCIE -DML_PCIE_ALL \
-		-DML_MPM_SIZE=0x10000000 "$@" -x assembler-with-cpp \
+		-DML_MPM_SIZE=$MPM_SIZE "$@" -x assembler-with-cpp \
 		-I "$D" -I "$SHARE" -I "$LINUX_DIR/arch/arm64/boot/dts/broadcom/bcmbca" \
 		-I "$LINUX_DIR/scripts/dtc/include-prefixes" -I "$LINUX_DIR/include" \
 		"$D/gt-be98-os.dts" > "$D/gt-be98-os.dts.pre"
@@ -242,7 +284,8 @@ BASE=$(python3 "$HERE/fit-rootfs.py" base "$STOCK_BOOTFS")
 mkfit() {
 	out=$1; shift
 	rm -rf "$B/fit"
-	python3 "$SHARE/mkbootfs.py" "$STOCK_BOOTFS" "$B/Image.lzo" "$B/gt-be98-os.dtb" \
+	# shellcheck disable=SC2086 # MKBOOTFS_BOARD: empty or "--board <board>"
+	python3 "$SHARE/mkbootfs.py" $MKBOOTFS_BOARD "$STOCK_BOOTFS" "$B/Image.lzo" "$B/gt-be98-os.dtb" \
 		"$out" "$B/fit" >/dev/null
 	its=$B/fit/bootfs.its
 	n=0
@@ -253,6 +296,12 @@ mkfit() {
 		shift 3
 	done
 	[ $n = 0 ] || mkimage -E -p "$BASE" -f "$its" "$out" >/dev/null
+	# last: any mkimage run rewrites the padding the record lives in
+	if [ -n "$BOOTFS_SIGN_KEY" ]; then
+		python3 "$SHARE/fithdrsig.py" sign "$BOOTFS_SIGN_KEY" "$out" >/dev/null || die "$out: FIT header not signed"
+		python3 "$SHARE/fithdrsig.py" verify "$BOOTFS_SIGN_KEY" "$out" >/dev/null || die "$out: FIT header signature does not verify"
+	fi
+	return 0
 }
 
 rm -f "$B/ml-bootfs.itb" "$B/ml-bootfs-pad30.itb" "$B/ml-bootfs-pad"*.itb
@@ -299,6 +348,7 @@ if [ "$NAND" != off ]; then
 	rw-jffs) [ "$(cat "$D/rw-partitions")" = '"image";' ] || die "NAND=rw-jffs: only \"image\" may be writable" ;;
 	esac
 	grep -q 'brcm,nand-ecc-use-strap' "$D/gt-be98-os.dtb.dts" || die "NAND node missing"
+	grep -q "reg = <0x200000 $NAND_IMAGE_SIZE>;" "$D/gt-be98-os.dtb.dts" || die "NAND \"image\" partition is not 0x200000+$NAND_IMAGE_SIZE ($BOARD)"
 fi
 
 # minimal squashfs for slot 1's rootfs volume (vol 4): U-Boot only checks
@@ -313,21 +363,32 @@ mksquashfs "$B/rootfs1-stub.d" "$B/rootfs1-stub.squashfs" -noappend -all-root \
 # ---- 4. size checks ---------------------------------------------------------------
 # README.md, "Size limits": the kernel (image_size incl. BSS, le64 at
 # offset 16) must end below the FIT at 0x2000000; the bootfs itself: the
-# 14.7 MB diagnostic images boot, a 46 MB one did not reach the kernel
-# (2026-10-08), so the netroot FIT stays under 16 MiB.
+# TPL loads the whole bootfs volume (ubispl, CONFIG_SPL_UBI_MAX_VOL_LEBS
+# 256, bcm96813.h; the compiled 6813 TPL: cmp w4,#0xff) and refuses LEB
+# 256 and up: at most 256 LEBs of 126 976 B = 32 505 856 B (the 46 MB
+# image of 2026-10-08 = 363 LEBs did not boot). The RT-BE86U's TPL is not
+# dumped: the same config and LEB size assumed (a 256 KiB-block NAND would
+# double it). The netroot FIT stays under 16 MiB (its own margin).
 isz=$(od -A n -t u8 -j 16 -N 8 "$B/Image" | tr -d ' ')
 lim=$((0x2000000 - 0x200000))
 fsz=$(stat -c %s "$B/ml-bootfs.itb")
+FIT_MAX=$((256 * 126976))
 ssz=$(stat -c %s "$STOCK_BOOTFS")
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 {
 	echo "GT-BE98 mainline OS image (IMAGE=$IMAGE)"
+	[ "$BOARD" = GT-BE98 ] || echo "board: $BOARD ($BOARD_DTS, MPM $MPM_SIZE)"
 	echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	echo "kernel: $LINUX_VERSION"
 	sed 's/^/release: /' "$TARGET_DIR/etc/gt-be98-release" 2>/dev/null || true
 	echo "Image file: $(stat -c %s "$B/Image") B, image_size (incl. BSS) $isz B (limit $lim B)"
 	echo "Image.lzo: $(stat -c %s "$B/Image.lzo") B"
-	echo "ml-bootfs.itb: $fsz B (stock bootfs $ssz B) sha256 $(sha "$B/ml-bootfs.itb")"
+	echo "ml-bootfs.itb: $fsz B (stock bootfs $ssz B, TPL limit $FIT_MAX B) sha256 $(sha "$B/ml-bootfs.itb")"
+	if [ -n "$BOOTFS_SIGN_KEY" ]; then
+		echo "FIT header signature (STIF): signed, key sha256 $(sha "$BOOTFS_SIGN_KEY")"
+	else
+		echo "FIT header signature (STIF): none"
+	fi
 	[ ! -f "$B/ml-bootfs-pad$PAD_TOTAL_MB.itb" ] ||
 		echo "ml-bootfs-pad$PAD_TOTAL_MB.itb: $(stat -c %s "$B/ml-bootfs-pad$PAD_TOTAL_MB.itb") B sha256 $(sha "$B/ml-bootfs-pad$PAD_TOTAL_MB.itb")"
 	echo "rootfs.squashfs: $(stat -c %s "$B/rootfs.squashfs") B sha256 $(sha "$B/rootfs.squashfs")"
@@ -342,6 +403,7 @@ sha() { sha256sum "$1" | cut -d' ' -f1; }
 } > "$B/ml-bootfs.info"
 cat "$B/ml-bootfs.info"
 [ "$isz" -lt "$lim" ] || die "Image image_size $isz B >= $lim B: does not fit below the FIT"
+[ "$fsz" -le "$FIT_MAX" ] || die "ml-bootfs.itb $fsz B > $FIT_MAX B (256 LEBs): the TPL refuses it"
 if [ "$IMAGE" = netroot ]; then
 	[ "$fsz" -le $((16 * 1048576)) ] || die "netroot FIT $fsz B > 16 MiB"
 fi

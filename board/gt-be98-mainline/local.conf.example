@@ -19,6 +19,14 @@ BR2_DL_DIR=$HOME/be98/buildroot/dl
 # the stock bootfs FIT (dumpimage -p 0 of a stock .pkgtb): ATF, U-Boot and
 # the vendor DTBs are reused unchanged
 STOCK_BOOTFS=
+# the FIT header signature (the "STIF" record after the FIT header, which
+# the Broadcom TPL checks only on an OTP-secure unit; a normal unit never
+# reads it): the private key, outside git. Use Broadcom's PUBLIC demo key
+# Krot-fld.pem (targets/keys/demo/GEN3/ of the vendor GPL tree; the stock
+# GT-BE98 and RT-BE86U bootfs verify against it), fetched from its public
+# source with a pinned.sha256 next to it (checked when present). Empty:
+# unsigned. The size does not change.
+BOOTFS_SIGN_KEY=
 
 # --- vendor firmware (gt-be98-vendor-firmware; sha256-checked) -------------------
 # bcm4916-runner-microcode.bin, merlin16-shortfin.bin
@@ -82,6 +90,8 @@ WEBUI_DIR=
 # 1: the MLO build (one multi-radio wiphy; Wi-Fi 7 multi-link when a Wi-Fi network
 # sets mld_ap=1); empty or 0: the shipped build
 WIFI_MLO=
+# 1 = also install the board's own Wi-Fi firmware build (RT-BE86U only; the driver prefers it)
+WIFI_BOARD_FW=
 # Web UI admin password. Set either of these to ENABLE the webui service at
 # boot; with neither, the webui stays disabled (it never runs its first-run
 # open setup on the LAN). WEBUI_PASSWORD: >= 6 characters, stored in the image
@@ -89,3 +99,11 @@ WIFI_MLO=
 # WEBUI_PASSWORD_HASH: "SALT:HASH" in that same format.
 WEBUI_PASSWORD=
 WEBUI_PASSWORD_HASH=
+# RT-BE86U only (DEFCONFIG=rt-be86u_mainline_defconfig): the first-boot client
+# Wi-Fi bridge's upstream network (its station on the 5 GHz radio, 4-address,
+# bridged with jack 4). BRIDGE_SECURITY: psk2sae (default, WPA2 or WPA3),
+# psk2 or sae. Checked at build time by the image's gt-be98-wifi-gen. Empty:
+# the station only scans until the web UI sets it. Refused in a release.
+BRIDGE_SSID=
+BRIDGE_SECURITY=
+BRIDGE_PASSPHRASE=

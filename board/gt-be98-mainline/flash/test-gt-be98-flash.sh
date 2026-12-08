@@ -171,6 +171,35 @@ check flash-no-space-wrote-nothing nowrites
 mkroot; echo 131072 > "$F/sys/class/ubi/ubi0/eraseblock_size"; run flash-wrong-leb 1 "LEB size 131072" -- flash $FL
 mkroot; run flash-vol4-too-small 1 "VOL4_LEBS 2 <" -- flash $FL 2
 mkroot; run flash-usage 2 "flash --check" -- flash "$I/rootfs.squashfs" "$RSHA"
+
+# ---- the board guard (the kit's ml-bootfs.info "board:" vs the box's U-Boot board id) ----
+# an RT-BE86U kit: the helper in a kit directory with an ml-bootfs.info naming the board
+KIT86=$T/kit86
+mkdir -p "$KIT86"
+cp "$HERE/gt-be98-flash.sh" "$KIT86/"
+printf 'GT-BE98 mainline OS image (IMAGE=netroot)\nboard: RT-BE86U (rt-be86u-mlboot.dts, MPM 0x8000000)\n' > "$KIT86/ml-bootfs.info"
+run86() {	# as run, with the RT-BE86U kit's copy of the helper
+	name=$1 want=$2 text=$3; shift 4
+	out=$(GT_BE98_FLASH_ROOT=$F PATH="$B:$PATH" $SH "$KIT86/gt-be98-flash.sh" "$@" 2>&1); rc=$?
+	if [ "$rc" = "$want" ] && printf '%s\n' "$out" | grep -qF -- "$text"; then
+		echo "ok   $name (rc $rc)"; pass=$((pass + 1)); return 0
+	fi
+	echo "FAIL $name: rc $rc (want $want), want text '$text'; output:"
+	printf '%s\n' "$out" | sed 's/^/     | /'
+	fail=$((fail + 1)); return 1
+}
+boardid() { mkdir -p "$F/proc/environment"; printf '%s' "$1" > "$F/proc/environment/boardid"; }
+mkroot; boardid GT-BE98; run board-gtbe98-ok 0 "check only: nothing written" -- flash --check $FL
+mkroot; boardid GT-BE98_ICP; run board-gtbe98-variant-ok 0 "check only: nothing written" -- flash --check $FL
+mkroot; boardid RT-BE86U; run board-gtbe98-kit-on-86u 1 "this kit is for the GT-BE98; the box's board id is 'RT-BE86U'" -- flash --check $FL
+check board-refused-wrote-nothing nowrites
+mkroot; boardid GT-BE98PRO; run board-gtbe98-kit-on-pro 1 "board id is 'GT-BE98PRO'" -- flash --check $FL
+mkroot; boardid RT-BE86U; run86 board-86u-ok 0 "check only: nothing written" -- flash --check $FL
+mkroot; boardid RT-BE86U_2666; run86 board-86u-2666-ok 0 "check only: nothing written" -- flash --check $FL
+mkroot; boardid GT-BE98; run86 board-86u-kit-on-gtbe98 1 "this kit is for the RT-BE86U; the box's board id is 'GT-BE98'" -- flash --check $FL
+mkroot; run86 board-86u-kit-unreadable 1 "board id is unreadable" -- flash --check $FL
+mkroot; mkdir -p "$F/proc/nvram"; printf 'RT-BE86U' > "$F/proc/nvram/boardid"; run86 board-86u-nvram-path-ok 0 "check only: nothing written" -- flash --check $FL
+mkroot; run86 board-86u-status 0 "this kit: RT-BE86U" -- status
 mkroot; : > "$F/vol-corrupt"; run flash-readback-mismatch 1 "vol 4 read back" -- flash $FL
 
 # ---- boot: accepted ------------------------------------------------------------------------
@@ -206,6 +235,9 @@ else
 	skipped boot-register-guard; skipped boot-register-guard-no-arm
 fi
 reflashed; run boot-usage 2 "boot [--check]" -- boot --bogus
+reflashed; boardid RT-BE86U; run boot-board-mismatch 1 "this kit is for the GT-BE98" -- boot
+check boot-board-mismatch-no-arm rr_is 34
+reflashed; boardid RT-BE86U; run86 boot-board-86u-check-ok 0 "preconditions OK" -- boot --check
 
 echo "FLASH-TEST: $([ $fail = 0 ] && echo PASS || echo FAIL) $pass/$((pass + fail))$([ $skip = 0 ] || echo ", $skip skipped") (shell: $SH)"
 [ $fail = 0 ]
