@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * gt-be98-buttons: the box's WPS push button -> `gt-be98-wps pbc`.
+ * gt-be98-buttons: the box's WPS push button -> `gt-be98-wps button`.
  *
  *   gt-be98-buttons [-d DEVICE] [-c COMMAND] [-g SECONDS] [-n]
  *
@@ -9,9 +9,12 @@
  * gpio-keys-polled key KEY_WPS_BUTTON (board/gt-be98-mainline/post-image.sh).
  * This reads the input device that reports that key (the first
  * /dev/input/event* whose key bitmap has KEY_WPS_BUTTON, or -d) and, on each
- * press, runs COMMAND (default "/usr/sbin/gt-be98-wps pbc": a 2-minute
- * push-button session on the network that runs WPS; refused and logged by
- * the helper when no network does). A press within SECONDS (default 3) of
+ * press, runs COMMAND (default "/usr/sbin/gt-be98-wps button": a 2-minute
+ * push-button session, as the REGISTRAR on the network that runs WPS, or,
+ * in client or mesh-leaf mode (a station= whose link is down, or no WPS
+ * network), as the ENROLLEE: the station joins by WPS and keeps the
+ * credential (gt-be98-wps join; lane wps-sta 12-08). Refused and logged by
+ * the helper when neither applies). A press within SECONDS (default 3) of
  * the last accepted one is ignored: one session per press, a bouncing or
  * held button does not restart it.
  *
@@ -101,7 +104,7 @@ static void run(const char *cmd, int dry)
 
 int main(int argc, char **argv)
 {
-	const char *dev = NULL, *cmd = "/usr/sbin/gt-be98-wps pbc";
+	const char *dev = NULL, *cmd = "/usr/sbin/gt-be98-wps button";
 	double guard = 3, last = -1e9;
 	char path[300];
 	struct input_event ev;

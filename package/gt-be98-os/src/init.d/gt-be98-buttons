@@ -2,11 +2,12 @@
 # shellcheck shell=busybox
 # SPDX-License-Identifier: GPL-2.0
 # The WPS push button (SoC GPIO 12, the device tree's gpio-keys-polled key
-# KEY_WPS_BUTTON): each press runs gt-be98-wps pbc, a 2-minute push-button
-# session on the network that runs WPS (wps=1); with WPS off the helper
-# refuses and logs it. See /usr/sbin/gt-be98-buttons.
+# KEY_WPS_BUTTON): each press runs gt-be98-wps button: a 2-minute
+# push-button session as the registrar on the network that runs WPS (wps=1),
+# or, in client / mesh-leaf mode, as the enrollee (gt-be98-wps join: the
+# station keeps the credential). See /usr/sbin/gt-be98-buttons.
 # shellcheck disable=SC2034 # read by openrc-run
-description="WPS push button -> gt-be98-wps pbc"
+description="WPS push button -> gt-be98-wps button"
 
 command=/usr/sbin/gt-be98-buttons
 command_background=yes

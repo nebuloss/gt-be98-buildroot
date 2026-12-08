@@ -572,11 +572,16 @@ Two EasyMesh pieces that need no 1905 stack, added to the static backhaul:
   Multi-AP backhaul STA enrollee (`wpa_supplicant wps_pbc multi_ap=1`, an EasyMesh agent) the backhaul BSS instead of
   the network. hostapd 2.12 hands that passphrase out as a WPA2-PSK credential, so the backhaul must be
   `security=psk2sae`. The one-leaf rule still applies: only the `leaf=` address is admitted to the backhaul BSS.
-  A GT-BE98 / RT-BE86U leaf keeps its static `station=` block (no WPS client command on the box yet).
+  A GT-BE98 / RT-BE86U leaf onboards itself since lane wps-sta (12-08): `gt-be98-wps join backhaul` (or the WPS
+  button on a box whose plan has `bhtrunk`) runs `wpa_cli wps_pbc multi_ap=1` on its station and writes the credential
+  into the list's `station=` block (ssid/security/passphrase, `repeater=multiap`), then reloads. The open-wifi half
+  (probe-request WPS element, the WPS join's wsec) is `om-wps-sta-2026-12-08`.
 - **Single-radio agent (RT-BE86U).** The generator side needs nothing new: one `station=` (`trunk=1`) plus the
   fronthaul networks on the same radio is already accepted (the radio carries one network less), and the band→netdev
-  map is `-d`. Not done here: the RT-BE86U image passing its own `-d`, and the AP+STA order of §8.2 (station first)
-  on that board [unmeasured, no box].
+  map is `-d`. The AP+STA order of §8.2 is enforced by the service since lane wps-sta (12-08): a 4-address /
+  Multi-AP station about to (re)join on a radio whose APs beacon makes hostapd leave that radio first (`gt-be98-wifi`
+  `sta_prepare`, `gt-be98-wifi-sta joins`); the AP phase brings the APs back after the join. Not done: the RT-BE86U
+  image passing its own `-d` [unmeasured, no box].
 
 ---
 

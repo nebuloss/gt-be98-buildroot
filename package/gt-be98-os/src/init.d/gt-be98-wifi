@@ -1540,6 +1540,8 @@ stop_legacy() {
 # ---- the station (uplink) of a radio (plan: station <band> <dev> <conf> <sum> <first>) ----
 
 sta_plan() { awk '$1 == "station" { print $2, $3, $4, $5, $6 }' "$STATE/gen/plan" 2>/dev/null; }
+# station $1 joins 4-address (plan: repeater <dev> 4addr|multiap <bridge>)
+sta_rep_mode() { awk -v d="$1" '$1 == "repeater" && $2 == d && ($3 == "4addr" || $3 == "multiap") { f = 1 } END { exit !f }' "$STATE/gen/plan" 2>/dev/null; }
 
 # the band the client Wi-Fi runs on (generator -Y): the one gt-be98-wifi-sta's
 # band step chose ($STATE/sta-band), while the plan has a band order
@@ -1629,6 +1631,19 @@ sta_prepare() {
 		if [ "$f" != - ] && [ ! -e "$SYSNET/$f" ]; then
 			vif_add "$d" "$f" || { rc=1; continue; }
 			new=restart	# an AP interface appeared under a running station
+		fi
+		# [lane wps-sta 12-08] a 4-address / Multi-AP station joins in the radio's
+		# core-down window: the firmware takes its 4-address link (dwds) and
+		# Multi-AP role (map, map_profile) only there, and a BEACONING AP of
+		# the radio closes it (open-wifi MESH-BACKHAUL-DRIVER.md 6: "NOT
+		# applied"). So on a radio whose APs run (a single-radio leaf such as
+		# the RT-BE86U, or a GT-BE98 leaf with fronthaul on the backhaul
+		# radio), a station that is about to (re)join takes them down first;
+		# the AP phase brings them back after the join (stations before APs)
+		if [ -f "$STATE/applied/$d" ] && sta_rep_mode "$d" &&
+			{ [ "$new" = restart ] || "$WIFI_STA" joins "$d" "$c" "$s" > /dev/null 2>&1; }; then
+			ewarn "station $d: a 4-address join while the radio's APs beacon would miss its core-down window: hostapd leaves the radio until the station has joined"
+			unit_remove "$d"
 		fi
 		if "$WIFI_STA" up "$d" "$c" "$s" $new; then id_record "$d"; else rc=1; fi
 		fr1=$("$WIFI_STA" freq "$d" 2>/dev/null)

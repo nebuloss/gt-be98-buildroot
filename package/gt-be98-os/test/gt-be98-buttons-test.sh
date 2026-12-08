@@ -32,7 +32,7 @@ for r in sys.argv[2:]:
 ev "$T/e1" "10 1 0x211 1" "10 0 0 0" "10 1 0x211 0" "11 1 0x211 1" "11 1 0x211 0" \
 	"12 1 0x198 1" "14 1 0x211 1" "14 1 0x211 2" "14 1 0x211 0" "20 1 0x211 1"
 out=$("$T/b" -n -d "$T/e1"); rc=$?
-check "presses at 10, 11 (guard), 14, 20: three runs; release, autorepeat, another key, EV_SYN ignored" "0 3" "$rc $(echo "$out" | grep -c '^run /usr/sbin/gt-be98-wps pbc$')"
+check "presses at 10, 11 (guard), 14, 20: three runs; release, autorepeat, another key, EV_SYN ignored" "0 3" "$rc $(echo "$out" | grep -c '^run /usr/sbin/gt-be98-wps button$')"
 out=$("$T/b" -n -g 0 -d "$T/e1")
 check "-g 0: every press runs (4)" 4 "$(echo "$out" | grep -c '^run ')"
 out=$("$T/b" -n -c 'echo hi' -d "$T/e1" | head -n 1)

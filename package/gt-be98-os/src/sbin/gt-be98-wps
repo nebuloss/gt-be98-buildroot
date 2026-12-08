@@ -14,6 +14,26 @@
 #                           2 minutes (hostapd wps_pin any PIN 120). The box
 #                           has no PIN of its own: nothing to brute-force
 #   gt-be98-wps cancel      end a running push-button or PIN session
+#   gt-be98-wps join [backhaul]
+#                           the box as WPS ENROLLEE (lane wps-sta 12-08): its
+#                           Wi-Fi station (the station= block: client mode
+#                           or a mesh leaf) presses push-button against an
+#                           AP's registrar for 2 minutes and keeps the
+#                           credential it gets as the station= block's
+#                           ssid/security/passphrase, then the Wi-Fi service
+#                           reloads. backhaul: as a Multi-AP backhaul STA
+#                           (wpa_supplicant wps_pbc multi_ap=1): a registrar
+#                           with onboard=1 hands out its BACKHAUL BSS, and
+#                           the block gets repeater=multiap. Needs a
+#                           station= block in the list (enabled or not);
+#                           the station's link is down during the session.
+#                           A credential with no passphrase (open) or a
+#                           hidden-control-character SSID is refused
+#   gt-be98-wps button      what the WPS push button does (gt-be98-buttons):
+#                           join (join backhaul on a mesh leaf, plan line
+#                           bhtrunk) when the list has a station= and it is
+#                           not associated or no network runs WPS; pbc
+#                           otherwise
 #   gt-be98-wps status      hostapd's WPS state of EVERY WPS BSS, each line
 #                           prefixed "<ifname>: " (PBC Status, Last WPS result:
 #                           hostapd keeps the result on the BSS the client
@@ -70,10 +90,129 @@ pin_ok() {
 [ $# -ge 1 ] || usage
 cmd=$1; shift
 case $cmd in
-pbc|cancel|status) [ $# = 0 ] || usage ;;
+pbc|cancel|status|button) [ $# = 0 ] || usage ;;
+join) [ $# = 0 ] || { [ $# = 1 ] && [ "$1" = backhaul ]; } || usage ;;
 pin) [ $# = 1 ] || usage
 	pin_ok "$1" || { log "pin refused: 4 digits, or 8 digits with a valid checksum"; exit 1; } ;;
 *) usage ;;
+esac
+
+# ---- the enrollee (join) and the button ----
+WIFI_STA=${GT_BE98_WIFI_STA:-/usr/sbin/gt-be98-wifi-sta}
+WPA_CLI=${GT_BE98_WPA_CLI:-wpa_cli}
+WPA_SUPPLICANT=${GT_BE98_WPA_SUPPLICANT:-wpa_supplicant}
+RELOAD=${GT_BE98_WIFI_RELOAD:-rc-service gt-be98-wifi reload}
+JOIN_WAIT=${GT_BE98_JOIN_WAIT:-130}
+# the network list the service renders (conf.d WIFI_NETWORKS, the -ap file wins)
+nets_file() {
+	local f v n=''
+	[ -n "${GT_BE98_WIFI_NETWORKS:-}" ] && { echo "$GT_BE98_WIFI_NETWORKS"; return; }
+	for f in /etc/conf.d/gt-be98-wifi /etc/conf.d/gt-be98-wifi-ap; do
+		[ -f "$f" ] || continue
+		v=$(sed -n 's/^WIFI_NETWORKS="\{0,1\}\([A-Za-z0-9/_.-]*\)"\{0,1\}$/\1/p' "$f" | tail -n 1)
+		[ -z "$v" ] || n=$v
+	done
+	echo "${n:-/etc/hostapd/networks.conf}"
+}
+# the planned station: "<dev>" (plan: station <band> <dev> <conf> <sum> <first>)
+sta_dev() { [ -f "$PLAN" ] && awk '$1 == "station" { print $3; exit }' "$PLAN"; }
+is_leaf() { [ -f "$PLAN" ] && grep -q '^bhtrunk ' "$PLAN"; }
+master_of() { local m; m=$(readlink "${GT_BE98_SYSNET:-/sys/class/net}/$1/master" 2>/dev/null) && echo "${m##*/}"; }
+
+# the credential wpa_supplicant wrote (update_config=1) into $1: "ssid<TAB>psk<TAB>kind",
+# kind = pass (a passphrase) | hex (64 hex digits); nothing when none yet / not usable
+cred_of() {
+	awk '
+	/^network=\{/ { in_n = 1; s = ""; p = ""; next }
+	in_n && /^}/ { in_n = 0; if (s != "" && p != "") { print s "\t" p; exit } next }
+	in_n && /^[ \t]*ssid="/ { v = $0; sub(/^[ \t]*ssid="/, "", v); sub(/"[ \t]*$/, "", v); s = v }
+	in_n && /^[ \t]*psk="/ { v = $0; sub(/^[ \t]*psk="/, "", v); sub(/"[ \t]*$/, "", v); p = v "\tpass" }
+	in_n && /^[ \t]*psk=[0-9a-fA-F]+[ \t]*$/ { v = $0; sub(/^[ \t]*psk=/, "", v); gsub(/[ \t]/, "", v); if (length(v) == 64) p = v "\thex" }
+	' "$1" 2>/dev/null
+}
+
+# the station= block of list $1 rewritten: ssid/security/passphrase/bssid replaced
+# (repeater=multiap too with $5 = backhaul), every other line kept; to stdout
+station_rewrite() {
+	awk -v ssid="$2" -v sec="$3" -v pass="$4" -v bh="$5" '
+	function head(l) { return l ~ /^[ \t]*(network|radio|station|backhaul)=/ }
+	{
+		if (head($0)) { st = ($0 ~ /^[ \t]*station=/) }
+		if (st && head($0)) {
+			print; print "ssid=" ssid; print "security=" sec; print "passphrase=" pass
+			if (bh == "backhaul") print "repeater=multiap"
+			next
+		}
+		if (st && $0 ~ /^[ \t]*(ssid|security|passphrase|bssid)=/) next
+		if (st && bh == "backhaul" && $0 ~ /^[ \t]*repeater=/) next
+		print
+	}' "$1"
+}
+
+join() {
+	local how=${1:-} d br nets run ctrl conf pidf i c ssid psk kind sec t
+	nets=$(nets_file)
+	grep -q '^[[:space:]]*station=' "$nets" 2>/dev/null ||
+		{ log "join refused: no station= block in $nets (the box is not in client or leaf mode)"; exit 1; }
+	d=$(sta_dev)
+	[ -n "$d" ] || { log "join refused: the Wi-Fi service plans no station (a station= with enabled=1, the service running)"; exit 1; }
+	run=$RUNDIR/gt-be98-wps-join; ctrl=$run/ctrl; conf=$run/$d.conf; pidf=$run/$d.pid
+	mkdir -p "$ctrl" && chmod 700 "$run" || exit 1
+	# the station's own supplicant and DHCP client stop; a bridge port leaves its bridge and
+	# 4-address mode goes (a WPS exchange is a plain 3-address join; the reload restores both)
+	"$WIFI_STA" down "$d" > /dev/null 2>&1
+	br=$(master_of "$d")
+	[ -z "$br" ] || ip link set dev "$d" nomaster 2>/dev/null
+	iw dev "$d" set 4addr off 2>/dev/null
+	ip link set dev "$d" up 2>/dev/null
+	umask 077
+	printf 'ctrl_interface=%s\nupdate_config=1\nap_scan=1\n' "$ctrl" > "$conf"
+	"$WPA_SUPPLICANT" -B -i "$d" -c "$conf" -P "$pidf" > /dev/null 2>&1 ||
+		{ log "join: wpa_supplicant did not start on $d"; rm -rf "$run"; $RELOAD > /dev/null 2>&1; exit 1; }
+	i=0
+	while [ $i -lt 10 ] && ! "$WPA_CLI" -p "$ctrl" -i "$d" ping 2>/dev/null | grep -qx PONG; do sleep 1; i=$((i + 1)); done
+	if [ "$how" = backhaul ]; then c=$("$WPA_CLI" -p "$ctrl" -i "$d" wps_pbc multi_ap=1 2>&1)
+	else c=$("$WPA_CLI" -p "$ctrl" -i "$d" wps_pbc 2>&1); fi
+	if [ "$c" != OK ]; then
+		log "join: wpa_supplicant answered: $c"
+		ssid=''
+	else
+		log "join: push-button on $d${how:+ ($how)}, 2 minutes: press the AP's WPS button"
+		t=0
+		while [ $t -lt "$JOIN_WAIT" ]; do
+			c=$(cred_of "$conf")
+			[ -n "$c" ] && break
+			sleep 2; t=$((t + 2))
+		done
+		ssid=$(printf '%s' "$c" | cut -f1); psk=$(printf '%s' "$c" | cut -f2); kind=$(printf '%s' "$c" | cut -f3)
+	fi
+	[ -f "$pidf" ] && kill "$(cat "$pidf")" 2>/dev/null
+	rm -rf "$run"
+	if [ -z "$ssid" ]; then
+		log "join: no credential (no AP registrar within $JOIN_WAIT s, a PBC overlap, or an open network); the station comes back with its settings"
+		$RELOAD > /dev/null 2>&1
+		exit 1
+	fi
+	case $ssid in *[![:print:]]*) log "join: the credential's SSID has non-printable characters: refused"; $RELOAD > /dev/null 2>&1; exit 1 ;; esac
+	if [ "$kind" = hex ]; then sec=psk2; else sec=psk2sae; fi
+	station_rewrite "$nets" "$ssid" "$sec" "$psk" "$how" > "$nets.wps-new" && chmod 600 "$nets.wps-new" &&
+		mv -f "$nets.wps-new" "$nets" || { log "join: could not write $nets"; rm -f "$nets.wps-new"; $RELOAD > /dev/null 2>&1; exit 1; }
+	log "join: credential for SSID '$ssid' ($sec) kept as the station= block of $nets; reloading the Wi-Fi service"
+	$RELOAD > /dev/null 2>&1
+	exit 0
+}
+
+case $cmd in
+join) join "$@" ;;
+button)
+	d=$(sta_dev)
+	if [ -n "$d" ] && grep -q '^[[:space:]]*station=' "$(nets_file)" 2>/dev/null; then
+		st=$("$WIFI_STA" freq "$d" 2>/dev/null)
+		if [ -z "$st" ] || [ -z "$(wps_bsses)" ]; then
+			if is_leaf; then join backhaul; else join; fi
+		fi
+	fi
+	cmd=pbc ;;
 esac
 
 all=$(wps_bsses)

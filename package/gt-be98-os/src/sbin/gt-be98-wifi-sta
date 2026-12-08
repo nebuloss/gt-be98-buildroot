@@ -12,6 +12,13 @@
 #       (wpa_cli reconfigure) when SUM changed, restarted with "restart"
 #       (an AP interface appeared on the radio: the station's connect must
 #       follow it). Then the DHCP client on DEV.
+#   gt-be98-wifi-sta joins DEV CONF SUM
+#                                   exit 0 when "up DEV CONF SUM" would make
+#                                   the station (re)join: wpa_supplicant not
+#                                   running, the repeater mode changed, or
+#                                   CONF's checksum changed (the service
+#                                   takes the radio's APs down first for a
+#                                   4-address station, lane wps-sta 12-08)
 #   gt-be98-wifi-sta down DEV       the DHCP client and wpa_supplicant stop,
 #                                   DEV's addresses and routes go
 #   gt-be98-wifi-sta freq DEV       the frequency (MHz) DEV is associated on
@@ -380,6 +387,15 @@ dhcp_event() {
 }
 
 # ---- the station ----
+
+# would "up $1 $2 $3" (re)join? (the same tests as up's, nothing changed)
+joins() {
+	local d=$1 sum=$3
+	wpa_running "$d" || return 0
+	[ "$(rep_want "$d")" = "$(rep_have "$d")" ] || return 0
+	[ "$(cat "$S/$d.sum" 2>/dev/null)" = "$sum" ] || return 0
+	return 1
+}
 
 up() {
 	local d=$1 c=$2 sum=$3 how=${4:-} started=0 i st br cc
@@ -763,6 +779,7 @@ cmd=${1:-}
 [ $# -gt 0 ] && shift
 case "$cmd" in
 up)	[ $# -ge 3 ] || die "up DEV CONF SUM [restart]"; up "$@" ;;
+joins)	[ $# = 3 ] || die "joins DEV CONF SUM"; need_dev "$1"; joins "$@" ;;
 down)	[ $# = 1 ] || die "down DEV"; down "$1" ;;
 freq)	[ $# = 1 ] || die "freq DEV"; need_dev "$1"; freq "$1" ;;
 route)	route ;;
