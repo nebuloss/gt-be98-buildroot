@@ -2234,6 +2234,11 @@ END {
 			if (hid[i]) print "ignore_broadcast_ssid=1" > f
 			# the MLD (header mld_ap=): one AP MLD, its address = the 6 GHz link BSSID
 			if (mlk[i]) { print "mld_ap=1" > f; print "mld_addr=" bssid("6g", mi["6g", id]) > f }
+			# [MLO link loss, open-wifi MLD-LINK-LOSS-6 / MLO-PROD2 14] no broadcast deauth on an MLD link: hostapd sends
+			# it (link disable / enable, hostapd_flush_old_stations) as a DEL_STATION ff:ff:ff:ff:ff:ff on mld0 with NO
+			# link id, which removes the stations of the MLD on EVERY link; a link that leaves or comes back must not kick
+			# the stations served on the other one (the stations of the leaving link are deauthenticated by the driver)
+			if (mlk[i]) print "broadcast_deauth=0" > f
 			if (iso[i]) print "ap_isolate=1" > f
 			# 4-address clients: their AP_VLAN into the network bridge
 			if (wds[i] && !bh[i]) { print "multi_ap=3" > f; print "wds_sta=1" > f; print "wds_bridge=" br > f }

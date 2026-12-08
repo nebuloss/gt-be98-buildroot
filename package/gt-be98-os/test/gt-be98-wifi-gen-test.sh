@@ -2059,6 +2059,8 @@ check "MLO (c): the MLO network has no plain BSS on 6g/5gh (q469 r44 SS: a same-
 	"$(awk '$1 == "bss" && ($2 == "bcawl2" || $2 == "bcawl1") && $3 != "mld0" && $5 == 1' "$T/o/plan" | wc -l | tr -d ' ')"
 check "MLO (c): the placeholders carry the MLO network's security and bridge, their own SSIDs" "yes yes yes yes" \
 	"$(has bcawl2 wpa_key_mgmt=SAE) $(has bcawl2 bridge=brwifi1) $(has bcawl2 ssid=gt-be98-mlo-6g) $(has bcawl1 ssid=gt-be98-mlo-5gh)"
+check "MLO link loss: both mld0 sections carry broadcast_deauth=0, the plain primaries do not" "yes yes no no" \
+	"$(has bcawl2-mld0 broadcast_deauth=0) $(has bcawl1-mld0 broadcast_deauth=0) $(has bcawl2 broadcast_deauth=0) $(has bcawl1 broadcast_deauth=0)"
 check "MLO: both links carry mld_ap=1 and the same mld_addr (the 6 GHz link BSSID)" "yes yes yes yes" \
 	"$(has bcawl2-mld0 mld_ap=1) $(has bcawl1-mld0 mld_ap=1) $(has bcawl2-mld0 mld_addr=$L6) $(has bcawl1-mld0 mld_addr=$L6)"
 check "MLO: the links are SAE, PMF required, H2E (sae_pwe=1) on both radios" "yes yes yes yes yes yes" \
