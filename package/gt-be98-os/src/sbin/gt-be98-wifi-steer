@@ -87,10 +87,41 @@
 #        counted). REFUSE_MAX consecutive refusals (a move in between
 #        starts the count again) and the station is never asked again
 #        while this daemon's state lives (the service's stop clears it).
+#    (f) load (bsd's bandwidth-utilisation rule): a steer BSS whose channel
+#        is busier than LOAD_PCT % (`iw dev <if> survey dump`, the in-use
+#        entry's busy / active time since the last pass) for STEER_SAMPLES
+#        consecutive samples asks ONE station to move: the one taking the
+#        largest share of the air (traffic / TX PHY rate), to the siblings on
+#        a channel at least LOAD_HYST points less busy, least busy first
+#          BSS_TM_REQ <mac> pref=1 abridged=1 valid_int=255 neighbor=...
+#        with the rules (c)..(e); no such sibling: skipped (no-target)
+#
+# 3. Band steering by silence (steer=1 networks with a 2.4 GHz BSS; stock
+#    bsd's probe-response suppression). The driver reports every probe
+#    request of a kv radio to hostapd, and the generator gives those radios
+#    track_sta_max_num: hostapd's TRACK_STA_LIST names the stations each
+#    radio heard. A station heard on the network's 5/6 GHz BSSes within
+#    SEEN_AGE s at >= SEEN_RSSI and associated to none of the network's
+#    BSSes is put on the 2.4 GHz BSS's deny list (DENY_ACL ADD_MAC): the
+#    driver's MAC ACL offload makes the firmware answer neither its probe
+#    requests (probresp_mac_filter) nor its association. The hold ends
+#    (DENY_ACL DEL_MAC) when the station joins a BSS of the network
+#    (joined), is no longer heard on 5/6 GHz (unseen), after BLOCK_MAX s
+#    (timeout: it may be unable to use 5/6 GHz from where it is), or when
+#    the BSS leaves the plan (plan) or the daemon stops (stop).
+#    BOUNCE_COUNT timeouts within BOUNCE_WINDOW s: not held for
+#    BOUNCE_DWELL s (bsd's bounce detection). An associated station is never
+#    held (DENY_ACL would disconnect it). `run` clears these deny lists when
+#    it starts (they are this daemon's alone).
 #    One syslog line per decision (logger -t gt-be98-steer), greppable:
 #      STEER kind=upgrade|assist if=<if> sta=<mac> rssi=<dBm> n=<samples> target=<bssid|-> excl=<bssid>:<band|akm|6g-wpa3>[,...]|- rc=<hostapd reply>
-#      STEER-SKIP reason=no-btm|cooldown|no-target|single-band|akm|refused kind=upgrade|assist if=<if> sta=<mac> rssi=<dBm> n=<samples>[ excl=...]
+#      STEER kind=load if=<if> sta=<mac> rssi=<dBm> n=<samples> util=<%> air=<%> target=<bssid> excl=... rc=<reply>
+#      STEER-SKIP reason=no-btm|cooldown|no-target|single-band|akm|refused kind=upgrade|assist|load if=<if> sta=<mac> rssi=<dBm> n=<samples>[ excl=...]
 #      STEER-RESULT result=moved|refused|gone kind=<kind> if=<if> sta=<mac> to=<if|-> refusals=<n>
+#      STEER-HOLD hold if=<if> sta=<mac> rssi=<dBm|-> on=<5/6 GHz if> rc=<reply>
+#      STEER-HOLD release reason=joined|unseen|timeout|plan|stop if=<if> sta=<mac> held=<s> rc=<reply>
+#      STEER-HOLD dwell if=<if> sta=<mac> bounces=<n> until=<t>
+#      STEER-HOLD clear if=<if> rc=<reply>
 #      NBR set if=<if> bssid=<sibling bssid> rc=<reply>
 #      NBR remove if=<if> bssid=<bssid> rc=<reply>
 #
@@ -103,13 +134,14 @@ set -u
 # "0 5 3 -82 0 0 0x20" (bsd: bw_util% sample_period consecutive_samples ...)
 STEER_PERIOD=5
 STEER_SAMPLES=3
-# band upgrade threshold. NOT a stock value: bsd's -82 (steering_policy
-# field 4, sta_select_policy "30 -82 ...") is its trigger to move a WEAK
-# station off a band; a 2.4 -> 5/6 GHz upgrade needs a strong one. -60 on
-# 2.4 GHz lands at about -67..-70 on 5 GHz (a few dB of path loss more at the
-# same spot), still above the assist threshold below: the two policies never
-# hand one station back and forth (and the cooldown spaces any two requests)
-UPGRADE_RSSI=-60
+# band upgrade threshold: stock's own. bsd's 2.4 GHz policy on this box is
+# wl3_bsd_steering_policy="0 5 3 -62 0 0 0x22": flag 0x02 makes field 4 an
+# "RSSI greater than" rule (move UP a station stronger than -62 dBm); the
+# 5/6 GHz policies ("0 5 3 -82 0 0 0x20/0x28", no 0x02) move DOWN one weaker
+# than -82. -62 on 2.4 GHz lands at about -69..-72 on 5 GHz, still above the
+# -82 the 5/6 GHz side would steer it back at, and the cooldown spaces any
+# two requests
+UPGRADE_RSSI=-62
 # roaming assistant: wlN_user_rssi=-70 (the weak-station threshold, dBm) and
 # rast_idlrt=20 (the idle rate, kbit/s). Stock: rast_mode=1,
 # rast_sens_level=2; roamast_enable=0 / roamast_disable=1 on this box
@@ -119,6 +151,36 @@ ASSIST_IDLE_KBPS=20
 # the hysteresis of both thresholds (dB): a count goes on while the signal
 # stays within HYST_DB of its start threshold
 HYST_DB=5
+# band steering by silence (bsd: maclist + macmode DENY + probresp_mac_filter
+# on the source BSS): a station heard probing on the network's 5/6 GHz BSSes
+# (hostapd TRACK_STA_LIST, age <= SEEN_AGE s) at >= SEEN_RSSI (bsd's 5/6 GHz
+# -82: weaker, it would be steered down again; an unknown signal is taken) is
+# not answered on 2.4 GHz, for BLOCK_MAX s at most (ours: a dual-band client
+# tries its other band within seconds once one stays silent); at most BLOCK_N
+# stations per BSS (the firmware's list holds 96)
+SEEN_AGE=10
+SEEN_RSSI=-82
+BLOCK_MAX=30
+BLOCK_N=32
+# bounce detection: bsd_bounce_detect="60 2 180" (window s, count, dwell s):
+# BOUNCE_COUNT holds that ran out within BOUNCE_WINDOW s and the station is
+# not held again for BOUNCE_DWELL s
+BOUNCE_WINDOW=60
+BOUNCE_COUNT=2
+BOUNCE_DWELL=180
+# load steering: bsd's field 1 (bw_util %) is 0 on this box (off); on the
+# ASUS models that enable it, 80 (inferred from their defaults, not read on
+# this box). A channel busier than LOAD_PCT % (the in-use survey entry's busy
+# / active time over one pass) for STEER_SAMPLES consecutive samples moves
+# ONE station, the one taking the largest share of the air (its traffic over
+# its TX PHY rate, >= LOAD_MIN_AIR %, >= LOAD_MIN_KBPS kbit/s, signal >=
+# LOAD_RSSI: it must still reach the target), to a sibling whose channel is
+# LOAD_HYST points less busy, the least busy first. LOAD_PCT=0: off
+LOAD_PCT=80
+LOAD_HYST=20
+LOAD_MIN_AIR=10
+LOAD_MIN_KBPS=1000
+LOAD_RSSI=-70
 # per-station hold after a request (ours: stock's roamast has no BTM, it
 # deauths; bsd keeps a per-station "steered" timer of the same order)
 COOLDOWN=300
@@ -300,11 +362,12 @@ siblings() {
 	done < "$SD/bsses" | sort -n | awk '{ print $2 }'
 }
 
-# station dump of $1 -> "<mac> <signal|-> <bytes>" per station
+# station dump of $1 -> "<mac> <signal|-> <bytes> <tx bitrate kbit/s|->" per station
 sta_dump() {
 	$IW dev "$1" station dump 2>/dev/null | awk '
-		function out() { if (m != "") print m, (sa != "" ? sa : (sg != "" ? sg : "-")), rx + tx }
-		$1 == "Station" { out(); m = tolower($2); sa = ""; sg = ""; rx = 0; tx = 0; next }
+		function out() { if (m != "") print m, (sa != "" ? sa : (sg != "" ? sg : "-")), rx + tx, (tr > 0 ? int(tr * 1000) : "-") }
+		$1 == "Station" { out(); m = tolower($2); sa = ""; sg = ""; rx = 0; tx = 0; tr = 0; next }
+		/^[ \t]*tx bitrate:/ { v = $3; if (v ~ /^[0-9]+(\.[0-9]+)?$/ && $4 == "MBit/s") tr = v + 0; next }
 		/^[ \t]*signal avg:/ { v = $3; if (v ~ /^-?[0-9]+$/) sa = v + 0; next }
 		/^[ \t]*signal:/ { v = $2; if (v ~ /^-?[0-9]+$/) sg = v + 0; next }
 		/^[ \t]*rx bytes:/ { rx = $3 + 0; next }
@@ -353,14 +416,112 @@ cand_why() {
 	esac
 }
 
+# the channel of BSS $1: "<active ms> <busy ms>" of the in-use entry of `iw
+# survey dump` (the driver's counters are cumulative), nothing when unread
+survey_raw() {
+	$IW dev "$1" survey dump 2>/dev/null | awk '
+		/^Survey data/ { u = 0 }
+		/\[in use\]/ { u = 1 }
+		u && /channel active time:/ && $4 ~ /^[0-9]+$/ { a = $4 }
+		u && /channel busy time:/ && $4 ~ /^[0-9]+$/ { b = $4 }
+		END { if (a != "" && b != "") print a, b }'
+}
+
+# the busy share (%) of every steer BSS's channel since the last pass:
+# $SD/cu.<if> = "<active> <busy> <util|->" (- on the first sample, after a
+# counter reset, or with no survey)
+util_sample() {
+	local net st band ifn bssid a b pa pb pu u
+	while read -r net st band ifn bssid; do
+		[ "$st" = 1 ] || continue
+		set -- $(survey_raw "$ifn")
+		a=${1:-} b=${2:-}
+		pa=- pb=- pu=-
+		[ -f "$SD/cu.$ifn" ] && read -r pa pb pu < "$SD/cu.$ifn"
+		u=-
+		if [ -n "$a" ] && [ "$pa" != - ] && [ "$a" -gt "$pa" ] && [ "$b" -ge "$pb" ]; then
+			u=$(( (b - pb) * 100 / (a - pa) ))
+			[ "$u" -gt 100 ] && u=100
+		fi
+		if [ -n "$a" ]; then echo "$a $b $u" > "$SD/cu.$ifn"; else rm -f "$SD/cu.$ifn"; fi
+	done < "$SD/bsses"
+}
+util_of() { local a b u=-; [ -f "$SD/cu.$1" ] && read -r a b u < "$SD/cu.$1"; echo "${u:--}"; }
+
+# one steering decision for station $5 of BSS $2 (net $1, band $3, time $4,
+# signal $6, samples $7, kind $8): the hold, the refusal rule, BTM, the
+# candidates, the request. Per station hold: $SD/h.<mac> = "<no request
+# before> <no skip log before>"; per station request in flight:
+# $SD/p.<mac> = "<t> <if> <kind>"; consecutive refusals: $SD/r.<mac> = "<n>"
+steer_req() {
+	local net=$1 ifn=$2 band=$3 t=$4 mac=$5 sig=$6 n=$7 kind=$8 hu=0 hq=0 refs=0 si cands args tgt p excl whys c why rc mu x
+	[ -f "$SD/h.$mac" ] && read -r hu hq < "$SD/h.$mac"
+	[ -f "$SD/r.$mac" ] && read -r refs < "$SD/r.$mac"
+	si=$(sta_info "$ifn" "$mac")
+	if [ "$refs" -ge "$REFUSE_MAX" ]; then
+		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=refused kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$((t + COOLDOWN)); fi
+	elif [ "$t" -lt "$hu" ]; then
+		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=cooldown kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$hu; fi
+	elif [ "${si%% *}" != 1 ]; then
+		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=no-btm kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$((t + COOLDOWN)); fi
+	else
+		case $kind in
+		upgrade) cands=$(siblings "$net" "$ifn" up); args="pref=1 abridged=1 valid_int=255" ;;
+		load)	# the siblings on a channel LOAD_HYST points less busy, the least busy first
+			mu=$(util_of "$ifn")
+			cands=$(for x in $(siblings "$net" "$ifn" all); do
+				c=$(util_of "$x"); [ "$c" != - ] && [ "$mu" != - ] && [ "$c" -le $((mu - LOAD_HYST)) ] && echo "$c $x"
+			done | sort -n | awk '{ print $2 }')
+			args="pref=1 abridged=1 valid_int=255" ;;
+		*) cands=$(siblings "$net" "$ifn" all); args="valid_int=255" ;;
+		esac
+		tgt=- p=255 excl= whys=
+		for c in $cands; do
+			# shellcheck disable=SC2086 # sta_info's words
+			why=$(cand_why "$c" $si "$(awk -v i="$c" '$4 == i { print $3; exit }' "$SD/bsses")")
+			if [ -n "$why" ]; then
+				excl="${excl:+$excl,}$(cut -d' ' -f1 "$SD/own.$c"):$why"
+				case " $whys " in *" $why "*) ;; *) whys="${whys:+$whys }$why" ;; esac
+				continue
+			fi
+			c=$(candidate "$c" "$p") || continue
+			[ "$tgt" = - ] && { tgt=${c%%,*}; [ "$kind" = assist ] && args="pref=1 $args"; }
+			args="$args neighbor=$c"; p=$((p - 1))
+		done
+		if [ "$kind" != assist ] && [ "$tgt" = - ]; then
+			why=no-target
+			case "$whys" in band) why=single-band ;; akm|6g-wpa3|"akm 6g-wpa3"|"6g-wpa3 akm") why=akm ;; esac
+			if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=$why kind=$kind if=$ifn sta=$mac rssi=$sig n=$n${excl:+ excl=$excl}"; hq=$((t + COOLDOWN)); fi
+		else
+			# shellcheck disable=SC2086 # the request's words
+			rc=$(hap "$ifn" BSS_TM_REQ "$mac" $args | head -n1)
+			if [ "$kind" = load ]; then
+				log "STEER kind=load if=$ifn sta=$mac rssi=$sig n=$n util=$(util_of "$ifn") air=${LAIR:--} target=$tgt excl=${excl:--} rc=${rc:-none}"
+			else
+				log "STEER kind=$kind if=$ifn sta=$mac rssi=$sig n=$n target=$tgt excl=${excl:--} rc=${rc:-none}"
+			fi
+			# the hold; the first sample that meets a policy within it is logged once
+			hu=$((t + COOLDOWN)) hq=$t
+			# its outcome is read VERIFY s on (a request with no candidate
+			# asks the client to look by itself: staying is no refusal)
+			[ "$rc" = OK ] && [ "$tgt" != - ] && echo "$t $ifn $kind" > "$SD/p.$mac"
+		fi
+	fi
+	echo "$hu $hq" > "$SD/h.$mac"
+}
+
 # per (if, station) sample state: $SD/s.<if>.<mac> = "<up> <low> <bytes|-> <t>"
-# per station hold: $SD/h.<mac> = "<no request before> <no skip log before>"
-# per station request in flight: $SD/p.<mac> = "<t> <if> <kind>"
-# per station consecutive refusals: $SD/r.<mac> = "<n>"
+# per BSS load count: $SD/l.<if> = "<consecutive busy samples>"
 steer_bss() {
-	local net=$1 ifn=$2 band=$3 t=$4 mac sig by f up low pb pt kbps kind n hu hq cands c tgt p rc args si why excl whys refs
+	local net=$1 ifn=$2 band=$3 t=$4 mac sig by rate f up low pb pt kbps kind n c u lc air bm bs ba
 	sta_dump "$ifn" > "$SD/dump"
-	while read -r mac sig by; do
+	# the channel: busy for STEER_SAMPLES consecutive samples = a load decision
+	u=$(util_of "$ifn") lc=0
+	[ -f "$SD/l.$ifn" ] && read -r lc < "$SD/l.$ifn"
+	c=$LOAD_PCT; [ "$lc" -gt 0 ] && c=$((LOAD_PCT - LOAD_HYST / 2))
+	if [ "$LOAD_PCT" -gt 0 ] && [ "$u" != - ] && [ "$u" -ge "$c" ]; then lc=$((lc + 1)); else lc=0; fi
+	bm= bs= ba=0
+	while read -r mac sig by rate; do
 		case "$mac" in [0-9a-f][0-9a-f]:*:*:*:*:[0-9a-f][0-9a-f]) ;; *) continue ;; esac
 		f="$SD/s.$ifn.$mac"
 		up=0 low=0 pb=- pt=0
@@ -386,54 +547,124 @@ steer_bss() {
 		elif [ "$low" -ge "$STEER_SAMPLES" ]; then kind=assist n=$low; fi
 		if [ -n "$kind" ]; then
 			up=0 low=0
-			hu=0 hq=0
-			[ -f "$SD/h.$mac" ] && read -r hu hq < "$SD/h.$mac"
-			refs=0; [ -f "$SD/r.$mac" ] && read -r refs < "$SD/r.$mac"
-			si=$(sta_info "$ifn" "$mac")
-			if [ "$refs" -ge "$REFUSE_MAX" ]; then
-				if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=refused kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$((t + COOLDOWN)); fi
-			elif [ "$t" -lt "$hu" ]; then
-				if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=cooldown kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$hu; fi
-			elif [ "${si%% *}" != 1 ]; then
-				if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=no-btm kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$((t + COOLDOWN)); fi
-			else
-				if [ "$kind" = upgrade ]; then
-					cands=$(siblings "$net" "$ifn" up); args="pref=1 abridged=1 valid_int=255"
-				else
-					cands=$(siblings "$net" "$ifn" all); args="valid_int=255"
-				fi
-				tgt=- p=255 excl= whys=
-				for c in $cands; do
-					# shellcheck disable=SC2086 # sta_info's words
-					why=$(cand_why "$c" $si "$(awk -v i="$c" '$4 == i { print $3; exit }' "$SD/bsses")")
-					if [ -n "$why" ]; then
-						excl="${excl:+$excl,}$(cut -d' ' -f1 "$SD/own.$c"):$why"
-						case " $whys " in *" $why "*) ;; *) whys="${whys:+$whys }$why" ;; esac
-						continue
-					fi
-					c=$(candidate "$c" "$p") || continue
-					[ "$tgt" = - ] && { tgt=${c%%,*}; [ "$kind" = assist ] && args="pref=1 $args"; }
-					args="$args neighbor=$c"; p=$((p - 1))
-				done
-				if [ "$kind" = upgrade ] && [ "$tgt" = - ]; then
-					why=no-target
-					case "$whys" in band) why=single-band ;; akm|6g-wpa3|"akm 6g-wpa3"|"6g-wpa3 akm") why=akm ;; esac
-					if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=$why kind=$kind if=$ifn sta=$mac rssi=$sig n=$n${excl:+ excl=$excl}"; hq=$((t + COOLDOWN)); fi
-				else
-					# shellcheck disable=SC2086 # the request's words
-					rc=$(hap "$ifn" BSS_TM_REQ "$mac" $args | head -n1)
-					log "STEER kind=$kind if=$ifn sta=$mac rssi=$sig n=$n target=$tgt excl=${excl:--} rc=${rc:-none}"
-					# the hold; the first sample that meets a policy within it is logged once
-					hu=$((t + COOLDOWN)) hq=$t
-					# its outcome is read VERIFY s on (a request with no candidate
-					# asks the client to look by itself: staying is no refusal)
-					[ "$rc" = OK ] && [ "$tgt" != - ] && echo "$t $ifn $kind" > "$SD/p.$mac"
-				fi
-			fi
-			echo "$hu $hq" > "$SD/h.$mac"
+			steer_req "$net" "$ifn" "$band" "$t" "$mac" "$sig" "$n" "$kind"
+		elif [ "$sig" != - ] && [ "$kbps" != - ] && [ "$rate" != - ] && [ "$rate" -gt 0 ] && \
+		     [ "$sig" -ge "$LOAD_RSSI" ] && [ "$kbps" -ge "$LOAD_MIN_KBPS" ]; then
+			# the load candidate: the station taking the largest share of
+			# the air (its traffic over its PHY rate, %)
+			air=$(( kbps * 100 / rate ))
+			if [ "$air" -ge "$LOAD_MIN_AIR" ] && [ "$air" -gt "$ba" ]; then bm=$mac bs=$sig ba=$air; fi
 		fi
 		echo "$up $low $by $t" > "$f"
 	done < "$SD/dump"
+	if [ "$lc" -ge "$STEER_SAMPLES" ] && [ -n "$bm" ]; then
+		LAIR=$ba steer_req "$net" "$ifn" "$band" "$t" "$bm" "$bs" "$lc" load
+		lc=0
+	fi
+	echo "$lc" > "$SD/l.$ifn"
+}
+
+# ---- 3. band steering by silence (bsd's probe-response suppression) ----
+
+# the stations BSS $1's radio heard probing within SEEN_AGE s at >= SEEN_RSSI
+# (hostapd TRACK_STA_LIST "<mac> <age s> <signal dBm, 0 = unknown>"):
+# "<mac> <signal|->" per station
+heard() {
+	hap "$1" TRACK_STA_LIST | awk -v a="$SEEN_AGE" -v r="$SEEN_RSSI" '
+		$1 ~ /^[0-9a-fA-F][0-9a-fA-F](:[0-9a-fA-F][0-9a-fA-F])+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^-?[0-9]+$/ &&
+		$2 + 0 <= a + 0 && ($3 + 0 == 0 || $3 + 0 >= r + 0) { print tolower($1), ($3 + 0 == 0 ? "-" : $3 + 0) }'
+}
+
+# release the hold of station $2 on BSS $1 (record $SD/a.<if>.<mac> =
+# "<start>"), reason $3, at time $4
+hold_release() {
+	local ifn=$1 mac=$2 why=$3 t=$4 st=0 rc
+	[ -f "$SD/a.$ifn.$mac" ] && read -r st < "$SD/a.$ifn.$mac"
+	rc=$(hap "$ifn" DENY_ACL DEL_MAC "$mac" | head -n1)
+	rm -f "$SD/a.$ifn.$mac"
+	log "STEER-HOLD release reason=$why if=$ifn sta=$mac held=$((t - st)) rc=${rc:-none}"
+}
+
+# every 2.4 GHz BSS of a steer network stays silent (probe responses and
+# association: hostapd DENY_ACL, the driver's MAC + probe-response filter) to
+# a station heard on the network's 5/6 GHz BSSes and associated to none of
+# its BSSes; for BLOCK_MAX s at most, BOUNCE_COUNT holds that ran out within
+# BOUNCE_WINDOW s and the station is left alone for BOUNCE_DWELL s.
+# per station: $SD/bn.<mac> = "<window start> <count>", $SD/d.<mac> = "<until>"
+band_hold() {
+	local t=$1 net st band y yb x n2 s2 b2 xb mac sig st0 ws cnt du nh rc on f m
+	while read -r net st band y yb; do
+		[ "$st" = 1 ] && [ "$band" = 2g ] || continue
+		: > "$SD/heard"
+		while read -r n2 s2 b2 x xb; do
+			[ "$n2" = "$net" ] && [ "$x" != "$y" ] || continue
+			case $b2 in 5gl|5gh|6g) ;; *) continue ;; esac
+			heard "$x" | while read -r mac sig; do echo "$mac $sig $x"; done >> "$SD/heard"
+		done < "$SD/bsses"
+		# hostapd's list (it forgets ours when it restarts)
+		hap "$y" DENY_ACL SHOW | awk '{ print tolower($1) }' > "$SD/deny"
+		for f in "$SD"/a."$y".*; do
+			[ -f "$f" ] || continue
+			mac=${f##*/a."$y".}
+			grep -qx "$mac" "$SD/deny" || rm -f "$f"
+		done
+		# the holds that end
+		for f in "$SD"/a."$y".*; do
+			[ -f "$f" ] || continue
+			mac=${f##*/a."$y".}
+			read -r st0 < "$f"
+			on=
+			for x in $(awk -v n="$net" '$1 == n { print $4 }' "$SD/bsses"); do
+				[ -f "$SD/seen.$x.$mac" ] && { on=$x; break; }
+			done
+			if [ -n "$on" ]; then hold_release "$y" "$mac" joined "$t"
+			elif ! grep -q "^$mac " "$SD/heard"; then hold_release "$y" "$mac" unseen "$t"
+			elif [ "$t" -ge $((st0 + BLOCK_MAX)) ]; then
+				hold_release "$y" "$mac" timeout "$t"
+				ws=0 cnt=0; [ -f "$SD/bn.$mac" ] && read -r ws cnt < "$SD/bn.$mac"
+				if [ "$t" -gt $((ws + BOUNCE_WINDOW)) ]; then ws=$t cnt=1; else cnt=$((cnt + 1)); fi
+				echo "$ws $cnt" > "$SD/bn.$mac"
+				if [ "$cnt" -ge "$BOUNCE_COUNT" ]; then
+					echo $((t + BOUNCE_DWELL)) > "$SD/d.$mac"; rm -f "$SD/bn.$mac"
+					log "STEER-HOLD dwell if=$y sta=$mac bounces=$cnt until=$((t + BOUNCE_DWELL))"
+				fi
+			fi
+		done
+		# the new holds
+		nh=$(ls "$SD" | grep -c "^a\.$y\.")
+		sort -u -k1,1 "$SD/heard" | while read -r mac sig x; do
+			[ -f "$SD/a.$y.$mac" ] && continue
+			on=
+			for m in $(awk -v n="$net" '$1 == n { print $4 }' "$SD/bsses"); do
+				[ -f "$SD/seen.$m.$mac" ] && { on=$m; break; }
+			done
+			[ -z "$on" ] || continue
+			du=0; [ -f "$SD/d.$mac" ] && read -r du < "$SD/d.$mac"
+			[ "$t" -lt "$du" ] && continue
+			rm -f "$SD/d.$mac"
+			[ "$nh" -lt "$BLOCK_N" ] || continue
+			rc=$(hap "$y" DENY_ACL ADD_MAC "$mac" | head -n1)
+			log "STEER-HOLD hold if=$y sta=$mac rssi=$sig on=$x rc=${rc:-none}"
+			[ "$rc" = OK ] && { echo "$t" > "$SD/a.$y.$mac"; nh=$((nh + 1)); }
+		done
+	done < "$SD/bsses"
+	# the holds of a BSS no longer a 2.4 GHz steer BSS of the plan
+	for f in "$SD"/a.*; do
+		[ -f "$f" ] || continue
+		m=${f##*/a.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
+		awk -v i="$y" '$4 == i && $2 == 1 && $3 == "2g" { f = 1 } END { exit !f }' "$SD/bsses" || hold_release "$y" "$mac" plan "$t"
+	done
+	rm -f "$SD/heard" "$SD/deny"
+}
+
+# every hold this daemon made, released (the daemon stops)
+hold_release_all() {
+	local f m y mac
+	for f in "$SD"/a.*; do
+		[ -f "$f" ] || continue
+		m=${f##*/a.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
+		hold_release "$y" "$mac" stop "$(now)"
+	done
 }
 
 # the outcome of each request in flight, VERIFY s on (the seen.* marks of
@@ -471,10 +702,27 @@ cmd_once() {
 	nbr_sync
 	t=$(now)
 	rm -f "$SD"/seen.*
+	util_sample
 	while read -r net st band ifn bssid; do
 		[ "$st" = 1 ] && steer_bss "$net" "$ifn" "$band" "$t"
 	done < "$SD/bsses"
 	steer_results "$t"
+	band_hold "$t"
+	# a BSS gone from the steer BSSes: its channel and load samples go
+	for f in "$SD"/cu.* "$SD"/l.*; do
+		[ -f "$f" ] || continue
+		m=${f##*/}; m=${m#*.}
+		awk -v i="$m" '$4 == i && $2 == 1 { f = 1 } END { exit !f }' "$SD/bsses" || rm -f "$f"
+	done
+	# a dwell, once over; a bounce window, once past
+	for f in "$SD"/d.*; do
+		[ -f "$f" ] || continue
+		read -r hu < "$f"; [ "$t" -ge "$hu" ] && rm -f "$f"
+	done
+	for f in "$SD"/bn.*; do
+		[ -f "$f" ] || continue
+		read -r hu hq < "$f"; [ "$t" -gt $((hu + BOUNCE_WINDOW)) ] && rm -f "$f"
+	done
 	# a station gone from a BSS: its samples go; a hold, once expired
 	for f in "$SD"/s.*; do
 		[ -f "$f" ] || continue
@@ -492,12 +740,27 @@ cmd_once() {
 # `run` exits once its pid file (written by the service's start-stop-daemon
 # before it runs this) no longer names it (gt-be98-wifi-sched's rule)
 cmd_run() {
-	local p
+	local p net st band ifn bssid rc
+	# a stop (the service's SIGTERM): the holds go with the daemon (the sleep
+	# runs in the background so that the trap runs at once)
+	trap 'settings; hold_release_all; exit 0' TERM INT
+	# a previous instance killed before it released its holds: the deny
+	# lists of the steer networks' 2.4 GHz BSSes are this daemon's alone
+	# (gt-be98-wifi-gen writes no deny_mac), so they start empty
+	settings; mkdir -p "$SD"; kv_bsses > "$SD/bsses"
+	while read -r net st band ifn bssid; do
+		[ "$st" = 1 ] && [ "$band" = 2g ] || continue
+		[ -n "$(hap "$ifn" DENY_ACL SHOW)" ] || continue
+		rc=$(hap "$ifn" DENY_ACL CLEAR | head -n1)
+		log "STEER-HOLD clear if=$ifn rc=${rc:-none}"
+	done < "$SD/bsses"
+	rm -f "$SD"/a.*
 	while :; do
 		p=$(cat "$MY_PID" 2>/dev/null)
-		[ "$p" = $$ ] || { log "pid file ${p:+names }${p:-gone}: exiting (pid $$)"; return 0; }
+		[ "$p" = $$ ] || { log "pid file ${p:+names }${p:-gone}: exiting (pid $$)"; hold_release_all; return 0; }
 		cmd_once
-		$SLEEP "$STEER_PERIOD"
+		$SLEEP "$STEER_PERIOD" &
+		wait $!
 	done
 }
 

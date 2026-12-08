@@ -576,12 +576,21 @@
 #                                   station is offered only the BSSes its
 #                                   bands and security allow, 6 GHz to
 #                                   WPA3 + PMF only, and never asked again
-#                                   after two refusals).
+#                                   after two refusals; band steering:
+#                                   a 2.4 GHz BSS stays silent, probe
+#                                   responses and association, to a
+#                                   station heard on the network's 5/6 GHz
+#                                   BSSes, for a bounded time, with stock
+#                                   bsd's bounce detection; load steering
+#                                   off a busy channel).
 #                                   Default 0. Needs kv=1 in the same
-#                                   network (refused without it); nothing
-#                                   in the hostapd configs changes, only
-#                                   the plan's kv line. Dropped with kv=1
-#                                   while KV=0 (-F feature steer)
+#                                   network (refused without it). The
+#                                   radios carrying it get
+#                                   track_sta_max_num=100 and
+#                                   track_sta_max_age=180 (hostapd's
+#                                   station tracking, read by the daemon)
+#                                   and the plan's kv line. Dropped with
+#                                   kv=1 while KV=0 (-F feature steer)
 #     ocv=0|1                       WPA3 release 3 operating channel
 #                                   validation, default 0: ocv=1 in every
 #                                   BSS of the network with PMF (the OCI in
@@ -2782,6 +2791,13 @@ END {
 		}
 		# hostapd airtime policy (CONFIG_AIRTIME_POLICY): radio-wide mode; rair[] holds numbers
 		if (rair[b]) print "airtime_mode=" rair[b] > hdr
+		# client steering (steer=1 on a BSS of the radio): hostapd tracks the
+		# stations it hears probing (the driver reports every probe request on a
+		# kv radio); gt-be98-wifi-steer reads TRACK_STA_LIST to tell a dual-band
+		# client from a 2.4-only one (stock bsd keeps the same per-radio list)
+		r = 0
+		for (k = 0; k < cap; k++) if (used[b, k] != "" && steer[used[b, k]]) r = 1
+		if (r) { print "track_sta_max_num=100" > hdr; print "track_sta_max_age=180" > hdr }
 		close(hdr)
 		# the first BSS (interface= of the radio config): slot 0, else the
 		# lowest slot (a station radio: a virtual interface)
