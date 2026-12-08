@@ -94,7 +94,9 @@
 #  vendor GPL siutils.c si_cnfrm_voltage_and_reset_otp_ctrl): board quirk BCA_QUIRK_67263_VSTEP on the RT-BE86U's
 #  domain 1 only (WLC_GET_REVINFO, then the AVS DAC step to 850 mV + the OTP control reset); a 67263 on a firmware
 #  without the vendor's "disable AVS for 67263" is refused (radio down). GT-BE98: no extra ioctl, no change. No param.
-GT_BE98_OPEN_WIFI_VERSION = 239384cef59537c05f55e52d8182dfa916309466
+# om-67263-vstep-2026-12-08 a64570bb: 239384ce + the image flag moved from bca_dev to struct bca_chip (G9 ratchet), gate
+#  declarations tools/om/declared/67263-vstep.txt; same behaviour.
+GT_BE98_OPEN_WIFI_VERSION = a64570bb290d464611a39196409af02e163b9743
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
