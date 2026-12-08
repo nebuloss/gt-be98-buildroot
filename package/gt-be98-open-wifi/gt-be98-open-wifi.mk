@@ -100,7 +100,8 @@
 # dev-int 2026-12-08 (imgdev3): om-dev-int-2026-12-08 ebfdc2fa = imgdev1 e4973120 + mcopt, wfd-flush, coredump,
 #  wpa3r3 (OCV), twt-sr, steer, wps-sta, stastats, qos + mscs, zwdfs-wide, atf, afc, sta-roam, monitor, gate
 #  declarations (tools/om/declared/dev-int3-2026-12-08.txt) and the param census of the merged make bench (395+4).
-GT_BE98_OPEN_WIFI_VERSION = ebfdc2fac15e8c2967311d571dc94f636e0cb8ad
+# lane wifi7c 2026-12-08: om-wifi7c-2026-12-08 = dev-int df6e5ae4 + EHT wiphy caps aligned to the beacon + advertised TTLM (mld_off=).
+GT_BE98_OPEN_WIFI_VERSION = 5be17688ba1127b58be896e2068b550764d670ea
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
