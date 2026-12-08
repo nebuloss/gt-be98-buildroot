@@ -2150,7 +2150,9 @@ check "MLO -S: the refused MLO network skipped, the others rendered, no MLD" "0 
 	"$? $(grep -q 'network 1 skipped' "$T/err" && echo yes || echo no) $(grep -c '^skipped 1$' "$T/o/plan") $(grep -c 'mld' "$T/o/plan")"
 # -F: the feature follows the driver build
 check "MLO -F: feature mlo 0 without the MLO build, 1 with -M 1" "feature mlo 0|feature mlo 1" \
-	"$($SH "$G" -F | grep '^feature mlo')|$($SH "$G" -M 1 -F | grep '^feature mlo')"
+	"$($SH "$G" -F | grep '^feature mlo ')|$($SH "$G" -M 1 -F | grep '^feature mlo ')"
+check "MLO -F: feature mlo_2g 0 without the MLO build, 1 with -M 1 (MLO-3LINK-2G4)" "feature mlo_2g 0|feature mlo_2g 1" \
+	"$($SH "$G" -F | grep '^feature mlo_2g')|$($SH "$G" -M 1 -F | grep '^feature mlo_2g')"
 # another network of the list on the link radios: it is their primary, no placeholder
 { mlo_radios; printf 'network=2\nssid=Guest\nsecurity=sae\npassphrase=password2\nbands=2g 5gh 6g\nvlan=922\n'; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m18"
 rm -f "$T/slots"; gen "$T/m18" -c -M 1
@@ -2197,6 +2199,47 @@ check "-Z: a sticky index on the old MLD address reallocated, warned" "0 no 1" \
 	"$? $(awk -v a="$ZM" '$7 == a' "$T/o/plan" | grep -q . && echo yes || echo no) $(grep -c 'warning: network .*an AP MLD address since the Wi-Fi module loaded (MLO-STALE-MLD-DELETE-TRAP): reallocated' "$T/err")"
 check "-Z: the other BSSIDs unique" "" "$(awk '$1 == "bss" { print $7 }' "$T/o/plan" | sort | uniq -d)"
 rm -f "$T/slots"; gen "$T/z2" -c -M 1 -Z "nonsense"; check "-Z malformed: refused" 1 $?
+
+# ---- [MLO-3LINK-2G4] mld_2g=1: the 2.4 GHz BSS as the MLD's third link (-G 3 = a 3-member module load) ----
+r2g() { printf 'radio=2g\nchannel=6\n%s' "${1:-be=1
+}"; }
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3"
+rm -f "$T/slots"; gen "$T/l3" -c -M 1 -G 3
+check "3-link: accepted, plan mld line names the 2.4 GHz link dev (7th field)" "0 bcawl3" "$? $(awk '$1 == "mld" { print $7 }' "$T/o/plan")"
+check "3-link: the MLD link on bcawl3 (ifname mld0), never slot 0" "yes" "$(awk '$1 == "bss" && $2 == "bcawl3" && $3 == "mld0" && $4 != 0' "$T/o/plan" | grep -q . && echo yes || echo no)"
+check "3-link: the 2.4 GHz link carries mld_ap=1 and the 6 GHz link's address as mld_addr" "1 $(awk '$1 == "mld" { print $3 }' "$T/o/plan")" \
+	"$(grep -c '^mld_ap=1$' "$T/o/sec-bcawl3-mld0") $(sed -n 's/^mld_addr=//p' "$T/o/sec-bcawl3-mld0")"
+check "3-link: no plain Home BSS on 2.4 GHz, a hidden placeholder primary instead" "0 1" \
+	"$(cat "$T"/o/sec-bcawl3 2>/dev/null | grep -c '^ssid=Home$') $(grep -c 'gt-be98-mlo-2g' "$T/o/sec-bcawl3")"
+check "3-link: radio 2g EHT on" "1" "$(grep -c '^ieee80211be=1$' "$T/o/hdr-bcawl3")"
+rm -f "$T/slots"; gen "$T/l3" -c -M 1 -G 2
+check "3-link on a 2-member load (-G 2): accepted, warned, no 2.4 GHz link, Home plain on 2.4" "0 1 0 1" \
+	"$? $(grep -c 'mld_2g=1: the loaded Wi-Fi module runs a 2-member MLO group' "$T/err") $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
+rm -f "$T/slots"; gen "$T/l3" -c -M 1 -G 4; check "-G 4: refused" 1 $?
+{ mlo_radios; r2g ' '; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3a"
+mlo_refuse "$T/l3a" "mld_2g=1 needs radio 2g be=1" -G 3
+{ mlo_radios; r2g; mlo_net 1 Home sae "5gh 6g" "mld_2g=1"; } > "$T/l3b"
+mlo_refuse "$T/l3b" "mld_2g=1 needs band 2g" -G 3
+{ mlo_radios; r2g; printf 'network=1\nssid=Home\nsecurity=sae\npassphrase=password1\nbands=2g 5gh 6g\nvlan=921\nmld_2g=1\n'; } > "$T/l3c"
+mlo_refuse "$T/l3c" "mld_2g=1 needs mld_ap=1" -G 3
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; printf 'station=2g\nssid=Up\nsecurity=sae\npassphrase=password9\n'; } > "$T/l3d"
+mlo_refuse "$T/l3d" "mld_ap=1 refused with the station (Wi-Fi uplink) on radio 2g" -G 3
+{ mlo_radios; r2g "be=1
+monitor=1
+"; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3e"
+mlo_refuse "$T/l3e" "radio 2g: monitor=1 refused with an mld_2g=1 MLO network" -G 3
+{ mlo_radios; r2g "be=1
+enabled=0
+"; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3f"
+mlo_refuse "$T/l3f" "mld_ap=1 needs radio 2g enabled" -G 3
+{ r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3g"
+rm -f "$T/slots"; gen "$T/l3g" -c -M 0 -G 3
+check "3-link without the MLO build: refused" "1" "$?"
+# control: mld_2g absent = the 2-link MLD as before (no 7th field, Home plain on 2.4)
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/l3h"
+rm -f "$T/slots"; gen "$T/l3h" -c -M 1 -G 3
+check "control: mld_2g absent on a 3-member load = 2 links, Home plain on 2.4" "0 0 1" \
+	"$? $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
