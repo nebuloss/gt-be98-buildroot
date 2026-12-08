@@ -97,7 +97,8 @@
 #  MLO link loss (C6U, wait-abort), MLO security modes (+ 3-link 2.4 GHz, Suite-B-192), Wi-Fi 7 (a, b),
 #  cfgpass, fast roaming, STA lane (5c597142), multi-MLD 77628887, gate declarations. Feature integration for the test
 #  phase, not a release pin.
-GT_BE98_OPEN_WIFI_VERSION = 8c05895815730d7d22a780f2a7295c2d2535748f
+# lane chanim 2026-12-08: om-chanim-2026-12-08 = dev-int 0ad10a34 + bca/domN/chanim (gt-be98-rfscan health reads it).
+GT_BE98_OPEN_WIFI_VERSION = e22cf7dc0e2cc08385210c57f0b1572da72ade53
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
