@@ -2282,5 +2282,23 @@ rm -f "$T/slots"; gen "$T/r"; check "fallback= the backhaul= radio: refused" "1 
 { mlo_radios; stab 2g fallback=5gh; mlo_net 1 Home sae "5gh 6g"; } > "$T/r"
 mlo_refuse "$T/r" "refused with the station (Wi-Fi uplink) on radio 5gh (a fallback= band)"
 
+# [ROAM-FT] ft=1: the FT key management beside the security (initial mobility-domain associations)
+{ stab 5gl ssid=up security=psk2 passphrase=password9 ft=1; net 1 a sae password1 2g 5; } > "$T/ft1"
+rm -f "$T/slots"; gen "$T/ft1"
+check "ft=1 psk2: key_mgmt WPA-PSK FT-PSK, bgscan kept" "0 yes yes" \
+	"$? $(grep -q 'key_mgmt=WPA-PSK FT-PSK$' "$T"/o/sta-*.conf && echo yes || echo no) $(grep -q 'bgscan=' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 5gl ssid=up security=psk2sae passphrase=password9 ft=1; net 1 a sae password1 2g 5; } > "$T/ft2"
+rm -f "$T/slots"; gen "$T/ft2"
+check "ft=1 psk2sae: key_mgmt WPA-PSK SAE FT-PSK FT-SAE" "0 yes" "$? $(grep -q 'key_mgmt=WPA-PSK SAE FT-PSK FT-SAE$' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 6g ssid=up security=sae passphrase=password9 ft=1; net 1 a sae password1 2g 5; } > "$T/ft3"
+rm -f "$T/slots"; gen "$T/ft3"
+check "ft=1 sae (6g): key_mgmt SAE FT-SAE" "0 yes" "$? $(grep -q 'key_mgmt=SAE FT-SAE$' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 5gl ssid=up security=psk2 passphrase=password9; net 1 a sae password1 2g 5; } > "$T/ft4"
+rm -f "$T/slots"; gen "$T/ft4"
+check "ft absent: no FT key management" "0 no" "$? $(grep -q 'FT-' "$T"/o/sta-*.conf && echo yes || echo no)"
+{ stab 5gl ssid=up security=psk2 passphrase=password9 ft=2; net 1 a sae password1 2g 5; } > "$T/ft5"
+rm -f "$T/slots"; gen "$T/ft5"
+check "ft=2: refused, named" "1 yes" "$? $(grep -q 'ft=2 refused (0 or 1)' "$T/err" && echo yes || echo no)"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

@@ -569,6 +569,13 @@
 #                                   psk2sae: both rules (no 64 hex)
 #     bssid=aa:bb:cc:dd:ee:ff       optional: join this AP only (no roaming:
 #                                   no bgscan; refused with fallback=)
+#     ft=0|1                        1: also the 802.11r (FT) key management of
+#                                   the security (psk2: FT-PSK, sae: FT-SAE,
+#                                   psk2sae: both), so an FT-only uplink is
+#                                   joinable. Every join is an initial
+#                                   mobility-domain association (open-wifi
+#                                   docs/STA-ROAM-2026-12-08.md): no fast
+#                                   transition. Default 0
 #     fallback=<band> [<band> ...]  the CLIENT Wi-Fi's BAND ORDER (owner plan
 #                                   client bridge): the bands tried after the
 #                                   station= band, in this order, each once,
@@ -897,6 +904,7 @@ features() {
 	feature routed 1
 	feature repeater 1
 	feature repeater_ap 1
+	feature sta_ft 1
 	feature beacon_prot 1
 	feature acs 1
 	feature shared_vlan 1
@@ -1474,7 +1482,7 @@ k == "station" {
 	if (nsta) { err("station " v ": one station= block only (station " stab " is listed)"); cur = "x"; next }
 	nsta = 1; stab = v; cur = "s"; stenab = 1; stssid = ""; stsec = ""; stpass = ""; stbssid = ""
 	strep = "0"; sttrunk = 0; stmgmt = ""; stvlan = ""; stcarry = ""; stfbl = ""
-	stap = 0; stapssid = ""; stapsec = ""; stappass = ""
+	stap = 0; stapssid = ""; stapsec = ""; stappass = ""; stft = 0
 	next
 }
 cur == "" {
@@ -1491,6 +1499,9 @@ cur == "s" {
 	else if (k == "security") stsec = v
 	else if (k == "passphrase") stpass = v
 	else if (k == "bssid") stbssid = v
+	# [ROAM-FT] the FT key management beside the security (initial mobility-domain associations)
+	else if (k == "ft" && (v == "0" || v == "1")) stft = v + 0
+	else if (k == "ft") err("station " stab ": ft=" v " refused (0 or 1)")
 	else if (k == "repeater" && (v == "0" || v == "4addr" || v == "multiap")) { strep = v; stap = 0 }
 	# [APSTA] repeater=ap: the 4-address uplink plus an AP on the radio of the station (END: the network APID)
 	else if (k == "repeater" && v == "ap") { strep = "4addr"; stap = 1 }
@@ -2501,19 +2512,19 @@ END {
 			# a scan every 30 s below -70 dBm, every 3600 s above
 			if (stbssid == "") print "\tbgscan=\"simple:30:-70:3600\"" > f
 			if (stsec == "psk2") {
-				print "\tkey_mgmt=WPA-PSK" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
+				print "\tkey_mgmt=WPA-PSK" (stft ? " FT-PSK" : "") > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
 				print "\tieee80211w=0" > f
 				if (ishex64(stpass)) print "\tpsk=" tolower(stpass) > f
 				else print "\tpsk=\"" stpass "\"" > f
 			} else if (stsec == "psk2sae" && b != "6g") {
 				# WPA2 or WPA3, whichever the AP offers: PMF optional, SAE H2E or HnP
-				print "\tkey_mgmt=WPA-PSK SAE" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
+				print "\tkey_mgmt=WPA-PSK SAE" (stft ? " FT-PSK FT-SAE" : "") > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
 				print "\tieee80211w=1" > f; print "\tsae_pwe=2" > f
 				print "\tpsk=\"" stpass "\"" > f
 				print "\tsae_password=" hexs(stpass) > f
 			} else {
 				# SAE: H2E or hunting-and-pecking, PMF required (the box-verified set)
-				print "\tkey_mgmt=SAE" > f; print "\tieee80211w=2" > f; print "\tsae_pwe=2" > f
+				print "\tkey_mgmt=SAE" (stft ? " FT-SAE" : "") > f; print "\tieee80211w=2" > f; print "\tsae_pwe=2" > f
 				print "\tsae_password=" hexs(stpass) > f
 			}
 			print "}" > f
