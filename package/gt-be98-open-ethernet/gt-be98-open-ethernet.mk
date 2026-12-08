@@ -80,11 +80,14 @@
 # oe-rtbe86u-2026-12-07 ba37ea5 (lane rtbe86u): 65712bd + tools/mainline-boot only: mkbootfs.py --board (default
 #  GT-BE98: the same .its, checked) and rt-be86u-mlboot.dts (the RT-BE86U board dts, from its official 39444 fdt). The
 #  kernel series is unchanged: no linux-dirclean needed.
-# oe-rtbe86u-2026-12-08 b398269 (lane be86u-eth): ba37ea5 + kernel patch 1300 (bcm84881: the BCM54904EL "Kauai" quad
-#  2.5G PHY, firmware brcm/bcm54904el-kauai-a0.bin, 10G-QXGMII host side) and 1301 (bcm4916-asus-rt-be86u.dts) in
+# oe-rtbe86u-2026-12-08 b398269 (lane be86u-eth): ba37ea5 + kernel patch 1300, now 1400 (bcm84881: the BCM54904EL "Kauai" quad
+#  2.5G PHY, firmware brcm/bcm54904el-kauai-a0.bin, 10G-QXGMII host side) and 1301, now 1401 (bcm4916-asus-rt-be86u.dts) in
 #  series.rtbe86u (RT-BE86U board only, below) + driver/runner: the serdes 1 10G-QXGMII bring-up and LAN jack 4 (vport 7)
 #  on XLMAC1 port 0. The GT-BE98 kernel series is unchanged; the RT-BE86U one changed: linux-dirclean there.
-GT_BE98_OPEN_ETHERNET_VERSION = b3982695def63c5c4cb8946168d869bd9430f7b0
+# oe-rtbe86u-2026-12-08 5217041 (lane be86u-eth): b398269 + oe-bcm4916-dp-2026-12-08 a7ca286 (driver/runner: jacks 3..1 =
+#  vports 8..10 on XLMAC1 p1..p3, DS_TM core 7) + port@8..a in both RT-BE86U trees; series.rtbe86u renumbered
+#  1400/1401 (1300-1302 = series.leds).
+GT_BE98_OPEN_ETHERNET_VERSION = 5217041398dec99f7327b928071890ba5a85f1b5
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

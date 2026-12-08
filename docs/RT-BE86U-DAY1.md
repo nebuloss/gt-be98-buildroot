@@ -422,10 +422,11 @@ jack and the switch goes away.
   per port `CMD_SET_USXGMII` (data3 = 0x100); plus the Runner's port@8..10
   and the SerDes 10G-QXGMII programming (`merlin16_shortfin_config.c`, the
   same SerDes image). A `bcm84881.c` relative in mainline. L-XL, not day 1.
-  [2026-12-08] **Implemented, untested** (open-ethernet `oe-rtbe86u-2026-12-08`,
+  [2026-12-08] **Implemented, untested** (open-ethernet `oe-rtbe86u-2026-12-08` 5217041,
   `docs/rtbe86u-qxgmii.md`): patch 1300 (Kauai in `bcm84881.c`: the package
-  load + host setup), the Runner's serdes-1 QXGMII bring-up and **jack 4
-  (vport 7)** only; jacks 1-3 (vports 8..10) still need stock Runner readings.
+  load + host setup), the Runner's serdes-1 QXGMII bring-up and **all four jacks**
+  (vports 7..10, port@7..a; jacks 3..1 from `oe-bcm4916-dp-2026-12-08`, all on
+  DS_TM core 7 — its §6.5 lists the stock readings that confirm the choice).
   This image ships the firmware file; the TEST-BACKLOG `be86u-eth` items list
   the reads.
 - NAND: once step 2's layout is recorded and equal to the GT-BE98's, allow
