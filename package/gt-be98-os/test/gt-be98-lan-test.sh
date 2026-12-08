@@ -895,6 +895,11 @@ for k in AUTOSAVE_WATCH ALLOW_PATHS; do
 done
 grep -q '^AUTOSAVE_WATCH=${AUTOSAVE_WATCH:-"[^"]* etc/gt-be98-networks.conf ' "$SRC/sbin/gt-be98-save" || grep -q 'AUTOSAVE_WATCH:-"etc/webui etc/gt-be98-networks.conf ' "$SRC/sbin/gt-be98-save" &&
 	ok "gt-be98-save's default watch list too" || ko "gt-be98-save default watch"
+# [STA-EAP] the station's EAP certificates (gt-be98-wifi-gen GT_BE98_CERTDIR) persist with the state
+for k in AUTOSAVE_WATCH ALLOW_PATHS; do
+	sed -n "s/^$k=\"\(.*\)\"$/ \1 /p" "$SRC/conf.d/gt-be98-jffs" | grep -q ' etc/gt-be98-certs ' && ok "conf.d/gt-be98-jffs $k lists etc/gt-be98-certs" || ko "$k lacks the certificate directory"
+done
+grep -q 'AUTOSAVE_WATCH:-"[^"]* etc/gt-be98-certs"' "$SRC/sbin/gt-be98-save" && ok "gt-be98-save's default watch list has the certificates" || ko "gt-be98-save default watch: certificates"
 
 # 4h. a disabled jack (enabled=0) is switched off: its PHY powered down (the
 # driver's jack_disabled), not only out of every VLAN; no jack enabled after a

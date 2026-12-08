@@ -12,11 +12,18 @@
  *       then per network: <ssid as text> key_mgmt=0x.. pmf=.. sae_pwe=..
  *       psk=<passphrase length|hex|-> sae_password=<length|->
  *       bssid=<set|-> scan_ssid=..      | FAIL <file>
+ *       an 802.1X network adds: eap=<methods> identity=<len> anon=<len>
+ *       password=<len> phase2=.. ca_cert/client_cert/private_key/key_passwd=<set|->
+ *       domain=.. okc=..
  * Exit 0 iff every file parsed. A secret is never printed, only its length.
  */
 #include "includes.h"
 #include "common.h"
 #include "config.h"
+#ifdef IEEE8021X_EAPOL
+#include "eap_common/eap_defs.h"
+#include "eap_peer/eap.h"
+#endif
 
 int main(int argc, char *argv[])
 {
@@ -51,6 +58,30 @@ int main(int argc, char *argv[])
 				printf(" sae_password=-");
 			printf(" bssid=%s scan_ssid=%d", s->bssid_set ? "set" : "-",
 			       s->scan_ssid);
+#ifdef IEEE8021X_EAPOL
+			/* [STA-EAP] an 802.1X network: its methods and which credentials are
+			 * set (lengths only, never a secret) */
+			if (s->eap.eap_methods) {
+				struct eap_method_type *m;
+
+				printf(" eap=");
+				for (m = s->eap.eap_methods;
+				     m->vendor != EAP_VENDOR_IETF || m->method != EAP_TYPE_NONE; m++)
+					printf("%s%u", m == s->eap.eap_methods ? "" : ",", m->method);
+				printf(" identity=%zu anon=%zu password=%zu phase2=%s ca_cert=%s client_cert=%s private_key=%s key_passwd=%s domain=%s okc=%d",
+				       s->eap.identity_len, s->eap.anonymous_identity_len,
+				       s->eap.password_len,
+				       s->eap.phase2 ? s->eap.phase2 : "-",
+				       s->eap.cert.ca_cert ? "set" : "-",
+				       s->eap.cert.client_cert ? "set" : "-",
+				       s->eap.cert.private_key ? "set" : "-",
+				       s->eap.cert.private_key_passwd ?
+				       "set" : "-",
+				       s->eap.cert.domain_suffix_match ?
+				       s->eap.cert.domain_suffix_match : "-",
+				       s->proactive_key_caching);
+			}
+#endif
 		}
 		printf("\n");
 		wpa_config_free(conf);

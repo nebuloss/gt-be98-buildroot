@@ -557,12 +557,41 @@
 #                                   radio is AP-only (no station)
 #     ssid=...                      1-32 bytes; empty or absent: the station
 #                                   runs with no network (it only scans)
-#     security=psk2|psk2sae|sae     psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
+#     security=psk2|psk2sae|sae|wpa2-eap|wpa3-eap|wpa2-wpa3-eap
+#                                   psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
 #                                   or hunting-and-pecking, PMF required);
 #                                   psk2sae: WPA2 or WPA3, whichever the AP
 #                                   offers (SAE preferred, PMF optional; a
 #                                   WPA2/WPA3 transition AP). 6g: sae only
-#                                   (psk2sae is written as sae there)
+#                                   (psk2sae is written as sae there).
+#                                   ENTERPRISE (802.1X, the keys below instead
+#                                   of passphrase=): wpa2-eap WPA-EAP (PMF
+#                                   off); wpa3-eap WPA-EAP-SHA256, PMF
+#                                   required; wpa2-wpa3-eap both, PMF
+#                                   optional (6g: written as wpa3-eap). The
+#                                   host supplicant runs EAP and the 4-way
+#                                   (open-wifi docs/STA-EAP-2026-12-08.md)
+#     eap=peap|ttls|tls             the EAP method (enterprise only)
+#     identity=...                  the EAP identity (1-253 printable ASCII)
+#     anonymous_identity=...        optional outer identity (peap/ttls)
+#     password=...                  peap/ttls: 1-128 printable ASCII; never
+#                                   in a log or an error
+#     phase2=mschapv2|gtc|pap|chap|mschap
+#                                   the inner method: peap mschapv2|gtc, ttls
+#                                   any; default mschapv2
+#     ca_cert=NAME|none             the server's CA certificate, NAME = a file
+#                                   of the certificate directory (GT_BE98_CERTDIR,
+#                                   default /etc/gt-be98-certs, saved to /jffs
+#                                   with the state); [A-Za-z0-9._-], 1-64, no
+#                                   leading dot. Required: "none" (no server
+#                                   check, warned) only when given explicitly
+#     domain=NAME                   optional: the server certificate's name
+#                                   must end in NAME (domain_suffix_match)
+#     client_cert=NAME private_key=NAME
+#                                   tls: the client certificate and its key
+#                                   (files of the certificate directory)
+#     private_key_password=...      tls, optional: the key's password; never
+#                                   in a log or an error
 #     passphrase=...                psk2: 8-63 printable ASCII (not both '"'
 #                                   and '#': wpa_supplicant's comment rule)
 #                                   or 64 hex; sae: 8-63 printable ASCII;
@@ -830,6 +859,8 @@ HT40_2G=${GT_BE98_HT40_2G:-0}
 # -F: feature kv 0|1, feature steer 0|1 (the web UI offers them only on 1).
 # (GT_BE98_KV: the offline test harness only)
 KV=${GT_BE98_KV:-0}
+# [STA-EAP] the directory of the station's EAP certificates (ca_cert=/client_cert=/private_key=)
+CERTDIR=${GT_BE98_CERTDIR:-/etc/gt-be98-certs}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
@@ -910,7 +941,9 @@ features() {
 	feature shared_vlan 1
 	acs 2g 5gl 5gh
 	feature wps 1
-	station_security psk2 psk2sae sae
+	station_security psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap
+	station_eap peap ttls tls
+	feature sta_eap 1
 	feature station_fallback 1
 	feature station_roam 1
 	EOF
@@ -970,7 +1003,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" -v stamlo="$STAMLO" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" -v stamlo="$STAMLO" -v certdir="$CERTDIR" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -1057,6 +1090,40 @@ function printable(s) { return s ~ /^[ -~]*$/ }
 function ishex64(s) { return length(s) == 64 && s ~ /^[0-9A-Fa-f]+$/ }
 function iseap(s) { return s == "wpa2-eap" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" }
 function isport(s) { return isnum(s) && s + 0 >= 1 && s + 0 <= 65535 }
+# [STA-EAP] a file name of the certificate directory (no path, no leading dot)
+function iscertname(s) { return s ~ /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/ && length(s) <= 64 }
+function certfile(tag, key, s,    p, l, r) {
+	if (!iscertname(s)) { err(tag ": " key "=" s ": a file name of the certificate directory ([A-Za-z0-9._-], 1-64, no leading dot)"); return }
+	p = certdir "/" s
+	r = (getline l < p); close(p)
+	if (r < 0) warn(tag ": " key "=" s ": no readable " p " yet (wpa_supplicant cannot join until it is there)")
+}
+# the 802.1X keys of the station (header): never print a secret, only which key is wrong
+function stacheck_eap(tag) {
+	if (stpass != "") err(tag ": passphrase= is for psk2/psk2sae/sae; an enterprise station takes identity=/password= or a client certificate")
+	if (steap != "peap" && steap != "ttls" && steap != "tls") err(tag ": eap= must be peap, ttls or tls")
+	if (!(printable(stid) && length(stid) >= 1 && length(stid) <= 253)) err(tag ": identity must be 1-253 printable ASCII characters")
+	if (stanong && !(printable(stanon) && length(stanon) >= 1 && length(stanon) <= 253)) err(tag ": anonymous_identity must be 1-253 printable ASCII characters")
+	if (steap == "peap" || steap == "ttls") {
+		if (!(printable(stpw) && length(stpw) >= 1 && length(stpw) <= 128)) err(tag ": " steap " needs password= (1-128 printable ASCII characters)")
+		if (stph2 == "") stph2 = "mschapv2"
+		if (steap == "peap" && stph2 != "mschapv2" && stph2 != "gtc") err(tag ": peap: phase2= must be mschapv2 or gtc")
+		if (steap == "ttls" && stph2 != "mschapv2" && stph2 != "pap" && stph2 != "chap" && stph2 != "mschap") err(tag ": ttls: phase2= must be mschapv2, pap, chap or mschap")
+		if (stcc != "" || stpk != "" || stpkpwg) err(tag ": client_cert=/private_key=/private_key_password= are for eap=tls")
+	} else if (steap == "tls") {
+		if (stpwg) err(tag ": eap=tls takes no password= (the client certificate authenticates)")
+		if (stph2 != "") err(tag ": eap=tls has no phase2=")
+		if (stanong) err(tag ": eap=tls has no anonymous_identity=")
+		if (stcc == "" || stpk == "") err(tag ": eap=tls needs client_cert= and private_key=")
+		else { certfile(tag, "client_cert", stcc); certfile(tag, "private_key", stpk) }
+		if (stpkpwg && !(printable(stpkpw) && length(stpkpw) >= 1 && length(stpkpw) <= 128)) err(tag ": private_key_password must be 1-128 printable ASCII characters")
+	}
+	if (stca == "") err(tag ": ca_cert= is required (a file of the certificate directory, or none: the server is not checked)")
+	else if (stca == "none") warn(tag ": ca_cert=none: the authentication server is NOT checked (anyone answering the SSID gets the inner credentials)")
+	else certfile(tag, "ca_cert", stca)
+	if (stdom != "" && stdom !~ /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/) err(tag ": domain=" stdom ": a DNS name")
+	if (stdom != "" && stca == "none") err(tag ": domain= checks the server certificate: it needs a ca_cert=")
+}
 # a unicast IP literal (auth_server_addr takes no host name)
 function isip(s,    p, n, i, c) {
 	if (s ~ /^[0-9.]+$/) {
@@ -1483,6 +1550,7 @@ k == "station" {
 	nsta = 1; stab = v; cur = "s"; stenab = 1; stssid = ""; stsec = ""; stpass = ""; stbssid = ""
 	strep = "0"; sttrunk = 0; stmgmt = ""; stvlan = ""; stcarry = ""; stfbl = ""
 	stap = 0; stapssid = ""; stapsec = ""; stappass = ""; stft = 0
+	steap = ""; stid = ""; stanon = ""; stpw = ""; stph2 = ""; stca = ""; stdom = ""; stcc = ""; stpk = ""; stpkpw = ""; stidg = stanong = stpwg = stpkpwg = 0
 	next
 }
 cur == "" {
@@ -1502,6 +1570,17 @@ cur == "s" {
 	# [ROAM-FT] the FT key management beside the security (initial mobility-domain associations)
 	else if (k == "ft" && (v == "0" || v == "1")) stft = v + 0
 	else if (k == "ft") err("station " stab ": ft=" v " refused (0 or 1)")
+	# [STA-EAP] 802.1X: the secrets (identity, password, key password) are never echoed
+	else if (k == "eap") steap = v
+	else if (k == "identity") { stid = v; stidg = 1 }
+	else if (k == "anonymous_identity") { stanon = v; stanong = 1 }
+	else if (k == "password") { stpw = v; stpwg = 1 }
+	else if (k == "phase2") stph2 = v
+	else if (k == "ca_cert") stca = v
+	else if (k == "domain") stdom = v
+	else if (k == "client_cert") stcc = v
+	else if (k == "private_key") stpk = v
+	else if (k == "private_key_password") { stpkpw = v; stpkpwg = 1 }
 	else if (k == "repeater" && (v == "0" || v == "4addr" || v == "multiap")) { strep = v; stap = 0 }
 	# [APSTA] repeater=ap: the 4-address uplink plus an AP on the radio of the station (END: the network APID)
 	else if (k == "repeater" && v == "ap") { strep = "4addr"; stap = 1 }
@@ -1636,6 +1715,8 @@ END {
 			newnet(APID); apsi = ci
 			ssid[ci] = (stapssid != "") ? stapssid : stssid
 			sec[ci] = (stapsec != "") ? stapsec : stsec
+			if (iseap(stsec) && (stapsec == "" || stappass == "" && !iseap(stapsec)))
+				err("station " stprim ": repeater=ap with an enterprise station needs ap_security= and ap_passphrase= (the AP cannot reuse the EAP credentials of the station)")
 			pass[ci] = (stappass != "") ? stappass : stpass
 			vlan[ci] = stvlan; nb[ci] = 1; hasb[ci, stab] = 1
 			warn("station " stprim ": repeater=ap: the AP \"" ssid[ci] "\" on radio " stab " (network " APID "), the uplink channel, bridged with the station (vlan " stvlan ")")
@@ -1818,10 +1899,14 @@ END {
 					err(tag ": the WPA2/WPA3 passphrase must be 8-63 printable ASCII characters")
 				else if (index(stpass, "\"") && index(stpass, "#"))
 					err(tag ": a WPA2/WPA3 passphrase with both a double quote and # cannot be given to wpa_supplicant (its comment rule)")
-			} else err(tag ": security must be psk2, psk2sae or sae")
-			for (sb in storder) if (sb == "6g" && stsec == "psk2")
-				err(tag ": 6 GHz needs WPA3 (security=sae or psk2sae)" (stprim == "6g" ? "" : " (6g is a fallback= band)"))
+			} else if (iseap(stsec)) {
+				stacheck_eap(tag)
+			} else err(tag ": security must be psk2, psk2sae, sae, wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
+			for (sb in storder) if (sb == "6g" && (stsec == "psk2" || stsec == "wpa2-eap"))
+				err(tag ": 6 GHz needs WPA3 (security=sae, psk2sae, wpa3-eap or wpa2-wpa3-eap)" (stprim == "6g" ? "" : " (6g is a fallback= band)"))
 		} else if (stsec != "" || stpass != "") err(tag ": security/passphrase given without an ssid")
+		if (!iseap(stsec) && (steap != "" || stidg || stanong || stpwg || stph2 != "" || stca != "" || stdom != "" || stcc != "" || stpk != "" || stpkpwg))
+			err(tag ": eap=/identity=/password=/ca_cert=/... need security=wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
 		if (stbssid != "") {
 			if (!parsemac(stbssid, o) || o[0] % 2) err(tag ": bssid " stbssid ": a unicast MAC address")
 			else stbssid = tolower(stbssid)
@@ -2522,6 +2607,29 @@ END {
 				print "\tieee80211w=1" > f; print "\tsae_pwe=2" > f
 				print "\tpsk=\"" stpass "\"" > f
 				print "\tsae_password=" hexs(stpass) > f
+			} else if (iseap(stsec)) {
+				# [STA-EAP] 802.1X: wpa_supplicant runs EAP and the 4-way (the firmware has no
+				# in-dongle supplicant); secrets as hex strings (no quoting rule to break)
+				es = (b == "6g") ? "wpa3-eap" : stsec
+				if (es == "wpa2-eap") { print "\tkey_mgmt=WPA-EAP" (stft ? " FT-EAP" : "") > f; print "\tieee80211w=0" > f }
+				else if (es == "wpa3-eap") { print "\tkey_mgmt=WPA-EAP-SHA256" (stft ? " FT-EAP" : "") > f; print "\tieee80211w=2" > f }
+				else { print "\tkey_mgmt=WPA-EAP WPA-EAP-SHA256" (stft ? " FT-EAP" : "") > f; print "\tieee80211w=1" > f }
+				print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
+				# PMKSA caching + OKC between the APs of the SSID (bgscan roams)
+				print "\tproactive_key_caching=1" > f
+				print "\teap=" toupper(steap) > f
+				print "\tidentity=" hexs(stid) > f
+				if (stanong) print "\tanonymous_identity=" hexs(stanon) > f
+				if (steap != "tls") {
+					print "\tpassword=" hexs(stpw) > f
+					print "\tphase2=\"auth=" toupper(stph2) "\"" > f
+				} else {
+					print "\tclient_cert=\"" certdir "/" stcc "\"" > f
+					print "\tprivate_key=\"" certdir "/" stpk "\"" > f
+					if (stpkpwg) print "\tprivate_key_passwd=" hexs(stpkpw) > f
+				}
+				if (stca != "none") print "\tca_cert=\"" certdir "/" stca "\"" > f
+				if (stdom != "") print "\tdomain_suffix_match=\"" stdom "\"" > f
 			} else {
 				# SAE: H2E or hunting-and-pecking, PMF required (the box-verified set)
 				print "\tkey_mgmt=SAE" (stft ? " FT-SAE" : "") > f; print "\tieee80211w=2" > f; print "\tsae_pwe=2" > f

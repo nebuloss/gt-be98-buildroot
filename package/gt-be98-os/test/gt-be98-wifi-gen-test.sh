@@ -1146,7 +1146,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 	"feature he 1|feature eht 1|feature twt_responder 1|feature zwdfs 1|feature monitor 1|feature led 1|" \
 	"$(for k in he eht twt_responder zwdfs monitor led; do grep "^feature $k " "$T/feat"; done | tr '\n' '|')"
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
-check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae" \
+check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
 check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap" \
 	"$(sed -n 's/^security //p' "$T/feat")"
@@ -1786,8 +1786,8 @@ N1='network=1|ssid=a|security=sae|passphrase=password1|bands=2g|vlan=1'
 nl() { echo "$1" | tr '|' '\n'; }
 stref "two station blocks" "one station= block only" station=2g station=5gl $(nl "$N1")
 stref "psk2 with both a quote and #" 'both a double quote and #' station=2g ssid=x security=psk2 'passphrase=sec"r#et-1' $(nl "$N1")
-stref "6g station psk2" "6 GHz needs WPA3 (security=sae or psk2sae)" station=6g ssid=x security=psk2 passphrase=SECRETpass $(nl "$N1")
-stref "station security owe" "security must be psk2, psk2sae or sae" station=2g ssid=x security=owe $(nl "$N1")
+stref "6g station psk2" "6 GHz needs WPA3 (security=sae, psk2sae, wpa3-eap or wpa2-wpa3-eap)" station=6g ssid=x security=psk2 passphrase=SECRETpass $(nl "$N1")
+stref "station security owe" "security must be psk2, psk2sae, sae, wpa2-eap, wpa3-eap or wpa2-wpa3-eap" station=2g ssid=x security=owe $(nl "$N1")
 stref "short station passphrase" "8-63 printable" station=2g ssid=x security=sae passphrase=short $(nl "$N1")
 stref "passphrase without ssid" "without an ssid" station=2g passphrase=SECRETpass $(nl "$N1")
 stref "multicast bssid" "a unicast MAC address" station=2g ssid=x security=sae passphrase=SECRETpass bssid=01:00:5e:00:00:01 $(nl "$N1")
@@ -2237,7 +2237,7 @@ stref "fallback=7g" "fallback=7g refused" station=2g ssid=x security=sae passphr
 stref "fallback= band twice" "listed twice (or the station= band)" station=2g ssid=x security=sae passphrase=SECRETpass 'fallback=5gl,5gl' $(nl "$N1")
 stref "fallback= the station= band" "listed twice (or the station= band)" station=2g ssid=x security=sae passphrase=SECRETpass fallback=2g $(nl "$N1")
 stref "fallback= with bssid=" "bssid= and fallback= exclude each other" station=2g ssid=x security=sae passphrase=SECRETpass bssid=02:00:5e:00:53:01 fallback=5gl $(nl "$N1")
-stref "fallback=6g with psk2" "6 GHz needs WPA3 (security=sae or psk2sae) (6g is a fallback= band)" station=2g ssid=x security=psk2 passphrase=SECRETpass fallback=6g $(nl "$N1")
+stref "fallback=6g with psk2" "6 GHz needs WPA3 (security=sae, psk2sae, wpa3-eap or wpa2-wpa3-eap) (6g is a fallback= band)" station=2g ssid=x security=psk2 passphrase=SECRETpass fallback=6g $(nl "$N1")
 # [APSTA] repeater=ap: the station's radio also serves an AP, in the station's client bridge, on the band it runs on
 RA='station=5gl|ssid=up|security=sae|passphrase=password9|repeater=ap|vlan=5'
 { nl "$RA"; net 1 a sae password1 2g 5; } > "$T/ra1"
@@ -2299,6 +2299,38 @@ check "ft absent: no FT key management" "0 no" "$? $(grep -q 'FT-' "$T"/o/sta-*.
 { stab 5gl ssid=up security=psk2 passphrase=password9 ft=2; net 1 a sae password1 2g 5; } > "$T/ft5"
 rm -f "$T/slots"; gen "$T/ft5"
 check "ft=2: refused, named" "1 yes" "$? $(grep -q 'ft=2 refused (0 or 1)' "$T/err" && echo yes || echo no)"
+
+# [STA-EAP] the enterprise station: 802.1X keys, certificates in GT_BE98_CERTDIR, no secret echoed
+CD=$T/certs; mkdir -p "$CD"; echo ca > "$CD/ca.pem"; echo c > "$CD/me.crt"; echo k > "$CD/me.key"
+export GT_BE98_CERTDIR=$CD
+hx() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
+{ stab 5gl ssid=corp security=wpa2-eap eap=peap identity=alice 'password=S3cr"et#pw' ca_cert=ca.pem domain=radius.example.org; net 1 a sae password1 2g 5; } > "$T/e1"
+rm -f "$T/slots"; gen "$T/e1"; c=$(cat "$T"/o/sta-*.conf)
+check "eap peap wpa2-eap: WPA-EAP, PMF off, PEAP, MSCHAPV2, hex secrets, CA + domain, OKC" "0 yes yes yes yes yes yes yes" \
+	"$? $(echo "$c" | grep -q 'key_mgmt=WPA-EAP$' && echo yes || echo no) $(echo "$c" | grep -q 'ieee80211w=0' && echo yes || echo no) $(echo "$c" | grep -q '^	eap=PEAP$' && echo yes || echo no) $(echo "$c" | grep -q 'phase2="auth=MSCHAPV2"' && echo yes || echo no) $(echo "$c" | grep -q "password=$(hx 'S3cr"et#pw')\$" && echo yes || echo no) $(echo "$c" | grep -q "ca_cert=\"$CD/ca.pem\"" && echo yes || echo no) $(echo "$c" | grep -q 'domain_suffix_match="radius.example.org"' && echo yes && echo "$c" | grep -q 'proactive_key_caching=1' || echo no)"
+check "eap: the password never reaches stderr" "no" "$(grep -q 'S3cr' "$T/err" && echo yes || echo no)"
+{ stab 6g ssid=corp security=wpa2-wpa3-eap eap=tls identity=bob client_cert=me.crt private_key=me.key private_key_password=kpw12 ca_cert=ca.pem ft=1; net 1 a sae password1 2g 5; } > "$T/e2"
+rm -f "$T/slots"; gen "$T/e2"; c=$(cat "$T"/o/sta-*.conf)
+check "eap tls on 6g: wpa3-eap (WPA-EAP-SHA256 FT-EAP, PMF 2), client cert/key, key password hex, no password=" "0 yes yes yes yes no" \
+	"$? $(echo "$c" | grep -q 'key_mgmt=WPA-EAP-SHA256 FT-EAP$' && echo yes || echo no) $(echo "$c" | grep -q 'ieee80211w=2' && echo yes || echo no) $(echo "$c" | grep -q "private_key=\"$CD/me.key\"" && echo yes || echo no) $(echo "$c" | grep -q "private_key_passwd=$(hx kpw12)\$" && echo yes || echo no) $(echo "$c" | grep -q '	password=' && echo yes || echo no)"
+{ stab 5gl ssid=corp security=wpa2-wpa3-eap eap=ttls identity=carol anonymous_identity=anon password=pw phase2=pap ca_cert=none; net 1 a sae password1 2g 5; } > "$T/e3"
+rm -f "$T/slots"; gen "$T/e3"; c=$(cat "$T"/o/sta-*.conf)
+check "eap ttls pap, ca_cert=none: both AKMs PMF 1, auth=PAP, anonymous identity, no ca_cert line, warned" "0 yes yes yes no yes" \
+	"$? $(echo "$c" | grep -q 'key_mgmt=WPA-EAP WPA-EAP-SHA256$' && echo yes || echo no) $(echo "$c" | grep -q 'phase2="auth=PAP"' && echo yes || echo no) $(echo "$c" | grep -q "anonymous_identity=$(hx anon)" && echo yes || echo no) $(echo "$c" | grep -q 'ca_cert=' && echo yes || echo no) $(grep -q 'ca_cert=none: the authentication server is NOT checked' "$T/err" && echo yes || echo no)"
+eref() { { stab 5gl ssid=corp "$@"; net 1 a sae password1 2g 5; } > "$T/er"; rm -f "$T/slots"; gen "$T/er"; r=$?; grep -q "$EXP" "$T/err" && echo "$r yes" || echo "$r no"; }
+EXP='ca_cert= is required'; check "eap: no ca_cert refused" "1 yes" "$(eref security=wpa2-eap eap=peap identity=a password=pw)"
+EXP='eap= must be peap, ttls or tls'; check "eap: unknown method refused" "1 yes" "$(eref security=wpa2-eap eap=fast identity=a password=pw ca_cert=ca.pem)"
+EXP='peap needs password='; check "eap peap: no password refused" "1 yes" "$(eref security=wpa2-eap eap=peap identity=a ca_cert=ca.pem)"
+EXP='eap=tls needs client_cert= and private_key='; check "eap tls: no client cert refused" "1 yes" "$(eref security=wpa3-eap eap=tls identity=a ca_cert=ca.pem)"
+EXP='a file name of the certificate directory'; check "eap: a path as ca_cert refused" "1 yes" "$(eref security=wpa2-eap eap=peap identity=a password=pw ca_cert=../etc/shadow)"
+EXP='peap: phase2= must be mschapv2 or gtc'; check "eap peap phase2=pap refused" "1 yes" "$(eref security=wpa2-eap eap=peap identity=a password=pw phase2=pap ca_cert=ca.pem)"
+EXP='need security=wpa2-eap'; check "eap keys on a psk2 station refused" "1 yes" "$(eref security=psk2 passphrase=password9 identity=a)"
+EXP='passphrase= is for psk2'; check "eap with passphrase= refused" "1 yes" "$(eref security=wpa2-eap passphrase=password9 eap=peap identity=a password=pw ca_cert=ca.pem)"
+EXP='no readable'; check "eap: a missing cert file warned, still generated" "0 yes" "$(eref security=wpa2-eap eap=peap identity=a password=pw ca_cert=gone.pem)"
+{ stab 6g ssid=corp security=wpa2-eap eap=peap identity=a password=pw ca_cert=ca.pem; net 1 a sae password1 2g 5; } > "$T/e4"
+rm -f "$T/slots"; gen "$T/e4"; check "eap wpa2-eap on 6g refused" "1 yes" "$? $(grep -q '6 GHz needs WPA3' "$T/err" && echo yes || echo no)"
+check "-F: station_eap and sta_eap" "station_eap peap ttls tls|feature sta_eap 1" "$(grep -E '^(station_eap|feature sta_eap) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
+unset GT_BE98_CERTDIR
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

@@ -16,7 +16,8 @@
 # /etc/conf.d/gt-be98-jffs): the web UI state (/etc/webui: webui.db,
 # platform.conf, auth.conf, ssh/), the Runner port MAC overrides
 # (/etc/conf.d/gt-be98-macaddr), the Wi-Fi AP + router mode files
-# (/etc/hostapd, /etc/conf.d/gt-be98-wifi-ap, /etc/gt-be98-router, and whether
+# (/etc/hostapd, /etc/conf.d/gt-be98-wifi-ap, /etc/gt-be98-router, the Wi-Fi
+# station's EAP certificates /etc/gt-be98-certs, and whether
 # gt-be98-wifi / gt-be98-router are in the default runlevel), the SSH host keys, authorized_keys,
 # dhcpcd and chrony state. Without --local nothing is written to the NAND:
 # the archive is stored in /jffs/mainline-os/ on the next STOCK boot
@@ -24,7 +25,7 @@
 set -eu
 ALLOW_PATHS=
 . /etc/conf.d/gt-be98-jffs
-AUTOSAVE_WATCH=${AUTOSAVE_WATCH:-"etc/webui etc/gt-be98-networks.conf etc/ssh root/.ssh etc/conf.d/gt-be98-macaddr etc/hostapd etc/conf.d/gt-be98-wifi-ap etc/gt-be98-router etc/gt-be98-wan etc/conf.d/gt-be98-netconsole"}
+AUTOSAVE_WATCH=${AUTOSAVE_WATCH:-"etc/webui etc/gt-be98-networks.conf etc/ssh root/.ssh etc/conf.d/gt-be98-macaddr etc/hostapd etc/conf.d/gt-be98-wifi-ap etc/gt-be98-router etc/gt-be98-wan etc/conf.d/gt-be98-netconsole etc/gt-be98-certs"}
 out=
 loc=0
 ifch=0

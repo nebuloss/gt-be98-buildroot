@@ -145,6 +145,9 @@ BR2_PACKAGE_WPA_SUPPLICANT=y
 BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
 BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
 BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+# [STA-EAP] the enterprise station (802.1X: PEAP, TTLS, EAP-TLS) of gt-be98-wifi-gen's
+# security=wpa2-eap|wpa3-eap|wpa2-wpa3-eap; TLS through the image's OpenSSL
+BR2_PACKAGE_WPA_SUPPLICANT_EAP=y
 
 # --- logging ----------------------------------------------------------------------
 BR2_PACKAGE_SYSKLOGD=y
