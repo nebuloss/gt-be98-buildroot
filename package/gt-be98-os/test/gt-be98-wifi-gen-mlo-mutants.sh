@@ -43,7 +43,7 @@ mutant "only the first MLD plan line" 's/	for (k = 0; k < nml; k++) if (mlkid\[k
 mutant "every link with the mld_addr of mld0" 's/print "mld_addr=" bssid("6g", mi\["6g", id\]) > f/print "mld_addr=" bssid("6g", mi["6g", mlkid[0]]) > f/'
 mutant "the later MLO networks kept as plain BSSes on 6g/5gh" 's/			for (k = 0; k < nml; k++) { delete hasb\[mldn\[k\], "6g"\]/			for (k = 0; k < 1; k++) { delete hasb[mldn[k], "6g"]/'
 mutant "no net line for an MLO network on 5gh + 6g only" 's/			if (mlk\[i\]) mlon\[net\[mlof\[i\]\]\] = 1/			:/'
-mutant "the link H2E line" 's/print "sae_pwe=" ((b == "6g" || mlk\[i\]) ? 1 : 2) > f/print "sae_pwe=" (b == "6g" ? 1 : 2) > f/'
+mutant "the link H2E line" 's/print "sae_pwe=" ((b == "6g" || mlk\[i\] || h2e\[i\] || sepk\[i\] != "") ? 1 : 2) > f/print "sae_pwe=" ((b == "6g" || h2e[i] || sepk[i] != "") ? 1 : 2) > f/'
 mutant "rnr on the link" 's/if (rnr \&\& b != "6g" \&\& !bh\[i\] \&\& !mlk\[i\]) print "rnr=1" > f/if (rnr \&\& b != "6g" \&\& !bh[i]) print "rnr=1" > f/'
 mutant "no mld plan line" 's/	for (k = 0; k < nml; k++) if (mlkid\[k\] in onradio)/	for (k = 0; k < nml; k++) if (0)/'
 mutant "the link without mld_addr" 's/print "mld_ap=1" > f; print "mld_addr=" bssid("6g", mi\["6g", id\]) > f/print "mld_ap=1" > f/'
