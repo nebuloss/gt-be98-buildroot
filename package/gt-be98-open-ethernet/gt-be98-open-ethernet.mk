@@ -80,7 +80,10 @@
 # oe-leds-2026-12-08 f3418a8 (65712bd + kernel series.leds 1300-1302: the front-panel LEDs as gpio-leds on their
 #  active-low SoC GPIOs + pinctrl GPIO groups; rtl8372.ko LED trigger "rtl8372-jacks" = stock LAN LED (link incl. led_link_netdevs, activity blink); docs/front-panel-leds.md.
 #  The kernel series changed: an existing output tree needs linux-dirclean. Not yet on silicon.)
-GT_BE98_OPEN_ETHERNET_VERSION = f3418a8cf64b4d2631a17ac03c9138a3d30218b6
+# dev-int 2026-12-08 (imgdev1): oe-dev-int-2026-12-08 ba114cf = 65712bd + oe-g1-gphycal, oe-leds (f3418a8 above),
+#  oe-ethtool-qos, oe-igmp, oe-rl-fill, oe-fc-rnr3 (fc_ports 0xe2), oe-fc-hairpin, oe-isa-audit (eth lane,
+#  ~/be98/lab-tools/orch/coord/oe-dev-int-2026-12-08.md). Test image; not oe-rnr-txq / oe-rnr-rl.
+GT_BE98_OPEN_ETHERNET_VERSION = ba114cf73c852e5e47957a94ac1d9d9b87c2fd63
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
