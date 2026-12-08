@@ -2823,5 +2823,41 @@ for bad in mscs=2 mscs=yes mscs=; do
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
 
+# ---- [GUEST] guest=1 (an internet-only gateway network object, client isolation)
+# and the schedule time limit until@YYYY-MM-DDTHH:MM ----
+check "-F: feature guest 1, schedule_until 1" "1 1" "$($SH "$G" -F | awk '$2 == "guest" || $2 == "schedule_until" { printf "%s ", $3 }' | sed 's/ $//')"
+printf 'network=7 name=guest vlan=30 subnet=192.168.30.1/24 mode=gateway isolate=1\nnetwork=8 name=lan vlan=10 subnet=192.168.10.1/24 mode=gateway\nnetwork=9 name=gm vlan=31 subnet=192.168.31.1/24 mode=gateway isolate=1 mgmt=1\nnetwork=6 name=l2 vlan=32\n' > "$T/gobj"
+{ printf 'network=1\nssid=guest\nsecurity=open-owe\nbands=2g 5gl\nvlan=30\nguest=1\n'; } > "$T/g1"
+rm -f "$T/slots"; gen "$T/g1" -L "$T/gobj"; check "guest=1 on an isolated gateway network without management: accepted" 0 $?
+check "guest: ap_isolate=1 on its BSSes (no isolate= key)" "yes yes" "$(has bcawl3 ap_isolate=1) $(has bcawl0 ap_isolate=1)"
+conf_ok "guest=1"
+gref() {	# name expected-message objects list-lines
+	gn=$1 gm=$2 go=$3; shift 3
+	printf '%s\n' "$@" > "$T/gr"
+	rm -f "$T/slots"; gen "$T/gr" ${go:+-L "$go"}
+	check "guest refused: $gn" "1 yes" "$? $(grep -qF "$gm" "$T/err" && echo yes || echo no)"
+}
+gref "a LAN (not isolated)" "the other networks" "$T/gobj" network=1 ssid=g security=open bands=2g vlan=10 guest=1
+gref "management on" "the box (SSH, web UI)" "$T/gobj" network=1 ssid=g security=open bands=2g vlan=31 guest=1
+gref "an L2-only object" "the LAN it is bridged to" "$T/gobj" network=1 ssid=g security=open bands=2g vlan=32 guest=1
+gref "a VLAN without object" "to be a network of the network list" "$T/gobj" network=1 ssid=g security=open bands=2g vlan=40 guest=1
+gref "no -L" "to be a network of the network list" "" network=1 ssid=g security=open bands=2g vlan=30 guest=1
+gref "routed" "guest=1 needs vlan=" "$T/gobj" network=1 ssid=g security=open bands=2g routed=192.168.77.1/24 guest=1
+gref "wds" "guest=1 refused with wds=1" "$T/gobj" network=1 ssid=g security=psk2sae passphrase=password1 bands=2g vlan=30 guest=1 wds=1
+gref "guest=2" "network 1: guest=2 refused" "$T/gobj" network=1 ssid=g security=open bands=2g vlan=30 guest=2
+{ printf 'network=1\nssid=g\nsecurity=sae\npassphrase=password1\nbands=2g\nvlan=30\nschedule=until@2026-12-08T22:00\n'; printf 'network=2\nssid=h\nsecurity=sae\npassphrase=password2\nbands=2g\nvlan=31\nschedule=daily@08:00-23:00 until@2026-12-09T12:00\n'; } > "$T/u1"
+uq() { $SH "$G" -n "$T/u1" -Q -T "$1" 2> "$T/err" | tr '\n' ' ' | sed 's/ $//'; }
+check "until@ before: on (alone); with a window: inside it" "net 1 on net 2 on" "$(uq '2 21:59 2026-12-08T21:59')"
+check "until@ reached: off (end exclusive); the window network still on" "net 1 off net 2 on" "$(uq '2 22:00 2026-12-08T22:00')"
+check "until@ with a window: outside the window off" "net 1 off net 2 off" "$(uq '3 07:00 2026-12-09T07:00')"
+check "until@ passed: off even inside the window" "net 1 off net 2 off" "$(uq '3 12:30 2026-12-09T12:30')"
+check "until@ without the date stamp (old -T): not passed" "net 1 on net 2 on" "$(uq '2 22:30')"
+check "until@: -T with a malformed stamp refused" "1" "$($SH "$G" -n "$T/u1" -Q -T '2 23:00 2026-12-8T23:00' > /dev/null 2>&1; echo $?)"
+uref() { printf 'network=1\nssid=g\nsecurity=sae\npassphrase=password1\nbands=2g\nvlan=30\nschedule=%s\n' "$1" > "$T/ur"; rm -f "$T/slots"; gen "$T/ur"; check "until@ refused: $1" 1 $?; }
+uref "until@2026-02-30T10:00"
+uref "until@2026-12-08T24:00"
+uref "until@2026-12-08T10:00 until@2026-12-09T10:00"
+uref "until@tomorrow"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

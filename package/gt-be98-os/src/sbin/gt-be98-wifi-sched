@@ -8,6 +8,11 @@
 #                              "D HH:MM" (D = 1 Monday .. 7 Sunday), and exit
 #                              0, only when the clock is synchronised (chrony:
 #                              leap status Normal); exit 1 otherwise
+#   gt-be98-wifi-sched now -s  the same followed by the local date and time,
+#                              "D HH:MM YYYY-MM-DDTHH:MM" (lane guest: the
+#                              until@ windows; what the service and check
+#                              pass to the generator's -T; plain `now` keeps
+#                              its two fields for the web UI)
 #   gt-be98-wifi-sched check   once: when the schedule state now differs from
 #                              the one gt-be98-wifi applied ($STATE/gen/sched),
 #                              `rc-service gt-be98-wifi reload` (which removes
@@ -70,6 +75,11 @@ cmd_now() {
 	local d
 	settings
 	clock_synced || return 1
+	if [ "${1:-}" = -s ]; then
+		d=$(${GT_BE98_DATE:-date} +'%u %H:%M %Y-%m-%dT%H:%M') || return 1
+		case "$d" in [1-7]\ [0-2][0-9]:[0-5][0-9]\ [0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]) echo "$d" ;; *) return 1 ;; esac
+		return 0
+	fi
 	d=$(${GT_BE98_DATE:-date} +'%u %H:%M') || return 1
 	case "$d" in [1-7]\ [0-2][0-9]:[0-5][0-9]) echo "$d" ;; *) return 1 ;; esac
 }
@@ -85,7 +95,9 @@ cmd_check() {
 		# no schedule (any more): a reload only if one is still applied
 		[ -n "$cur" ] || return 0
 	fi
-	now=$(cmd_now) || return 0	# no trusted time: leave things as they run
+	# (with the date for until@; a date that prints only "D HH:MM": the
+	# weekly windows alone, until@ not passed)
+	now=$(cmd_now -s) || now=$(cmd_now) || return 0	# no trusted time: leave things as they run
 	# a list the generator refuses: the service would refuse it too; -S as
 	# the service: a skipped network has no schedule state
 	want=$("$WIFI_GEN" -n "$NETS" -Q -S -T "$now" 2>/dev/null) || return 0
@@ -111,7 +123,7 @@ cmd_run() {
 }
 
 case "${1:-}" in
-now) cmd_now ;;
+now) cmd_now "${2:-}" ;;
 check) cmd_check ;;
 run) cmd_run ;;
 *) sed -n '/^#   gt-be98-wifi-sched now/,/^#   *daemon gt-be98-wifi/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

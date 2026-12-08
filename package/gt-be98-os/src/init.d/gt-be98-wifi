@@ -1474,7 +1474,7 @@ gen_networks() {
 	[ "${REGDB_OK:-0}" = 1 ] && cc=-c
 	# the schedules are read at the current local time, if it can be trusted
 	if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
-		now=$("$WIFI_SCHED" now 2>/dev/null) ||
+		now=$("$WIFI_SCHED" now -s 2>/dev/null) ||
 			ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
 	fi
 	macs=$(radio_macs)
