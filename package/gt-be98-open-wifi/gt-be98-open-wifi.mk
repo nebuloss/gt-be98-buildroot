@@ -88,10 +88,10 @@
 # om-mlo-rc17-2026-12-07 d7402ec5 (int lane 18c, RC17): b1572415 + S16-TAKEOVER r2 (the takeover gate compares with the
 #  rows the firmware keeps; DFS state and beacon read after the takeover) + MLO-STALE-MLD-DELETE-TRAP fix (an MLD link's
 #  bsscfg is freed with interface_remove), rebased on main d936b346 (RC16)
-# om-atf-2026-12-08 e6d9918c (ATF lane, NOT box-verified): d7402ec5 + ATF-DYN (.get_station reports each station's TID
+# om-atf-2026-12-08 03478703 (ATF lane, NOT box-verified; driver/ identical to 50778ccd, gates GREEN): d7402ec5 + ATF-DYN (.get_station reports each station's TID
 #  backlog, so hostapd's airtime_mode 2/3 weigh backlogged stations; weight syncs coalesced, unchanged splits not re-sent)
 #  + ATF-RATE (no Runner W2 injection from a netdev with an ingress tc hook: rate_up/rate_sta police sees the upload)
-GT_BE98_OPEN_WIFI_VERSION = e6d9918cbd1ea67e14101e8a5c59ddcbbc68b567
+GT_BE98_OPEN_WIFI_VERSION = 034787030c38282b9a553331c434ffc08000d844
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
