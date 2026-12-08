@@ -88,7 +88,9 @@
 # om-mlo-rc17-2026-12-07 d7402ec5 (int lane 18c, RC17): b1572415 + S16-TAKEOVER r2 (the takeover gate compares with the
 #  rows the firmware keeps; DFS state and beacon read after the takeover) + MLO-STALE-MLD-DELETE-TRAP fix (an MLD link's
 #  bsscfg is freed with interface_remove), rebased on main d936b346 (RC16)
-GT_BE98_OPEN_WIFI_VERSION = d7402ec55e5d43c042148aaf6a7153f0c26305f3
+# dev-int 2026-12-08 (imgdev1): om-mlo-4addr-2026-12-08 623d7d5e = RC17 d7402ec5 + MLO 4-addr (D1/D2: an AP MLD
+#  station's AP_VLAN binds to the MAP link). Feature integration for the later test phase, not a release pin.
+GT_BE98_OPEN_WIFI_VERSION = 623d7d5e115bddb196f34182437e2816e22c9f28
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
