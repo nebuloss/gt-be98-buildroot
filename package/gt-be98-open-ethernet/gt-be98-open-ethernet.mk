@@ -112,10 +112,11 @@ GT_BE98_OPEN_ETHERNET_PATCH_DIR = $(GT_BE98_OPEN_ETHERNET_DIR)/kernel-patches/ma
 GT_BE98_OPEN_ETHERNET_SERIES = series.pmb series series.phy series.phylink \
 	series.postcode series.usb series.mdio series.mdio-debug series.rxfcs \
 	series.mpm series.pcie series.wifi series.leds
-# the RT-BE86U board's own patches (the Kauai PHY in bcm84881, its device tree), last
-ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
-GT_BE98_OPEN_ETHERNET_SERIES += series.rtbe86u
-endif
+# the board's own patches, last: its descriptor's BOOT_KERNEL_SERIES
+# (package/gt-be98-os/src/board/<board>/board.conf; RT-BE86U series.rtbe86u:
+# the Kauai PHY in bcm84881, its device tree)
+GT_BE98_OPEN_ETHERNET_BOARD_CONF = $(BR2_EXTERNAL_GT_BE98_PATH)/package/gt-be98-os/src/board/$(shell echo '$(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_BOARD))' | tr 'A-Z' 'a-z')/board.conf
+GT_BE98_OPEN_ETHERNET_SERIES += $(shell sed -n 's/^BOOT_KERNEL_SERIES="\([a-z0-9. -]*\)"$$/\1/p' $(GT_BE98_OPEN_ETHERNET_BOARD_CONF) 2>/dev/null | tail -n1)
 
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS =
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER),y)

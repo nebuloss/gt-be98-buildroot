@@ -1,0 +1,98 @@
+#!/bin/sh
+# shellcheck shell=busybox
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-board: the board descriptor (/etc/gt-be98-board.conf, installed
+# from package/gt-be98-os/src/board/<board>/board.conf; keys:
+# docs/BOARD-DESCRIPTOR.md). Every board difference the OS knows is a value there;
+# a tool whose key is absent (no descriptor: the offline tests, an older
+# image) uses the GT-BE98's value.
+#
+#   gt-be98-board [-f FILE] get KEY    the value ("" when unset); rc 1 when
+#                                      the key is absent
+#   gt-be98-board [-f FILE] check      the descriptor's keys and values
+#                                      checked (rc 1: what is wrong, stderr)
+#   gt-be98-board [-f FILE] show       every KEY=value, in file order
+#
+# Parsed, never sourced: KEY="value" (or KEY=value), one per line, the last
+# one wins; values of [A-Za-z0-9 =:,._+-] only.
+set -u
+F=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+[ "${1:-}" = -f ] && { F=${2:?}; shift 2; }
+
+KEYS="BOARD BOARD_NAME BOARD_SOC BOARD_COMPATIBLE WIFI_RADIOS WIFI_MLO_MEMBERS
+WIFI_MLO_3RD ETH_PORTS ETH_TRUNK_PORTS ETH_BARE_PORTS ETH_SWITCH_PORT
+ETH_SWITCH_JACKS ETH_LABELS LED_WIFI LED_WAN LED_LAN_LINK LED_LAN_ACTIVITY
+BUTTONS_INPUT BUTTONS OS_SERVICES BOOT_DTS BOOT_DTSI BOOT_MPM_SIZE
+BOOT_MKBOOTFS_BOARD BOOT_NAND_IMAGE_SIZE BOOT_NAND_RW BOOT_KERNEL_SERIES"
+
+get() {
+	grep -q "^$1=" "$F" 2>/dev/null || return 1
+	sed -n "s/^$1=\"\{0,1\}\([A-Za-z0-9 =:,._+-]*\)\"\{0,1\}\$/\1/p" "$F" | tail -n1
+}
+
+check() {
+	local bad=0 k l v r b d seen= devs= p
+	e() { echo "gt-be98-board: $F: $*" >&2; bad=1; }
+	[ -r "$F" ] || { e "not readable"; return 1; }
+	while IFS= read -r l || [ -n "$l" ]; do
+		case "$l" in ''|'#'*) continue ;; esac
+		k=${l%%=*}
+		case " $(echo $KEYS) " in *" $k "*) ;; *) e "unknown line: $l" ; continue ;; esac
+		v=${l#*=}
+		case "$v" in \"*\") v=${v#\"}; v=${v%\"} ;; esac
+		case "$v" in *[!A-Za-z0-9\ =:,._+-]*) e "$k: unexpected characters" ;; esac
+	done < "$F"
+	for k in BOARD WIFI_RADIOS ETH_PORTS ETH_TRUNK_PORTS BOOT_DTS BOOT_MPM_SIZE BOOT_NAND_IMAGE_SIZE; do
+		[ -n "$(get "$k")" ] || e "$k: required"
+	done
+	for k in $KEYS; do get "$k" > /dev/null || e "$k: missing (state it, empty if none)"; done
+	for r in $(get WIFI_RADIOS); do
+		b=${r%%=*} d=${r#*=}
+		case "$b" in 2g|5gl|5gh|6g) ;; *) e "WIFI_RADIOS: band '$b' (2g, 5gl, 5gh, 6g)" ;; esac
+		case "$d" in bcawl[0-9]) ;; *) e "WIFI_RADIOS: netdev '$d' (bcawl0..bcawl9)" ;; esac
+		case " $seen " in *" $b "*) e "WIFI_RADIOS: band $b twice" ;; esac
+		case " $devs " in *" $d "*) e "WIFI_RADIOS: $d twice" ;; esac
+		seen="$seen $b" devs="$devs $d"
+	done
+	for d in $(get WIFI_MLO_MEMBERS) $(get WIFI_MLO_3RD) $(get LED_WIFI); do
+		case " $devs " in *" $d "*) ;; *) e "$d: not a radio of WIFI_RADIOS" ;; esac
+	done
+	set -- $(get WIFI_MLO_MEMBERS)
+	[ $# = 0 ] || [ $# = 2 ] || e "WIFI_MLO_MEMBERS: none or two"
+	[ -z "$(get WIFI_MLO_3RD)" ] || [ $# = 2 ] || e "WIFI_MLO_3RD without WIFI_MLO_MEMBERS"
+	for p in $(get ETH_PORTS); do
+		case "$p" in rnr[0-9]) ;; *) e "ETH_PORTS: '$p' (rnr0..rnr9)" ;; esac
+	done
+	for k in ETH_TRUNK_PORTS ETH_BARE_PORTS ETH_SWITCH_PORT LED_LAN_LINK LED_LAN_ACTIVITY; do
+		for p in $(get "$k"); do
+			case " $(get ETH_PORTS) " in *" $p "*) ;; *) e "$k: $p not in ETH_PORTS" ;; esac
+		done
+	done
+	for p in $(get ETH_BARE_PORTS); do
+		[ "$p" != "$(get ETH_SWITCH_PORT)" ] || e "ETH_BARE_PORTS: $p is the switch port"
+	done
+	if [ -n "$(get ETH_SWITCH_PORT)" ]; then
+		[ -n "$(get ETH_SWITCH_JACKS)" ] || e "ETH_SWITCH_JACKS: required with ETH_SWITCH_PORT"
+	else
+		[ -z "$(get ETH_SWITCH_JACKS)" ] || e "ETH_SWITCH_JACKS without ETH_SWITCH_PORT"
+	fi
+	for p in $(get ETH_LABELS); do
+		case " $(get ETH_BARE_PORTS) " in *" ${p%%=*} "*) ;; *) e "ETH_LABELS: ${p%%=*} not in ETH_BARE_PORTS" ;; esac
+		case "$p" in *=?*) ;; *) e "ETH_LABELS: '$p' (port=Label)" ;; esac
+	done
+	for p in $(get ETH_SWITCH_JACKS); do case "$p" in [0-9]) ;; *) e "ETH_SWITCH_JACKS: '$p' (0..9)" ;; esac; done
+	for b in $(get BUTTONS); do case "$b" in wps|led|reset) ;; *) e "BUTTONS: '$b' (wps, led, reset)" ;; esac; done
+	[ -z "$(get BUTTONS)" ] || [ -n "$(get BUTTONS_INPUT)" ] || e "BUTTONS_INPUT: required with BUTTONS"
+	case "$(get BOOT_NAND_RW)" in 0|1) ;; *) e "BOOT_NAND_RW: 0 or 1" ;; esac
+	for k in BOOT_MPM_SIZE BOOT_NAND_IMAGE_SIZE; do
+		case "$(get "$k")" in 0x[0-9a-f]*) ;; *) e "$k: a hex size (0x...)" ;; esac
+	done
+	return $bad
+}
+
+case "${1:-}" in
+get) [ $# = 2 ] || exit 2; get "$2" ;;
+check) check ;;
+show) [ -r "$F" ] || exit 1; for k in $KEYS; do v=$(get "$k") && echo "$k=$v"; done ;;
+*) echo "usage: gt-be98-board [-f FILE] get KEY | check | show" >&2; exit 2 ;;
+esac

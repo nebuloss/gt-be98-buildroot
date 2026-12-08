@@ -74,14 +74,25 @@ conf_get() {	# KEY charset default
 	echo "$v"
 }
 
+# the board descriptor's default for KEY $1 (gt-be98-board LED_*), $2 when
+# it has no such line (no descriptor: the GT-BE98's values)
+board_val() {
+	local f=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+	if grep -q "^$1=" "$f" 2>/dev/null; then
+		sed -n "s/^$1=\"\\{0,1\\}\\([A-Za-z0-9:_. -]*\\)\"\\{0,1\\}\$/\\1/p" "$f" | tail -n1
+	else
+		echo "$2"
+	fi
+}
+
 settings() {
 	OFF=$(conf_get LEDS_OFF '[01]' 0)
-	WIFI=$(conf_get WIFI_LEDS '[A-Za-z0-9 ]' 'bcawl3 bcawl0 bcawl1 bcawl2')
+	WIFI=$(conf_get WIFI_LEDS '[A-Za-z0-9 ]' "$(board_val LED_WIFI 'bcawl3 bcawl0 bcawl1 bcawl2')")
 	NETDEV=$(conf_get LED_NETDEV '[A-Za-z0-9:_.= -]' '')
 	TRIG=$(conf_get LED_TRIGGER '[A-Za-z0-9:_.= -]' '')
-	WAN=$(conf_get WAN_LEDS '[A-Za-z0-9:_. -]' 'white:wan red:wan')
-	LLINK=$(conf_get LAN_LED_LINK '[A-Za-z0-9_. -]' 'rnr2')
-	LACT=$(conf_get LAN_LED_ACTIVITY '[A-Za-z0-9_. -]' 'rnr1 rnr2')
+	WAN=$(conf_get WAN_LEDS '[A-Za-z0-9:_. -]' "$(board_val LED_WAN 'white:wan red:wan')")
+	LLINK=$(conf_get LAN_LED_LINK '[A-Za-z0-9_. -]' "$(board_val LED_LAN_LINK rnr2)")
+	LACT=$(conf_get LAN_LED_ACTIVITY '[A-Za-z0-9_. -]' "$(board_val LED_LAN_ACTIVITY 'rnr1 rnr2')")
 	# the radios the Wi-Fi network list turns off (written by gt-be98-wifi)
 	WOFF=$(sed -n 's/^WIFI_LEDS_OFF="\([A-Za-z0-9 ]*\)"$/\1/p' "$WIFI_STATE" 2>/dev/null | tail -n1)
 }

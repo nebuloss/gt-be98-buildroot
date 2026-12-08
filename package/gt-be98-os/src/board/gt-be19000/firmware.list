@@ -1,0 +1,7 @@
+# gt-be98-vendor-firmware: the GT-BE19000's own files (DRAFT; format:
+# board/gt-be98/firmware.list). From the official ASUS GT-BE19000
+# 3.0.0.6.102_39575 image: /rom/etc/fw/blackfin_b0_firmware.bin (the
+# BCM84891L, byte-identical to the GT-BE98's) and
+# /rom/etc/wlan/nvram/GT-BE19000.nvm.
+always PHY:blackfin_b0_firmware.bin:brcm/bcm84891l-b0.bin:c63351f36034ceeeb77ad25679039b25df4d2c476667c7ed8e381194a7996fce
+always WIFI:nvram/GT-BE19000.nvm:brcm/bca/GT-BE19000.nvm:71a7492d7c3f9d20b0a01c5196959b80da54acb869e6e70512c4021980473e2e

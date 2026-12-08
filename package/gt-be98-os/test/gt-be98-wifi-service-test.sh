@@ -1391,16 +1391,16 @@ hap_down_all; rm -f "$T"/tc-*
 # client bridge (station 4-address on network 1's bridge). No error and no
 # warning, scanning (no ssid) and joined; no other radio touched.
 B86=$here/../src/board/rt-be86u
-cp "$B86/gt-be98-networks.conf" "$T/objs"
+cp "$B86/rootfs/etc/gt-be98-networks.conf" "$T/objs"
 WIFI_RADIO_DEVS="5gl=bcawl1"
 rm -f "$T"/assoc-* "$T"/freq-*
-cp "$B86/networks.conf" "$T/nets"; : > "$T/stalog"; : > "$T/brlog"; apply
+cp "$B86/rootfs/etc/hostapd/networks.conf" "$T/nets"; : > "$T/stalog"; : > "$T/brlog"; apply
 check "RT-BE86U default (no ssid): rc 0, no error or warning, the station on bcawl1, no AP" \
 	"0 0 bcawl1 -" \
 	"$rc $(grep -c '^  [E!] ' "$T/out") $(cat "$T/run/gt-be98-wifi/stations") -$(hapd | tr '\n' ' ')"
 check "RT-BE86U default: the station 4-address on network 1's bridge (repeaters, plan)" "bcawl1 brwifi100001|bcawl1 brwifi100001" \
 	"$(cat "$T/run/gt-be98-wifi/repeaters")|$(grep '^repeater ' "$G/plan" | cut -d' ' -f2,4)"
-{ cat "$B86/networks.conf"; printf 'ssid=Upstream\nsecurity=psk2sae\npassphrase=correcthorse1\n'; } > "$T/nets"
+{ cat "$B86/rootfs/etc/hostapd/networks.conf"; printf 'ssid=Upstream\nsecurity=psk2sae\npassphrase=correcthorse1\n'; } > "$T/nets"
 apply
 check "RT-BE86U default + upstream set: rc 0, no error or warning, SAE+PSK on the station" "0 0 1" \
 	"$rc $(grep -c '^  [E!] ' "$T/out") $(grep -c '^	key_mgmt=WPA-PSK SAE$' "$G/sta-bcawl1.conf")"

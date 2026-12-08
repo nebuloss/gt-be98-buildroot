@@ -1,0 +1,4 @@
+# RT-BE86U: merged into /etc/conf.d/gt-be98-wifi (each KEY= replaces the
+# file's line, or is added): the Wi-Fi service reads the first-boot network
+# list (/etc/hostapd/networks.conf, the client bridge)
+WIFI_NETWORKS=/etc/hostapd/networks.conf

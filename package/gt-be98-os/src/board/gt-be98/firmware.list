@@ -1,0 +1,9 @@
+# gt-be98-vendor-firmware: this board's own files, beside the SoC's (the
+# package's list). One "<when> <group>:<source path>:<path under
+# /lib/firmware>:<sha256>" per line; <when>: always, or board-fw (only with
+# the vendor-firmware option of the board's own Wi-Fi build).
+# The BCM84891L 10G copper PHY (SerDes 1), the 6717a0 dongle build, the
+# board calibration file (stock GT-BE98 3.0.0.6.102_39274).
+always PHY:blackfin_b0_firmware.bin:brcm/bcm84891l-b0.bin:c63351f36034ceeeb77ad25679039b25df4d2c476667c7ed8e381194a7996fce
+always WIFI:dhd/6717a0/release/rtecdc.bin:brcm/bca/6717a0/rtecdc.bin:886ef632b567ab48028fad31a85302cf5344719811bdc6b124219caf0d21c8d5
+always WIFI:nvram/GT-BE98.nvm:brcm/bca/GT-BE98.nvm:8c08afb7175103f2bf2b4abee2877122fdb80446e83f4397b4828f540261b66d

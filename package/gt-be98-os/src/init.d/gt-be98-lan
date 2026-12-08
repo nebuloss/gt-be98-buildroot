@@ -249,7 +249,11 @@ profile_parse() {
 # rnr3 (rnr1 is its RTL8372 uplink); the RT-BE86U's rnr3..rnr6 (its jacks
 # labelled 4..1, no rnr1/rnr2). A board without a port simply has no such
 # netdev: its profile is skipped at apply ("no such interface").
-BARE_PORTS="rnr2 rnr3 rnr4 rnr5 rnr6"
+# The board descriptor's ETH_BARE_PORTS (gt-be98-board) when there is one.
+BARE_PORTS=$(f=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+	grep -q '^ETH_BARE_PORTS=' "$f" 2>/dev/null &&
+		sed -n 's/^ETH_BARE_PORTS="\{0,1\}\([a-z0-9 ]*\)"\{0,1\}$/\1/p' "$f" | tail -n1 ||
+		echo "rnr2 rnr3 rnr4 rnr5 rnr6")
 
 # the VLAN-jack profiles of the bare ports (GT-BE98 rnr2, rnr3; RT-BE86U
 # rnr3..rnr6; a profile on a port the board lacks: skipped at apply) into VPORTS and

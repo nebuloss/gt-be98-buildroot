@@ -1,14 +1,17 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # SPDX-License-Identifier: GPL-2.0
-# Offline test of src/buttons.c (gt-be98-buttons), compiled for the host:
+# Offline test of sbin/gt-be98-buttons (no device, no root):
 #   sh test/gt-be98-buttons-test.sh
-# Replays a file of struct input_event records (-d, -n: print instead of run).
-# Needs a host C compiler and python3 (to write the records); skips without.
+# Fake wps/leds/reboot tools log their calls; the event device is found by
+# name in a fake /sys/class/input; one real 24-byte input_event is decoded
+# the way `run` decodes it (dd + od). Two boards: the RT-BE86U's descriptor
+# (wps led reset on "keys"), then none = the GT-BE98's (wps only, on
+# "gpio-keys-polled"), then the GT-BE98's own descriptor.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-CC=${CC:-cc}
-command -v "$CC" > /dev/null 2>&1 || { echo "skip: no host C compiler"; exit 0; }
-command -v python3 > /dev/null 2>&1 || { echo "skip: no python3"; exit 0; }
+B="$here/../src/sbin/gt-be98-buttons"
+SH=${SH:-sh}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 fail=0 n=0
@@ -16,34 +19,48 @@ check() {	# name expected actual
 	n=$((n + 1))
 	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want [$2] got [$3]"; fail=1; fi
 }
-"$CC" -O2 -Wall -Wextra -Werror -o "$T/b" "$here/../src/buttons.c" || { echo "FAIL: build"; exit 1; }
-# ev FILE "sec type code value" ...: native struct input_event (timeval + u16 u16 s32)
-ev() {
-	f=$1; shift
-	python3 -c '
-import struct, sys
-out = open(sys.argv[1], "wb")
-for r in sys.argv[2:]:
-    s, t, c, v = (int(x, 0) for x in r.split())
-    out.write(struct.pack("@llHHi", s, 0, t, c, v))
-' "$f" "$@"
-}
-# EV_KEY 1, EV_SYN 0, KEY_WPS_BUTTON 0x211, KEY_RESTART 0x198
-ev "$T/e1" "10 1 0x211 1" "10 0 0 0" "10 1 0x211 0" "11 1 0x211 1" "11 1 0x211 0" \
-	"12 1 0x198 1" "14 1 0x211 1" "14 1 0x211 2" "14 1 0x211 0" "20 1 0x211 1"
-out=$("$T/b" -n -d "$T/e1"); rc=$?
-check "presses at 10, 11 (guard), 14, 20: three runs; release, autorepeat, another key, EV_SYN ignored" "0 3" "$rc $(echo "$out" | grep -c '^run /usr/sbin/gt-be98-wps button$')"
-out=$("$T/b" -n -g 0 -d "$T/e1")
-check "-g 0: every press runs (4)" 4 "$(echo "$out" | grep -c '^run ')"
-out=$("$T/b" -n -c 'echo hi' -d "$T/e1" | head -n 1)
-check "-c: the given command" "run echo hi" "$out"
-"$T/b" -n -d "$T/none" 2> /dev/null; check "a missing device: exit 1" 1 $?
-ev "$T/e2" "1 1 0x211 1"; head -c 10 "$T/e2" > "$T/e3"
-"$T/b" -n -d "$T/e3" 2> /dev/null; check "a short record: exit 1" 1 $?
-"$T/b" -Z 2> /dev/null; check "usage: exit 2" 2 $?
-# a real run (no -n): the command is executed, detached
-ev "$T/e4" "5 1 0x211 1"
-"$T/b" -c "touch $T/ran" -d "$T/e4"; sleep 1
-check "without -n the command runs" yes "$([ -f "$T/ran" ] && echo yes || echo no)"
-if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
-exit $fail
+mkdir -p "$T/bin" "$T/input/event0/device" "$T/input/event3/device" "$T/state"
+for t in wps leds reboot; do printf '#!/bin/sh\necho "%s $*" >> "%s/log"\n[ "${FAKE_FAIL:-0}" = 1 ] && exit 1\nexit 0\n' "$t" "$T" > "$T/bin/$t"; chmod +x "$T/bin/$t"; done
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/logger"; chmod +x "$T/bin/logger"
+echo "gpio_keys_other" > "$T/input/event0/device/name"; echo "keys" > "$T/input/event3/device/name"
+export GT_BE98_INPUT="$T/input" GT_BE98_DEVDIR=/dev/input GT_BE98_BUTTONS_STATE="$T/state" \
+	GT_BE98_WPS="$T/bin/wps" GT_BE98_LEDS_TOOL="$T/bin/leds" GT_BE98_REBOOT="$T/bin/reboot" PATH="$T/bin:$PATH" \
+	GT_BE98_BUTTONS_SYNC=1 GT_BE98_BOARD_CONF="$here/../src/board/rt-be86u/board.conf"
+ev() { : > "$T/log"; $SH "$B" event "$@" > "$T/out" 2>&1; echo "$? $(tr '\n' '|' < "$T/log" | sed 's/|$//')"; }
+
+check "device: the input device named keys" "/dev/input/event3" "$($SH "$B" device)"
+check "WPS press: gt-be98-wps button" "0 wps button" "$(ev 529 1 10)"
+check "WPS release, autorepeat: nothing" "0 |0 " "$(ev 529 0 10)|$(ev 529 2 10)"
+check "WPS press 1 s later (guard 3 s): ignored" "0 " "$(ev 529 1 11)"
+check "WPS press at +3 s: runs again" "0 wps button" "$(ev 529 1 13)"
+check "WPS refused by the helper: rc 0 all the same" "0 wps button" "$(FAKE_FAIL=1 ev 529 1 20)"
+check "LED button: off" "0 leds off" "$(ev 542 0)"
+check "LED button again: on (apply)" "0 leds apply" "$(ev 542 0)"
+check "reset held 2 s: nothing" "0 |0 " "$(ev 408 1 100)|$(ev 408 0 102)"
+check "reset held 6 s: reboot" "0 |0 reboot " "$(ev 408 1 200)|$(ev 408 0 206)"
+check "reset release without a press: nothing" "0 " "$(ev 408 0 300)"
+check "key repeat (2) of reset: nothing" "0 " "$(ev 408 2 301)"
+check "an unknown key: nothing" "0 " "$(ev 30 0)"
+check "a malformed code: refused" "2 " "$(ev 5x9 0)"
+# control: the decoding of run (one input_event: tv 1/2, EV_KEY 1, code 529, value 1)
+printf '\001\000\000\000\000\000\000\000\002\000\000\000\000\000\000\000\001\000\021\002\001\000\000\000' > "$T/evbin"
+set -- $(dd if="$T/evbin" bs=24 count=1 2>/dev/null | od -An -v -t u2 | tr -s ' \n' '  ')
+check "decode: 12 words, type 1, code 529, value 1" "12 1 529 1" "$# $9 ${10} ${11}"
+# mutant: a hold of exactly RESET_HOLD s reboots (>=), one less does not
+check "reset held exactly 5 s: reboot" "0 |0 reboot " "$(ev 408 1 400)|$(ev 408 0 405)"
+check "reset held 4 s: nothing" "0 |0 " "$(ev 408 1 500)|$(ev 408 0 504)"
+# ---- no descriptor = the GT-BE98: the WPS button only, input "gpio-keys-polled"
+export GT_BE98_BOARD_CONF="$T/none"
+rm -f "$T/state"/*
+check "GT-BE98 (no descriptor): device named gpio-keys-polled, none here" "1" "$($SH "$B" device > /dev/null; echo $?)"
+echo "gpio-keys-polled" > "$T/input/event0/device/name"
+check "GT-BE98: the input device named gpio-keys-polled" "/dev/input/event0" "$($SH "$B" device)"
+check "GT-BE98: WPS press runs gt-be98-wps button" "0 wps button" "$(ev 529 1 50)"
+check "GT-BE98: no LED button" "0 " "$(ev 542 0 60)"
+check "GT-BE98: no reset button (held 10 s: nothing)" "0 |0 " "$(ev 408 1 70)|$(ev 408 0 80)"
+# ---- the GT-BE98's own descriptor: the same
+export GT_BE98_BOARD_CONF="$here/../src/board/gt-be98/board.conf"
+check "GT-BE98 descriptor: WPS press" "0 wps button" "$(ev 529 1 100)"
+check "GT-BE98 descriptor: no LED button" "0 " "$(ev 542 0 110)"
+check "GT-BE98 descriptor: device" "/dev/input/event0" "$($SH "$B" device)"
+[ "$fail" = 0 ] && echo "ALL OK ($n checks)" || { echo "FAILED"; exit 1; }

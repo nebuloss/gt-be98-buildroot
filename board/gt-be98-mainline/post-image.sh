@@ -73,30 +73,27 @@ case "$IMAGE" in netroot|initrd) ;; *) die "IMAGE must be netroot or initrd" ;; 
 case "$NAND" in off|ro|rw-jffs) ;; *) die "NAND must be off, ro or rw-jffs" ;; esac
 case "$ROOTFS_URL" in ''|http://*) ;; *) die "ROOTFS_URL: http:// only (BusyBox wget)" ;; esac
 case "$ROOTFS_URL" in *[!A-Za-z0-9:/._~%+@-]*) die "ROOTFS_URL: unexpected characters" ;; esac
-# the board: its dts (open-ethernet tools/mainline-boot), its MPM pool, and the
-# stock FIT configurations that boot it (mkbootfs.py --board)
-case "$BOARD" in
-GT-BE98)
-	BOARD_DTS=gt-be98-mlboot.dts MPM_SIZE=0x10000000 MKBOOTFS_BOARD=
-	# stock mtdparts: 2097152(loader),265289728@2097152(image), crashlog after
-	NAND_IMAGE_SIZE=0xfd00000 ;;
-RT-BE86U)
-	# 1 GiB: stock's own MPM buffer pool (dt_reserved_bufmem, 128 MB)
-	BOARD_DTS=rt-be86u-mlboot.dts MPM_SIZE=0x8000000 MKBOOTFS_BOARD="--board RT-BE86U"
-	# NAND: its stock env (env_NAND_2M_RT-BE86U.conf) has IMAGE=NAND:2M,1024M
-	# and no crashlog partition: "image" runs from 2 MiB to the end of the
-	# chip (whose size is not known before the box: the 1022 MiB partition
-	# is cut to the device by the MTD core, "size truncated"). UBI volume
-	# ids/names are SDK constants, as on the GT-BE98; its LEB size (126976
-	# on a 2 KiB-page chip, which UBI_VID_OFFSET=2048 assumes) is read on the
-	# box first: gt-be98-flash.sh refuses any other, so a slot-1 rootfs only
-	# exists where it holds. Read-only only (NAND=ro): no NAND write until
-	# the layout and its /jffs are read on the board (docs/RT-BE86U-DAY1.md)
-	NAND_IMAGE_SIZE=0x3fe00000
-	[ "$NAND" != rw-jffs ] || die "BOARD=RT-BE86U: NAND=rw-jffs refused until its flash layout and /jffs are read on the board (NAND=ro or off; docs/RT-BE86U-DAY1.md)"
-	;;
-*) die "unknown board '$BOARD'" ;;
-esac
+# the board: its descriptor (package/gt-be98-os/src/board/<board>/board.conf,
+# the same file the OS reads as /etc/gt-be98-board.conf): its dts
+# (open-ethernet tools/mainline-boot) and the OS's own nodes for it, its MPM
+# pool, the stock FIT configurations that boot it (mkbootfs.py --board), its
+# NAND "image" partition size, and whether NAND=rw-jffs is allowed
+BOARD_DIR=$(cd "$HERE/../../package/gt-be98-os/src/board" && pwd)/$(echo "$BOARD" | tr 'A-Z' 'a-z')
+[ -f "$BOARD_DIR/board.conf" ] || die "unknown board '$BOARD' (no $BOARD_DIR/board.conf)"
+bget() { sed -n "s/^$1=\"\\{0,1\\}\\([A-Za-z0-9 =:,._+-]*\\)\"\\{0,1\\}\$/\\1/p" "$BOARD_DIR/board.conf" | tail -n1; }
+[ "$(bget BOARD)" = "$BOARD" ] || die "$BOARD_DIR/board.conf: BOARD is not $BOARD"
+BOARD_DTS=$(bget BOOT_DTS) BOOT_DTSI=$(bget BOOT_DTSI) MPM_SIZE=$(bget BOOT_MPM_SIZE)
+MKBOOTFS_BOARD=$(bget BOOT_MKBOOTFS_BOARD)
+[ -z "$MKBOOTFS_BOARD" ] || MKBOOTFS_BOARD="--board $MKBOOTFS_BOARD"
+NAND_IMAGE_SIZE=$(bget BOOT_NAND_IMAGE_SIZE)
+for k in BOARD_DTS MPM_SIZE NAND_IMAGE_SIZE; do
+	eval "v=\$$k"; [ -n "$v" ] || die "$BOARD_DIR/board.conf: no value for $k"
+done
+[ -z "$BOOT_DTSI" ] || [ -f "$BOARD_DIR/$BOOT_DTSI" ] || die "$BOARD_DIR/$BOOT_DTSI missing"
+# RT-BE86U: no NAND write until its layout and its /jffs are read on the
+# board (docs/RT-BE86U-DAY1.md)
+[ "$NAND" != rw-jffs ] || [ "$(bget BOOT_NAND_RW)" = 1 ] ||
+	die "BOARD=$BOARD: NAND=rw-jffs refused for this board (BOOT_NAND_RW; NAND=ro or off)"
 [ -f "$SHARE/$BOARD_DTS" ] || die "$SHARE/$BOARD_DTS missing (open-ethernet too old for board $BOARD)"
 # a release image carries no lab address: no HTTP rootfs fallback (the
 # initramfs then boots a GTBE98-ROOT USB partition or slot 1's vol 4 only)
@@ -223,29 +220,11 @@ cat >> "$D/gt-be98-os.dts" <<'EOF'
 };
 #endif
 
-/*
- * The WPS push button: SoC GPIO 12, active low (stock nvram btn_wps_gpio=4108
- * = the 0x1000 active-low flag + pin 12; the reset button, btn_rst_gpio=4109
- * = GPIO 13, is not declared: nothing here acts on it). Polled: the
- * bcm6345-gpio banks have no interrupt. The stock device tree muxes neither
- * pin, so the boot default is taken to be the GPIO function (unmeasured;
- * TEST-BACKLOG WPS-BTN). gt-be98-buttons runs gt-be98-wps pbc on a press.
- */
-#include <dt-bindings/input/input.h>
-/ {
-	gpio-keys-polled {
-		compatible = "gpio-keys-polled";
-		poll-interval = <50>;
-
-		button-wps {
-			label = "wps";
-			linux,code = <KEY_WPS_BUTTON>;
-			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
-			debounce-interval = <50>;
-		};
-	};
-};
-
+EOF
+# the board's own nodes (its board directory's BOOT_DTSI: the GT-BE98's
+# WPS button), verbatim
+[ -z "$BOOT_DTSI" ] || cat "$BOARD_DIR/$BOOT_DTSI" >> "$D/gt-be98-os.dts"
+cat >> "$D/gt-be98-os.dts" <<'EOF'
 /* build id of this image (gt-be98-nandcheck --sha-list: tells a flash of a
  * new mainline image from an unexplained change of bootfs1) */
 #ifdef ML_BUILD_ID
@@ -336,7 +315,12 @@ fi
 dumpimage -l "$B/ml-bootfs.itb" > "$B/ml-bootfs.layout"
 dtc -q -I dtb -O dts "$B/gt-be98-os.dtb" > "$D/gt-be98-os.dtb.dts"
 grep -q 'brcm,bcm6345-wdt' "$D/gt-be98-os.dtb.dts" || die "DTB has no watchdog node"
-grep -q 'gpio-keys-polled' "$D/gt-be98-os.dtb.dts" || die "DTB has no WPS button node"
+# the board descriptor against the device tree it boots and the Wi-Fi
+# driver's board table (board-check.py: neither can read the descriptor)
+set -- $(ls -d "$BUILD_DIR"/gt-be98-open-wifi-*/driver/bca_board.c 2>/dev/null)
+python3 "$HERE/board-check.py" "$BOARD_DIR/board.conf" --dts-text "$D/gt-be98-os.dtb.dts" \
+	${1:+--driver "$1"} || die "board $BOARD: the descriptor disagrees (above)"
+[ -z "$(bget BUTTONS)" ] || grep -q 'gpio-keys-polled' "$D/gt-be98-os.dtb.dts" || die "DTB has no gpio-keys-polled node (board $BOARD: BUTTONS=$(bget BUTTONS))"
 grep -q "gt-be98,build-id = \"$BUILD_ID\"" "$D/gt-be98-os.dtb.dts" || die "DTB has no build id"
 if [ "$NAND" != off ]; then
 	# NAND=ro: every partition read-only; NAND=rw-jffs: only "image" (UBI)

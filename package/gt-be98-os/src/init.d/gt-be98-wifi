@@ -287,6 +287,19 @@ extra_started_commands="reload mlo_recover"
 # (GT_BE98_*: the offline test harness only)
 RUNDIR=${GT_BE98_RUN:-/run}
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
+# the board descriptor (gt-be98-board; absent: the GT-BE98's values)
+BOARD_CONF=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+board_val() {	# KEY DEFAULT: the descriptor's value, DEFAULT when it has no KEY line
+	if grep -q "^$1=" "$BOARD_CONF" 2>/dev/null; then
+		sed -n "s/^$1=\"\{0,1\}\([A-Za-z0-9 =:,._+-]*\)\"\{0,1\}\$/\1/p" "$BOARD_CONF" | tail -n1
+	else
+		echo "$2"
+	fi
+}
+# the radios, "band=netdev ...": WIFI_RADIO_DEVS (/etc/conf.d/gt-be98-wifi)
+# else the board's WIFI_RADIOS (BOARD_RADIOS) else the generator's own
+# default (the GT-BE98's); the generator gets -d when either is given
+BOARD_RADIOS=$(board_val WIFI_RADIOS '')
 WIFI_GEN=${GT_BE98_WIFI_GEN:-/usr/sbin/gt-be98-wifi-gen}
 WIFI_SCHED=${GT_BE98_WIFI_SCHED:-/usr/sbin/gt-be98-wifi-sched}
 WIFI_STA=${GT_BE98_WIFI_STA:-/usr/sbin/gt-be98-wifi-sta}
@@ -381,9 +394,15 @@ ap_override() {
 	[ -z "$t" ] || WIFI_MAX_BSS=$t
 }
 
-# rnr0..rnr3 (the GT-BE98's ports); rnr4..rnr6 only where the board has the
-# netdev (the RT-BE86U's jacks 3..1)
-valid_trunk() { case "$1" in rnr[0-3]) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
+# a port of the board's ETH_TRUNK_PORTS (gt-be98-board); without a
+# descriptor: rnr0..rnr3 (the GT-BE98's), rnr4..rnr6 where the netdev exists
+valid_trunk() {
+	local t
+	case "$1" in ''|*[!a-z0-9]*) return 1 ;; esac
+	t=$(board_val ETH_TRUNK_PORTS -)
+	[ "$t" = - ] || { case " $t " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+	case "$1" in rnr[0-3]) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac
+}
 # the effective trunk of the network bridges: a wired one, or the mesh
 # leaf's station (bhs, header: Mesh backhaul)
 valid_net_trunk() { valid_trunk "$1" || [ "$1" = bhs ]; }
@@ -1392,7 +1411,7 @@ radio_macs() {
 	[ -s "$STATE/radio-macs" ] && { cat "$STATE/radio-macs"; return 0; }
 	while :; do
 		m='' miss=0
-		for p in ${WIFI_RADIO_DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
+		for p in ${WIFI_RADIO_DEVS:-${BOARD_RADIOS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}}; do
 			d=${p#*=}
 			if a=$(cat "$SYSNET/$d/address" 2>/dev/null); then m="$m ${p%%=*}=$a"; else miss=1; fi
 		done
@@ -1410,7 +1429,7 @@ radio_macs() {
 # $STATE/max-bss (not a $(...): a warning must not become the value).
 wifi_max_bss() {
 	local p d phy n m=''
-	for p in ${WIFI_RADIO_DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
+	for p in ${WIFI_RADIO_DEVS:-${BOARD_RADIOS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}}; do
 		d=${p#*=}
 		phy=$(cat "$SYSNET/$d/phy80211/name" 2>/dev/null) || continue
 		n=$(iw phy "$phy" info 2>/dev/null | sed -n 's/.*#{ *AP *} <= \([0-9][0-9]*\).*/\1/p' | head -n1)
@@ -1436,7 +1455,7 @@ wifi_max_bss() {
 # the generator's -B, its SAE/OWE BSSes there get beacon_prot=1
 bcnprot_bands() {
 	local p d phy out=''
-	for p in ${WIFI_RADIO_DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
+	for p in ${WIFI_RADIO_DEVS:-${BOARD_RADIOS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}}; do
 		d=${p#*=}
 		phy=$(cat "$SYSNET/$d/phy80211/name" 2>/dev/null) || continue
 		iw phy "$phy" info 2>/dev/null | grep -q '\[ BEACON_PROTECTION \]' && out="$out ${p%%=*}"
@@ -1450,7 +1469,7 @@ bcnprot_bands() {
 # must end inside it
 six_top() {
 	local p d phy
-	for p in ${WIFI_RADIO_DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
+	for p in ${WIFI_RADIO_DEVS:-${BOARD_RADIOS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}}; do
 		[ "${p%%=*}" = 6g ] && d=${p#*=}
 	done
 	[ -n "${d:-}" ] || return 0
@@ -1469,6 +1488,7 @@ six_top() {
 # frequencies (-U) that changed since; the bridges/VLANs are not re-read
 gen_networks() {
 	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb sm
+	local rdevs=${WIFI_RADIO_DEVS:-$BOARD_RADIOS}
 	WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1493,7 +1513,7 @@ gen_networks() {
 	# shellcheck disable=SC2086 # $cc: an option or nothing
 	"$WIFI_GEN" -n "$n" -o "$STATE/gen.new" -s "${WIFI_SLOTS:-/etc/hostapd/wifi-slots}" -m "$macs" \
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
-		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
+		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${rdevs:+-d "$rdevs"} \
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
 		-L "$NETWORKS_FILE" $cc -S -G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" ${mz:+-Z "$mz"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
@@ -1848,15 +1868,20 @@ member_up() {	# $1: the netdev of a member radio
 		ewarn "$1: up failed (an MLO group member down keeps the other members from serving)"
 }
 members_up() {
-	local d p5 p6
-	p5=$(cat "$SYSNET/bcawl1/phy80211/name" 2>/dev/null)
-	p6=$(cat "$SYSNET/bcawl2/phy80211/name" 2>/dev/null)
-	[ -n "$p5" ] && [ "$p5" = "$p6" ] || return 0
-	for d in bcawl2 bcawl1; do
+	local d m6 m5 x pa pb
+	# the board's MLO group (gt-be98-board WIFI_MLO_MEMBERS, 6 GHz first;
+	# WIFI_MLO_3RD: the 2.4 GHz radio); none: no group
+	set -- $(board_val WIFI_MLO_MEMBERS 'bcawl2 bcawl1')
+	[ $# = 2 ] || return 0
+	m6=$1 m5=$2 x=$(board_val WIFI_MLO_3RD bcawl3)
+	pa=$(cat "$SYSNET/$m5/phy80211/name" 2>/dev/null)
+	pb=$(cat "$SYSNET/$m6/phy80211/name" 2>/dev/null)
+	[ -n "$pa" ] && [ "$pa" = "$pb" ] || return 0
+	for d in "$m6" "$m5"; do
 		member_up "$d"
 	done
 	# [MLO-3LINK-2G4] the 2.4 GHz radio on a load whose group has it
-	[ "$(cat "$STATE/mlo.members" 2>/dev/null)" = 3 ] && member_up bcawl3
+	[ -n "$x" ] && [ "$(cat "$STATE/mlo.members" 2>/dev/null)" = 3 ] && member_up "$x"
 	return 0
 }
 

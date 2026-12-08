@@ -29,7 +29,7 @@
 #   BRIDGE_PASSPHRASE    upstream network the station joins: its SSID (1-32
 #                        bytes), security psk2sae (default) | psk2 | sae, and
 #                        passphrase. Checked by the image's own generator
-#                        (gt-be98-wifi-gen, -d 5gl=bcawl1) at build time; a
+#                        (gt-be98-wifi-gen, -d the board's radios) at build time; a
 #                        refused value fails the build. Empty: the station
 #                        only scans (set it in the web UI). Refused on any
 #                        other board's image (no first-boot bridge there).
@@ -187,7 +187,12 @@ if [ -n "$BRIDGE_SSID$BRIDGE_PASSPHRASE$BRIDGE_SECURITY" ]; then
 	G=$TARGET_DIR/usr/sbin/gt-be98-wifi-gen
 	if [ -f "$G" ]; then
 		GT=$(mktemp -d)
-		sh "$G" -n "$NC" -o "$GT/o" -s "$GT/slots" -m "5gl=00:00:5e:00:53:a4" -C 4 -d "5gl=bcawl1" \
+		# the board's radios (its descriptor, board-apply.sh ran before) and a
+		# documentation MAC (RFC 7042) per radio
+		rd=$(sed -n 's/^WIFI_RADIOS="\{0,1\}\([a-z0-9= ]*\)"\{0,1\}$/\1/p' "$TARGET_DIR/etc/gt-be98-board.conf" 2>/dev/null | tail -n1)
+		rd=${rd:-5gl=bcawl1} rm= i=160
+		for x in $rd; do rm="$rm ${x%%=*}=00:00:5e:00:53:$(printf %02x $i)"; i=$((i + 4)); done
+		sh "$G" -n "$NC" -o "$GT/o" -s "$GT/slots" -m "${rm# }" -C 4 -d "$rd" \
 			-L "$TARGET_DIR/etc/gt-be98-networks.conf" > "$GT/err" 2>&1 ||
 			{ echo "gt-be98-os: BRIDGE_*: refused by gt-be98-wifi-gen:" >&2; sed 's/^/  /' "$GT/err" >&2; rm -rf "$GT"; exit 1; }
 		rm -rf "$GT"

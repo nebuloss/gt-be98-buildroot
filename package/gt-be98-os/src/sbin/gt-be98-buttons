@@ -1,10 +1,12 @@
 #!/bin/sh
 # shellcheck shell=busybox
 # SPDX-License-Identifier: GPL-2.0
-# gt-be98-buttons: act on the box's buttons (the board device tree's
-# gpio-keys / gpio-keys-polled node "keys"; RT-BE86U: WPS, reset, LED, the
-# GPIOs of ASUS's rc/init.c). A board without such a node (the GT-BE98)
-# has no buttons device: `run` then waits and does nothing.
+# gt-be98-buttons: act on the box's buttons, as the board descriptor says
+# (gt-be98-board: BUTTONS_INPUT = the input device's name, i.e. the device
+# tree's gpio-keys(-polled) node; BUTTONS = the keys acted on). GT-BE98:
+# "gpio-keys-polled", wps (SoC GPIO 12, the OS dts, board/gt-be98/os.dtsi);
+# RT-BE86U: "keys", wps led reset (open-ethernet rt-be86u-mlboot.dts, the
+# GPIOs of ASUS's rc/init.c). No descriptor: the GT-BE98's.
 #
 #   gt-be98-buttons run           read the buttons' event device (the
 #                                 service gt-be98-buttons runs this)
@@ -14,10 +16,15 @@
 #   gt-be98-buttons device        the event device (none: exit 1)
 #
 # What each button does (stock's actions that cannot cut the box off):
-#   WPS   (KEY_WPS_BUTTON 529)    release: `gt-be98-wps pbc`, a push-button
-#                                 session on the network that runs WPS (a
-#                                 list without wps=1 refuses it: logged)
-#   LED   (KEY_LIGHTS_TOGGLE 542) release: every LED off / back on
+#   wps   (KEY_WPS_BUTTON 529)    press: `gt-be98-wps button`, detached: a
+#                                 2-minute push-button session as the
+#                                 registrar on the network that runs WPS, or
+#                                 in client / mesh-leaf mode as the enrollee
+#                                 (the helper refuses and logs otherwise). A
+#                                 press within WPS_GUARD s (3) of the last
+#                                 accepted one is ignored: one session per
+#                                 press, a bouncing button does not restart it
+#   led   (KEY_LIGHTS_TOGGLE 542) release: every LED off / back on
 #                                 (`gt-be98-leds off` / `apply`), as stock's
 #                                 LED button; the state is not saved
 #   reset (KEY_RESTART 408)       held >= RESET_HOLD s (default 5), then
@@ -25,7 +32,8 @@
 #                                 reset: the settings stay (stock erases
 #                                 them; here that is the web UI's or the
 #                                 USB lifeline's job)
-# Every action is logged (logger -t gt-be98-buttons).
+# A key the board does not list is ignored. Every action is logged (logger
+# -t gt-be98-buttons).
 set -u
 # (GT_BE98_*: the offline test harness only)
 INPUT=${GT_BE98_INPUT:-/sys/class/input}
@@ -36,7 +44,17 @@ WPS=${GT_BE98_WPS:-/usr/sbin/gt-be98-wps}
 LEDS=${GT_BE98_LEDS_TOOL:-/usr/sbin/gt-be98-leds}
 REBOOT=${GT_BE98_REBOOT:-reboot}
 RESET_HOLD=${RESET_HOLD:-5}
-KEYS_NAME=${KEYS_NAME:-keys}
+WPS_GUARD=${WPS_GUARD:-3}
+BOARD_CONF=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+board_val() {	# KEY DEFAULT
+	if grep -q "^$1=" "$BOARD_CONF" 2>/dev/null; then
+		sed -n "s/^$1=\"\\{0,1\\}\\([A-Za-z0-9 _.-]*\\)\"\\{0,1\\}\$/\\1/p" "$BOARD_CONF" | tail -n1
+	else
+		echo "$2"
+	fi
+}
+KEYS_NAME=$(board_val BUTTONS_INPUT gpio-keys-polled)
+BUTTONS=$(board_val BUTTONS wps)
 
 log() { logger -t gt-be98-buttons "$*" 2>/dev/null; echo "gt-be98-buttons: $*"; }
 now() { local u; read -r u _ < "$UPTIME" 2>/dev/null || u=0; echo "${u%%.*}"; }
@@ -54,22 +72,30 @@ device() {
 	return 1
 }
 
+# the board lists key $1 (wps, led, reset)
+on() { case " $BUTTONS " in *" $1 "*) return 0 ;; esac; return 1; }
+
 event() {	# code value [seconds]
 	local c=$1 v=$2 t=${3:-} p
 	case "$c$v" in *[!0-9]*|'') return 2 ;; esac
 	[ -n "$t" ] || t=$(now)
 	mkdir -p "$STATE" 2>/dev/null
 	case "$c" in
-	529)	[ "$v" = 0 ] || return 0
-		if "$WPS" pbc >/dev/null 2>&1; then log "WPS button: push-button session started"
-		else log "WPS button: refused (no network runs WPS)"; fi ;;
-	542)	[ "$v" = 0 ] || return 0
+	529)	on wps && [ "$v" = 1 ] || return 0
+		p=$(cat "$STATE/wps-last" 2>/dev/null)
+		case "$p" in ''|*[!0-9]*) ;; *) [ $((t - p)) -ge "$WPS_GUARD" ] || return 0 ;; esac
+		echo "$t" > "$STATE/wps-last"
+		log "WPS button pressed: $WPS button"
+		if [ "${GT_BE98_BUTTONS_SYNC:-0}" = 1 ]; then "$WPS" button > /dev/null 2>&1	# (the offline test)
+		else ( setsid "$WPS" button > /dev/null 2>&1 & ); fi ;;
+	542)	on led && [ "$v" = 0 ] || return 0
 		if [ -f "$STATE/leds-off" ]; then
 			rm -f "$STATE/leds-off"; "$LEDS" apply >/dev/null 2>&1; log "LED button: LEDs on"
 		else
 			: > "$STATE/leds-off"; "$LEDS" off >/dev/null 2>&1; log "LED button: LEDs off"
 		fi ;;
-	408)	case "$v" in
+	408)	on reset || return 0
+		case "$v" in
 		1) echo "$t" > "$STATE/reset-down" ;;
 		0) p=$(cat "$STATE/reset-down" 2>/dev/null); rm -f "$STATE/reset-down"
 		   case "$p" in ''|*[!0-9]*) return 0 ;; esac

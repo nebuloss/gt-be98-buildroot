@@ -22,19 +22,18 @@ GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-dri
 
 define GT_BE98_OS_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) CC="$(TARGET_CC)" \
-		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" devmem nandtool buttons
+		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" devmem nandtool
 endef
 
 define GT_BE98_OS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/devmem $(TARGET_DIR)/usr/sbin/devmem
 	$(INSTALL) -D -m 0755 $(@D)/nandtool $(TARGET_DIR)/usr/sbin/gt-be98-nandtool
-	$(INSTALL) -D -m 0755 $(@D)/buttons $(TARGET_DIR)/usr/sbin/gt-be98-buttons
 	for f in gt-be98-postcode gt-be98-health gt-be98-wdtd gt-be98-status \
 		gt-be98-macaddr gt-be98-netguard gt-be98-save gt-be98-nandcheck \
 		gt-be98-nandpage gt-be98-autosave gt-be98-wifi-gen gt-be98-wifi-sched \
 		gt-be98-leds gt-be98-wifi-sta gt-be98-wifi-reprobe gt-be98-wan \
 		gt-be98-wps gt-be98-wifi-steer gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \
-		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-capture gt-be98-lan gt-be98-coredump; do \
+		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-capture gt-be98-lan gt-be98-coredump gt-be98-buttons gt-be98-board; do \
 		$(INSTALL) -D -m 0755 $(@D)/sbin/$$f $(TARGET_DIR)/usr/sbin/$$f || exit 1; \
 	done
 	for s in $(GT_BE98_OS_SERVICES); do \
@@ -112,8 +111,9 @@ define GT_BE98_OS_FINALIZE
 	# gt-be98-addr does nothing until /etc/gt-be98-addresses.conf lists an
 	# address: the image's management (DHCP on rnr0, no filter) stays
 	# gt-be98-coredump writes nothing until a device crashed (devcoredump)
-	# gt-be98-buttons only runs gt-be98-wps pbc on a press of the WPS
-	# button, which the helper refuses unless a network sets wps=1
+	# gt-be98-buttons acts on the board's buttons (gt-be98-board BUTTONS): a
+	# WPS press runs gt-be98-wps button, which the helper refuses unless a
+	# network runs WPS or a station can enroll
 	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave gt-be98-coredump \
 		gt-be98-buttons gt-be98-boot-done gt-be98-leds gt-be98-wan \
 		gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
@@ -133,45 +133,18 @@ define GT_BE98_OS_FINALIZE
 endef
 GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
 
-# RT-BE86U (docs/RT-BE86U-DAY1.md): the board's own defaults, applied before
-# the local configuration (which may still override a conf.d value).
-#  - its LEDs (the board device tree's, GPIOs of ASUS rc/init.c) with their
-#    own map (board/rt-be86u/gt-be98-leds); the GT-BE98's map must never
-#    reach this board (its GPIO 43 = the GT-BE98's red WAN LED is the
-#    RT-BE86U's 2.4 GHz radio supply). Its buttons: gt-be98-buttons;
-#  - one radio: the 5 GHz BCM6726 on PCI domain 1, bcawl1 (the Wi-Fi
-#    driver's board table: wl1), the OS's "5gl" radio (the radio itself
-#    covers the whole 5 GHz band; the GT-BE98 mesh root's backhaul= is on
-#    its 5gl, 36-64). The 2.4 GHz BCM6711 has no open driver;
-#  - the FIRST-BOOT MODE is the 5 GHz CLIENT BRIDGE (board/rt-be86u/
-#    networks.conf): the Wi-Fi service runs at boot with a station on 5gl
-#    (4-address, psk2sae once an SSID is set) bridged into network 1
-#    ("Bridge", VLAN 10, /etc/gt-be98-networks.conf) with all four jacks
-#    (labelled 4..1 = rnr3..rnr6).
-#    Without an SSID (BRIDGE_SSID in the local configuration, or the web
-#    UI) the station only scans; the 10G port stays the management uplink
-#    (DHCP) until an address is set on the bridge.
-ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
+# The board (docs/BOARD-DESCRIPTOR.md): its descriptor and data, applied
+# before the local configuration (which may still override a conf.d value):
+# src/board/<board, lower case>/board.conf -> /etc/gt-be98-board.conf (read
+# by the OS tools and the web UI), its conf.d/ KEY= lines merged, its rootfs/
+# files installed, its OS_SERVICES enabled (board-apply.sh). GT-BE98: the
+# descriptor only (its values are every tool's defaults). RT-BE86U: its LED
+# map, the first-boot 5 GHz client bridge (networks, the four jacks on
+# network 1), the Wi-Fi service at boot.
+GT_BE98_OS_BOARD_DIR = $(GT_BE98_OS_DIR)/board/$(shell echo '$(GT_BE98_OS_BOARD)' | tr 'A-Z' 'a-z')
 define GT_BE98_OS_BOARD_FINALIZE
-	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-leds $(TARGET_DIR)/etc/conf.d/gt-be98-leds
-	sed -i 's/^WIFI_RADIO_DEVS=$$/WIFI_RADIO_DEVS="5gl=bcawl1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
-	grep -qx 'WIFI_RADIO_DEVS="5gl=bcawl1"' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
-	$(INSTALL) -D -m 0600 $(GT_BE98_OS_DIR)/board/rt-be86u/networks.conf $(TARGET_DIR)/etc/hostapd/networks.conf
-	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-networks.conf $(TARGET_DIR)/etc/gt-be98-networks.conf
-	sed -i 's#^WIFI_NETWORKS=$$#WIFI_NETWORKS=/etc/hostapd/networks.conf#' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
-	grep -qx 'WIFI_NETWORKS=/etc/hostapd/networks.conf' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
-	sed -i 's/^LAN_PORT_rnr3=""$$/LAN_PORT_rnr3="native=10 tagged=none enabled=1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
-	printf '%s\n' '# RT-BE86U: its jacks labelled 3, 2, 1 (rnr4, rnr5, rnr6), bare ports as' \
-		'# jack 4 (rnr3); first boot: all four on the client bridge (network 1)' \
-		'LAN_PORT_rnr4="native=10 tagged=none enabled=1"' \
-		'LAN_PORT_rnr5="native=10 tagged=none enabled=1"' \
-		'LAN_PORT_rnr6="native=10 tagged=none enabled=1"' >> $(TARGET_DIR)/etc/conf.d/gt-be98-lan
-	for p in rnr3 rnr4 rnr5 rnr6; do \
-		test "$$(grep -c "^LAN_PORT_$$p=\"native=10 tagged=none enabled=1\"$$" $(TARGET_DIR)/etc/conf.d/gt-be98-lan)" = 1 || exit 1; done
-	for s in gt-be98-wifi gt-be98-buttons; do \
-		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
+	sh $(BR2_EXTERNAL_GT_BE98_PATH)/package/gt-be98-os/board-apply.sh $(GT_BE98_OS_BOARD_DIR) $(TARGET_DIR)
 endef
-endif
 
 $(eval $(generic-package))
 

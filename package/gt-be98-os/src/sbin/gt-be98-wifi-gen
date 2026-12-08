@@ -1362,6 +1362,11 @@ case "$CTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -x must be absolute" >&2; exit
 case "$CTRL" in *[!A-Za-z0-9/_.-]*) echo "gt-be98-wifi-gen: -x $CTRL refused" >&2; exit 1 ;; esac
 case "$STACTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -X must be absolute" >&2; exit 1 ;; esac
 case "$STACTRL" in *[!A-Za-z0-9/_.-]*) echo "gt-be98-wifi-gen: -X $STACTRL refused" >&2; exit 1 ;; esac
+# no -d: the board descriptor's radios (gt-be98-board WIFI_RADIOS), else
+# the GT-BE98's
+if [ -z "${DEVS:-}" ]; then
+	DEVS=$(sed -n 's/^WIFI_RADIOS="\{0,1\}\([a-z0-9= ]*\)"\{0,1\}$/\1/p' "${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}" 2>/dev/null | tail -n1)
+fi
 DEVS=${DEVS:-"2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2"}
 # -A: given ("-" = none), else read from the radios' wiphys
 if [ "$LIVESET" = 0 ]; then LIVE=$(live_chans); elif [ "$LIVE" = - ]; then LIVE=''; fi

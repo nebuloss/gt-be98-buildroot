@@ -1,0 +1,7 @@
+# RT-BE86U: merged into /etc/conf.d/gt-be98-lan (each KEY= replaces the
+# file's line, or is added): its jacks labelled 4, 3, 2, 1 (rnr3..rnr6), bare
+# ports; first boot: all four on the client bridge (network 1, VLAN 10)
+LAN_PORT_rnr3="native=10 tagged=none enabled=1"
+LAN_PORT_rnr4="native=10 tagged=none enabled=1"
+LAN_PORT_rnr5="native=10 tagged=none enabled=1"
+LAN_PORT_rnr6="native=10 tagged=none enabled=1"

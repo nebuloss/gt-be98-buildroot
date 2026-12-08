@@ -149,15 +149,17 @@ now() { local u; read -r u _ < "$UPTIME" 2>/dev/null || u=0; echo "${u%%.*}"; }
 
 valid_band() { case "$1" in 2g | 5gl | 5gh | 6g) return 0 ;; *) return 1 ;; esac; }
 
-# the radio netdev of band $1: the plan's radio line, else the board's
-# WIFI_RADIO_DEVS (/etc/conf.d/gt-be98-wifi: the RT-BE86U's one radio is
-# 5gl=bcawl1), else the driver's fixed name (ifname_fixed=1, the GT-BE98's
+# the radio netdev of band $1: the plan's radio line, else WIFI_RADIO_DEVS
+# (/etc/conf.d/gt-be98-wifi), else the board descriptor's WIFI_RADIOS (the
+# RT-BE86U's one radio is 5gl=bcawl1), else the driver's fixed name (ifname_fixed=1, the GT-BE98's
 # default). A band the board's list leaves out has no radio: nothing
 band_dev() {
 	local d m
 	d=$(awk -v b="$1" '$1 == "radio" && $2 == b && $3 ~ /^[A-Za-z0-9_.-]+$/ { print $3; exit }' "$PLAN" 2>/dev/null)
 	[ -n "$d" ] && { echo "$d"; return; }
 	m=$(sed -n 's/^WIFI_RADIO_DEVS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$WIFI_CONF" 2>/dev/null | tail -1)
+	# else the board descriptor's radios (gt-be98-board WIFI_RADIOS)
+	[ -n "$m" ] || m=$(sed -n 's/^WIFI_RADIOS="\{0,1\}\([a-z0-9= ]*\)"\{0,1\}$/\1/p' "${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}" 2>/dev/null | tail -n1)
 	if [ -n "$m" ]; then
 		for d in $m; do
 			case "$d" in "$1="*) d=${d#*=}; case "$d" in *[!A-Za-z0-9_.-]* | '') ;; *) echo "$d" ;; esac; return ;; esac

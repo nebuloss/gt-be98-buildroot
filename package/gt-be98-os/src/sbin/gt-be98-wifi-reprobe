@@ -280,9 +280,25 @@ futile_count() {
 	if [ -n "${GT_BE98_KMSG:-}" ]; then grep -c 'MLO-REBIND-FUTILE' "$GT_BE98_KMSG" 2>/dev/null
 	else dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE'; fi
 }
+# the board's MLO radios (gt-be98-board WIFI_MLO_MEMBERS, 6 GHz first, and
+# WIFI_MLO_3RD; no descriptor: the GT-BE98's bcawl2 bcawl1 + bcawl3), as
+# MLO6 MLO5 MLO3 ("" = none)
+mlo_devs() {
+	local f=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf} m x
+	if grep -q '^WIFI_MLO_MEMBERS=' "$f" 2>/dev/null; then
+		m=$(sed -n 's/^WIFI_MLO_MEMBERS="\{0,1\}\([a-z0-9 ]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
+		x=$(sed -n 's/^WIFI_MLO_3RD="\{0,1\}\([a-z0-9]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
+	else
+		m="bcawl2 bcawl1" x=bcawl3
+	fi
+	set -- $m
+	MLO6=${1:-} MLO5=${2:-} MLO3=$x
+}
+mlo_devs
 mlo_build() {
-	local a b c k
-	rd a "$SYSNET/bcawl2/phy80211/name"; rd b "$SYSNET/bcawl1/phy80211/name"; rd c "$SYSNET/bcawl3/phy80211/name"
+	local a='' b='' c='' k
+	[ -n "$MLO6$MLO5" ] || return 1
+	rd a "$SYSNET/$MLO6/phy80211/name"; rd b "$SYSNET/$MLO5/phy80211/name"; [ -z "$MLO3" ] || rd c "$SYSNET/$MLO3/phy80211/name"
 	{ [ -n "$b" ] && { [ "$b" = "$a" ] || [ "$b" = "$c" ]; }; } && return 0
 	{ [ -n "$a" ] && [ "$a" = "$c" ]; } && return 0
 	# fewer than two member netdevs present: the loaded module's file
@@ -292,12 +308,12 @@ mlo_build() {
 mlo_check() {
 	local d dead='' gone='' n base last since
 	# a vanished member (header): recorded by the service, absent REPROBE_GONE s (the ids pass records since when)
-	for d in bcawl2 bcawl1 bcawl3; do
+	for d in $MLO6 $MLO5 $MLO3; do
 		[ -f "$STATE/ids/$d" ] && [ ! -e "$SYSNET/$d" ] && [ -f "$W/$d.gone" ] || continue
 		rd since "$W/$d.gone"; case "$since" in ''|*[!0-9]*) continue ;; esac
 		tnow; [ $((T - since)) -ge "$GONE" ] && gone="$gone $d"
 	done
-	for d in bcawl2 bcawl1 bcawl3; do [ -f "$STATE/failed/$d" ] && [ -e "$SYSNET/$d" ] && dead="$dead $d"; done
+	for d in $MLO6 $MLO5 $MLO3; do [ -f "$STATE/failed/$d" ] && [ -e "$SYSNET/$d" ] && dead="$dead $d"; done
 	[ -n "$dead$gone" ] || return 1
 	mlo_build || return 1
 	[ -d "$MW" ] || mkdir -p "$MW" 2>/dev/null

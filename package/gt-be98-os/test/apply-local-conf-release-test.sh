@@ -102,8 +102,9 @@ B86=$here/../src/board/rt-be86u
 G=$here/../src/sbin/gt-be98-wifi-gen
 rtb() {	# a target with the RT-BE86U first-boot default and the generator
 	target; mkdir -p "$TD/etc/hostapd"
-	cp "$B86/networks.conf" "$TD/etc/hostapd/networks.conf"
-	cp "$B86/gt-be98-networks.conf" "$TD/etc/gt-be98-networks.conf"
+	cp "$B86/rootfs/etc/hostapd/networks.conf" "$TD/etc/hostapd/networks.conf"
+	cp "$B86/rootfs/etc/gt-be98-networks.conf" "$TD/etc/gt-be98-networks.conf"
+	cp "$B86/board.conf" "$TD/etc/gt-be98-board.conf"
 	cp "$G" "$TD/usr/sbin/gt-be98-wifi-gen"
 }
 rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID='Up stream'" "BRIDGE_PASSPHRASE='correct horse 1'"

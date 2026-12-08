@@ -63,6 +63,16 @@ PATH=$PATH:/usr/sbin:/usr/bin:/sbin:/bin
 CONF=${GT_BE98_WAN_CONF:-/etc/gt-be98-wan/wan.conf}
 RUN=${GT_BE98_WAN_RUN:-/run/gt-be98-wan}
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
+# the board descriptor's value of KEY $1 (gt-be98-board), $2 when it has no
+# such line (no descriptor: the offline tests, an older image)
+board_val() {
+	local f=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+	if grep -q "^$1=" "$f" 2>/dev/null; then
+		sed -n "s/^$1=\"\\{0,1\\}\\([A-Za-z0-9 =:,._+-]*\\)\"\\{0,1\\}\$/\\1/p" "$f" | tail -n1
+	else
+		echo "$2"
+	fi
+}
 DHCPCD_BASE=${DHCPCD_BASE:-/etc/dhcpcd.conf}
 DHCPCD_PID=${DHCPCD_PID:-/run/dhcpcd/pid}
 # dhcpcd's per-interface resolv.conf fragments live in "$state_dir/resolv.conf"
@@ -143,7 +153,7 @@ wifi_trunk_vlans() {
 
 # load FILE into W_* (defaults for a missing file or key); 1 + reason if invalid
 load() {
-	local f=$1 v l n=0 lb
+	local f=$1 v l n=0 lb t
 	W_PROTO=$(val WAN_PROTO "$f"); W_PROTO=${W_PROTO:-dhcp}
 	W_PORT=$(val WAN_PORT "$f"); W_PORT=${W_PORT:-rnr0}
 	W_VLAN=$(val WAN_VLAN "$f")
@@ -155,11 +165,18 @@ load() {
 	W_IPV6=$(val WAN_IPV6 "$f"); W_IPV6=${W_IPV6:-0}
 	W_PD_LANS=$(val WAN_PD_LANS "$f"); W_PD_LEN=$(val WAN_PD_LEN "$f")
 	case "$W_PROTO" in dhcp|static|pppoe) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static or pppoe"; return 1 ;; esac
-	case "$W_PORT" in
-	rnr[0-3]) ;;
-	rnr[4-6]) [ -e "$SYSNET/$W_PORT" ] || { echo "WAN_PORT '$W_PORT': not on this board (rnr0..rnr3; rnr4..rnr6 where present)"; return 1; } ;;
-	*) echo "WAN_PORT '$W_PORT': rnr0..rnr3 (rnr4..rnr6 where present)"; return 1 ;;
-	esac
+	# the board's ETH_TRUNK_PORTS (gt-be98-board); without a descriptor:
+	# rnr0..rnr3, rnr4..rnr6 where the netdev exists
+	t=$(board_val ETH_TRUNK_PORTS -)
+	if [ "$t" != - ]; then
+		case " $t " in *" $W_PORT "*) ;; *) echo "WAN_PORT '$W_PORT': not a port of this board ($t)"; return 1 ;; esac
+	else
+		case "$W_PORT" in
+		rnr[0-3]) ;;
+		rnr[4-6]) [ -e "$SYSNET/$W_PORT" ] || { echo "WAN_PORT '$W_PORT': not on this board (rnr0..rnr3; rnr4..rnr6 where present)"; return 1; } ;;
+		*) echo "WAN_PORT '$W_PORT': rnr0..rnr3 (rnr4..rnr6 where present)"; return 1 ;;
+		esac
+	fi
 	if [ -n "$W_VLAN" ]; then
 		num_in "$W_VLAN" 1 4094 || { echo "WAN_VLAN '$W_VLAN': 1..4094"; return 1; }
 		wifi_trunk_vlans

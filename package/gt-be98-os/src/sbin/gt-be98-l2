@@ -127,9 +127,25 @@ valid_bridge() {
 	case "$1" in brwifi[0-9]*) ;; *) return 1 ;; esac
 	case "${1#brwifi}" in *[!0-9]*) return 1 ;; esac
 }
-# rnr0..rnr3, bhs; rnr4..rnr6 only where the board has the netdev (the
-# RT-BE86U's jacks 3..1)
-valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
+# the board descriptor's value of KEY $1 (gt-be98-board), $2 when it has no
+# such line (no descriptor: the offline tests, an older image)
+board_val() {
+	local f=${GT_BE98_BOARD_CONF:-/etc/gt-be98-board.conf}
+	if grep -q "^$1=" "$f" 2>/dev/null; then
+		sed -n "s/^$1=\"\\{0,1\\}\\([A-Za-z0-9 =:,._+-]*\\)\"\\{0,1\\}\$/\\1/p" "$f" | tail -n1
+	else
+		echo "$2"
+	fi
+}
+# bhs, or a port of the board's ETH_TRUNK_PORTS; without a descriptor:
+# rnr0..rnr3, rnr4..rnr6 where the netdev exists (the RT-BE86U's jacks 3..1)
+valid_trunk() {
+	local t
+	case "$1" in bhs) return 0 ;; ''|*[!a-z0-9]*) return 1 ;; esac
+	t=$(board_val ETH_TRUNK_PORTS -)
+	[ "$t" = - ] || { case " $t " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+	case "$1" in rnr[0-3]) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac
+}
 # a mesh link netdev: an AP_VLAN (<bss>.sta<aid>) or a Wi-Fi station
 valid_link() {
 	case "$1" in bcawl[0-9]*|wlan[0-9]*) ;; *) return 1 ;; esac
@@ -160,8 +176,13 @@ trunk_dev() {
 }
 # wired port $1 on trunk $2: rnr1..rnr6 (RT-BE86U jacks rnr3..rnr6); rnr0 only on a mesh leaf (trunk bhs:
 # rnr0 is not the uplink there, it is the leaf's LAN trunk)
+# (and a port of the board's ETH_PORTS when there is a descriptor)
 valid_wired() {
-	case "$1" in rnr[1-6]) return 0 ;; rnr0) [ "${2:-}" = bhs ] ;; *) return 1 ;; esac
+	local t
+	case "$1" in rnr[1-6]) ;; rnr0) [ "${2:-}" = bhs ] || return 1 ;; *) return 1 ;; esac
+	t=$(board_val ETH_PORTS -)
+	[ "$t" = - ] || case " $t " in *" $1 "*) ;; *) return 1 ;; esac
+	return 0
 }
 valid_vid() {
 	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
