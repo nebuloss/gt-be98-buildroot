@@ -439,6 +439,35 @@
 #     airtime_sta_weight=MAC W      one station's weight, W = 1..65535
 #                                   (airtime=1); the key repeats, at most
 #                                   64 per network
+#     multicast_to_unicast=0|1      hostapd multicast_to_unicast, default
+#                                   0: 1 sends every group ARP / IPv4 /
+#                                   IPv6 frame of the network's BSSes as one
+#                                   unicast copy per client (the Wi-Fi
+#                                   driver converts, open-wifi MC2UC; up to
+#                                   32 clients a BSS, beyond: group frames).
+#                                   Beyond what the bridge already converts
+#                                   (WIFI_MCAST_TO_UNICAST: snooped groups
+#                                   only): broadcasts and unsnooped groups.
+#                                   Not on the MLO network (refused)
+#     proxy_arp=0|1                 hostapd proxy ARP / ND, default 0: 1
+#                                   writes proxy_arp=1 (DHCP / ND snooping;
+#                                   the bridge answers ARP and NS for the
+#                                   network's clients instead of flooding
+#                                   them over the air), with ap_isolate=1
+#                                   and bridge_hairpin=1, which hostapd
+#                                   needs for it: clients still reach each
+#                                   other through the bridge unless
+#                                   isolate=1 (needs the open-wifi MC2UC
+#                                   driver). Refused on the MLO network and
+#                                   with wds=1
+#     na_mcast_to_ucast=0|1         hostapd na_mcast_to_ucast (proxy_arp=1
+#                                   only): a multicast Neighbor
+#                                   Advertisement goes to each client as
+#                                   unicast
+#     dtim_period=1..255            hostapd dtim_period of the network's
+#                                   BSSes (absent: hostapd's 2); group
+#                                   frames for power-saving clients wait
+#                                   for the DTIM beacon
 #     kv=0|1                        802.11k/v roaming help: hostapd
 #                                   rrm_neighbor_report=1 +
 #                                   rrm_beacon_report=1 + bss_transition=1
@@ -994,6 +1023,9 @@ features() {
 	echo "feature mlo_2g $(mlo2g_cap)"
 	echo "feature ht40_2g $HT40_2G"
 	echo "feature kv $KV"
+	echo "feature multicast_to_unicast 1"
+	echo "feature proxy_arp 1"
+	echo "feature dtim_period 1"
 	echo "feature steer $KV"
 	echo "feature ft $FT"
 }
@@ -1581,6 +1613,7 @@ function newnet(v) {
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
+	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 }
 k == "network" {
 	if (!isnum(v) || v + 0 < 1 || v + 0 > 99999) { err("line " FNR ": network id 1..99999"); cur = "x"; next }
@@ -1706,6 +1739,11 @@ cur == "n" {
 	else if (k == "kv" && (v == "0" || v == "1")) kv[ci] = v + 0
 	else if (k == "ft" && (v == "0" || v == "1")) ft[ci] = v + 0
 	else if (k == "wps" && (v == "0" || v == "1")) wps[ci] = v + 0
+	# [open-wifi MC2UC] airtime: multicast to unicast, proxy ARP / ND, DTIM (the hostapd names)
+	else if (k == "multicast_to_unicast" && (v == "0" || v == "1")) mcu[ci] = v + 0
+	else if (k == "proxy_arp" && (v == "0" || v == "1")) parp[ci] = v + 0
+	else if (k == "na_mcast_to_ucast" && (v == "0" || v == "1")) namc[ci] = v + 0
+	else if (k == "dtim_period" && isnum(v) && v + 0 >= 1 && v + 0 <= 255) dtim[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
 	else if (k == "schedule" && (v == "" || schedok(v))) nsch[ci] = v
@@ -1720,7 +1758,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|steer|max_clients|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -1823,6 +1861,13 @@ END {
 			else if (nb[i] == 1 && ((i, "6g") in hasb)) nerrf(i, tag ": wps=1 refused: the network is on 6 GHz only, which is WPA3-only (no WPS)")
 			if (hid[i]) nerrf(i, tag ": wps=1 refused with hidden=1 (hostapd turns WPS off on a hidden SSID)")
 		}
+		# [open-wifi MC2UC] (header): not on the MLO network (its mld0 transmits per link, unconverted;
+		# proxy ARP there is unmeasured), proxy ARP not with 4-address clients (their AP_VLAN ports
+		# get no proxyarp_wifi / hairpin from hostapd), na_mcast_to_ucast needs proxy ARP
+		if (mld[i] && mcu[i]) nerrf(i, tag ": multicast_to_unicast=1 refused on the MLO network (mld_ap=1)")
+		if (mld[i] && parp[i]) nerrf(i, tag ": proxy_arp=1 refused on the MLO network (mld_ap=1)")
+		if (wds[i] && parp[i]) nerrf(i, tag ": proxy_arp=1 refused with wds=1")
+		if (namc[i] && !parp[i]) nerrf(i, tag ": na_mcast_to_ucast=1 needs proxy_arp=1")
 		# 4-address clients: on a VLAN network only (header wds=)
 		if (wds[i] && (rep[i] || rtd[i] != "" || bh[i])) nerrf(i, tag ": wds=1 only on a vlan= network (its clients bridge into its bridge)")
 		if (rep[i]) {
@@ -2527,7 +2572,14 @@ END {
 			# link id, which removes the stations of the MLD on EVERY link; a link that leaves or comes back must not kick
 			# the stations served on the other one (the stations of the leaving link are deauthenticated by the driver)
 			if (mlk[i]) print "broadcast_deauth=0" > f
-			if (iso[i]) print "ap_isolate=1" > f
+			# isolation, and the proxy ARP of hostapd, which needs ap_isolate=1 (x_snoop) and a hairpinning
+			# port: the driver then leaves client-to-client frames to the bridge, whose isolated flag
+			# (isolate=1, the net line of the plan) still blocks them (open-wifi MC2UC)
+			if (iso[i] || parp[i]) print "ap_isolate=1" > f
+			if (parp[i]) { print "proxy_arp=1" > f; print "bridge_hairpin=1" > f }
+			if (parp[i] && namc[i]) print "na_mcast_to_ucast=1" > f
+			if (mcu[i]) print "multicast_to_unicast=1" > f
+			if (dtim[i] != "") print "dtim_period=" dtim[i] > f
 			# 4-address clients: their AP_VLAN into the network bridge
 			if (wds[i] && !bh[i]) { print "multi_ap=3" > f; print "wds_sta=1" > f; print "wds_bridge=" br > f }
 			if (maxc[i] != "") print "max_num_sta=" maxc[i] > f

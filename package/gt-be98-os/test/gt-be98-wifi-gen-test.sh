@@ -2419,5 +2419,32 @@ rm -f "$T/slots"; gen "$T/r"; check "fallback= the backhaul= radio: refused" "1 
 { mlo_radios; stab 2g fallback=5gh; mlo_net 1 Home sae "5gh 6g"; } > "$T/r"
 mlo_refuse "$T/r" "refused with the station (Wi-Fi uplink) on radio 5gh (a fallback= band)"
 
+# ---- [open-wifi MC2UC] multicast_to_unicast, proxy ARP / ND, dtim_period (network keys, hostapd names) ----
+check "-F: multicast_to_unicast, proxy_arp, dtim_period offered" "1 1 1" \
+	"$($SH "$G" -F | awk '$1 == "feature" && ($2 == "multicast_to_unicast" || $2 == "proxy_arp" || $2 == "dtim_period") { printf "%s%s", s, $3; s = " " }')"
+{ net 1 a psk2 password1 "2g 5gl" 921; printf 'multicast_to_unicast=1\nproxy_arp=1\nna_mcast_to_ucast=1\ndtim_period=3\n'; } > "$T/mc1"
+rm -f "$T/slots"; gen "$T/mc1" -c; rc=$?
+check "MC2UC: all four keys: accepted, written on every BSS of the network" "0 yes yes yes yes yes yes yes yes" \
+	"$rc $(has bcawl3 multicast_to_unicast=1) $(has bcawl0 multicast_to_unicast=1) $(has bcawl3 proxy_arp=1) $(has bcawl0 proxy_arp=1) $(has bcawl3 na_mcast_to_ucast=1) $(has bcawl3 dtim_period=3) $(has bcawl0 dtim_period=3) $(has bcawl3 bridge_hairpin=1)"
+check "MC2UC: proxy_arp=1 writes ap_isolate=1 (hostapd needs it) but the network is NOT isolated in the plan" "yes 0" \
+	"$(has bcawl3 ap_isolate=1) $(awk '$1 == "net" && $2 == 1 { print $5 }' "$T/o/plan")"
+conf_ok "MC2UC keys"
+{ net 1 a psk2 password1 "2g" 921; printf 'proxy_arp=1\nisolate=1\n'; } > "$T/mc2"
+rm -f "$T/slots"; gen "$T/mc2" -c
+check "MC2UC: proxy_arp=1 + isolate=1: one ap_isolate line, the plan isolates" "0 1 1" "$? $(grep -c '^ap_isolate=1$' "$T/o/sec-bcawl3") $(awk '$1 == "net" && $2 == 1 { print $5 }' "$T/o/plan")"
+{ net 1 a psk2 password1 "2g" 921; } > "$T/mc3"
+rm -f "$T/slots"; gen "$T/mc3" -c
+check "MC2UC: no key: none of the lines (no regression)" "0 0" "$? $(grep -c -E '^(multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|bridge_hairpin|ap_isolate)=' "$T/o/sec-bcawl3")"
+for bad in 'na_mcast_to_ucast=1' 'dtim_period=0' 'dtim_period=256' 'proxy_arp=2' 'multicast_to_unicast=yes'; do
+	{ net 1 a psk2 password1 "2g" 921; printf '%s\n' "$bad"; } > "$T/mc4"
+	rm -f "$T/slots"; gen "$T/mc4" -c; check "MC2UC: $bad refused (alone)" 1 $?
+done
+{ net 1 a psk2 password1 "2g" 921; printf 'wds=1\nproxy_arp=1\n'; } > "$T/mc5"
+rm -f "$T/slots"; gen "$T/mc5" -c; check "MC2UC: proxy_arp=1 with wds=1 refused" "1 1" "$? $(grep -c 'proxy_arp=1 refused with wds=1' "$T/err")"
+for k in multicast_to_unicast proxy_arp; do
+	{ mlo_radios; mlo_net 1 m sae "6g 5gh" "$k=1"; } > "$T/mc6"
+	rm -f "$T/slots"; gen "$T/mc6" -c -M 1; check "MC2UC: $k=1 on the MLO network refused" "1 1" "$? $(grep -c "$k=1 refused on the MLO network" "$T/err")"
+done
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
