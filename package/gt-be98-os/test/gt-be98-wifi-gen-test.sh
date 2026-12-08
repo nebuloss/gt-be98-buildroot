@@ -2306,15 +2306,18 @@ export GT_BE98_CERTDIR=$CD
 hx() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 { stab 5gl ssid=corp security=wpa2-eap eap=peap identity=alice 'password=S3cr"et#pw' ca_cert=ca.pem domain=radius.example.org; net 1 a sae password1 2g 5; } > "$T/e1"
 rm -f "$T/slots"; gen "$T/e1"; c=$(cat "$T"/o/sta-*.conf)
+sta_ok "eap peap" "ctrl=/run/wpa_supplicant networks=1 corp key_mgmt=0x1 pmf=0 sae_pwe=4 psk=- sae_password=- bssid=- scan_ssid=1 eap=25 identity=5 anon=0 password=10 phase2=auth=MSCHAPV2 ca_cert=set client_cert=- private_key=- key_passwd=- domain=radius.example.org okc=1"
 check "eap peap wpa2-eap: WPA-EAP, PMF off, PEAP, MSCHAPV2, hex secrets, CA + domain, OKC" "0 yes yes yes yes yes yes yes" \
 	"$? $(echo "$c" | grep -q 'key_mgmt=WPA-EAP$' && echo yes || echo no) $(echo "$c" | grep -q 'ieee80211w=0' && echo yes || echo no) $(echo "$c" | grep -q '^	eap=PEAP$' && echo yes || echo no) $(echo "$c" | grep -q 'phase2="auth=MSCHAPV2"' && echo yes || echo no) $(echo "$c" | grep -q "password=$(hx 'S3cr"et#pw')\$" && echo yes || echo no) $(echo "$c" | grep -q "ca_cert=\"$CD/ca.pem\"" && echo yes || echo no) $(echo "$c" | grep -q 'domain_suffix_match="radius.example.org"' && echo yes && echo "$c" | grep -q 'proactive_key_caching=1' || echo no)"
 check "eap: the password never reaches stderr" "no" "$(grep -q 'S3cr' "$T/err" && echo yes || echo no)"
 { stab 6g ssid=corp security=wpa2-wpa3-eap eap=tls identity=bob client_cert=me.crt private_key=me.key private_key_password=kpw12 ca_cert=ca.pem ft=1; net 1 a sae password1 2g 5; } > "$T/e2"
 rm -f "$T/slots"; gen "$T/e2"; c=$(cat "$T"/o/sta-*.conf)
+sta_ok "eap tls 6g" "ctrl=/run/wpa_supplicant networks=1 corp key_mgmt=0xa0 pmf=2 sae_pwe=4 psk=- sae_password=- bssid=- scan_ssid=1 eap=13 identity=3 anon=0 password=0 phase2=- ca_cert=set client_cert=set private_key=set key_passwd=set domain=- okc=1"
 check "eap tls on 6g: wpa3-eap (WPA-EAP-SHA256 FT-EAP, PMF 2), client cert/key, key password hex, no password=" "0 yes yes yes yes no" \
 	"$? $(echo "$c" | grep -q 'key_mgmt=WPA-EAP-SHA256 FT-EAP$' && echo yes || echo no) $(echo "$c" | grep -q 'ieee80211w=2' && echo yes || echo no) $(echo "$c" | grep -q "private_key=\"$CD/me.key\"" && echo yes || echo no) $(echo "$c" | grep -q "private_key_passwd=$(hx kpw12)\$" && echo yes || echo no) $(echo "$c" | grep -q '	password=' && echo yes || echo no)"
 { stab 5gl ssid=corp security=wpa2-wpa3-eap eap=ttls identity=carol anonymous_identity=anon password=pw phase2=pap ca_cert=none; net 1 a sae password1 2g 5; } > "$T/e3"
 rm -f "$T/slots"; gen "$T/e3"; c=$(cat "$T"/o/sta-*.conf)
+sta_ok "eap ttls" "ctrl=/run/wpa_supplicant networks=1 corp key_mgmt=0x81 pmf=1 sae_pwe=4 psk=- sae_password=- bssid=- scan_ssid=1 eap=21 identity=5 anon=4 password=2 phase2=auth=PAP ca_cert=- client_cert=- private_key=- key_passwd=- domain=- okc=1"
 check "eap ttls pap, ca_cert=none: both AKMs PMF 1, auth=PAP, anonymous identity, no ca_cert line, warned" "0 yes yes yes no yes" \
 	"$? $(echo "$c" | grep -q 'key_mgmt=WPA-EAP WPA-EAP-SHA256$' && echo yes || echo no) $(echo "$c" | grep -q 'phase2="auth=PAP"' && echo yes || echo no) $(echo "$c" | grep -q "anonymous_identity=$(hx anon)" && echo yes || echo no) $(echo "$c" | grep -q 'ca_cert=' && echo yes || echo no) $(grep -q 'ca_cert=none: the authentication server is NOT checked' "$T/err" && echo yes || echo no)"
 eref() { { stab 5gl ssid=corp "$@"; net 1 a sae password1 2g 5; } > "$T/er"; rm -f "$T/slots"; gen "$T/er"; r=$?; grep -q "$EXP" "$T/err" && echo "$r yes" || echo "$r no"; }
