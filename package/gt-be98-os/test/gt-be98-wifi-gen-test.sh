@@ -2789,5 +2789,22 @@ done
 { printf 'radio=5gh\nhe_6ghz_reg_pwr_type=0\n'; net 1 a sae password1 5gh 1; } > "$T/af5"
 rm -f "$T/slots"; gen "$T/af5" -c; check "AFC: he_6ghz_reg_pwr_type on 5gh refused (6 GHz only)" "1 1" "$? $(grep -c 'radio 5gh: he_6ghz_reg_pwr_type / reg_\*_cli_\* / afc\* refused (6 GHz only)' "$T/err")"
 
+# ---- [MSCS] mscs= (per network): hostapd ext_capa with Extended Capabilities bit 85 ----
+{ net 1 a sae password1 "2g 5gl" 1; printf 'mscs=1\n'; net 2 b sae password2 "2g" 2; } > "$T/m1"
+rm -f "$T/slots"; gen "$T/m1"; check "mscs=1: accepted" 0 $?
+check "mscs=1 -> ext_capa bit 85 on both BSSes of the network, none on the other" "yes yes no" \
+	"$(has bcawl3 'ext_capa=0000000000000000000020') $(has bcawl0 'ext_capa=0000000000000000000020') $(grep -l '^ext_capa=' "$T"/o/sec-bcawl3-* 2>/dev/null | wc -l | sed 's/^0$/no/;s/^[1-9].*/yes/')"
+check "ext_capa in the single-BSS config (ADD bss_config)" "1" "$(grep -c '^ext_capa=0000000000000000000020$' "$T/o/bss-bcawl0.conf")"
+conf_ok "mscs=1"
+{ net 1 a sae password1 5gl 1; printf 'mscs=1\nmscs=0\n'; } > "$T/m2"
+rm -f "$T/slots"; gen "$T/m2"; check "mscs=0 after mscs=1: no ext_capa line (the last one wins)" "0 no" "$? $(grep -q '^ext_capa=' "$T/o/sec-bcawl0" && echo yes || echo no)"
+{ net 1 a sae password1 5gl 1; } > "$T/m3"
+rm -f "$T/slots"; gen "$T/m3"; check "default: no ext_capa line" "0 no" "$? $(grep -q '^ext_capa=' "$T/o/sec-bcawl0" && echo yes || echo no)"
+for bad in mscs=2 mscs=yes mscs=; do
+	{ net 1 a sae password1 5gl 1; printf '%s\n' "$bad"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
