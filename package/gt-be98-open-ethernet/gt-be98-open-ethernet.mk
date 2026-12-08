@@ -83,7 +83,9 @@
 # dev-int 2026-12-08 (imgdev1): oe-dev-int-2026-12-08 ba114cf = 65712bd + oe-g1-gphycal, oe-leds (f3418a8 above),
 #  oe-ethtool-qos, oe-igmp, oe-rl-fill, oe-fc-rnr3 (fc_ports 0xe2), oe-fc-hairpin, oe-isa-audit (eth lane,
 #  ~/be98/lab-tools/orch/coord/oe-dev-int-2026-12-08.md). Test image; not oe-rnr-txq / oe-rnr-rl.
-GT_BE98_OPEN_ETHERNET_VERSION = ba114cf73c852e5e47957a94ac1d9d9b87c2fd63
+# dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
+#  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
+GT_BE98_OPEN_ETHERNET_VERSION = 7337cdef53f88c19ca3d49d54d1196a1bbc30538
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
