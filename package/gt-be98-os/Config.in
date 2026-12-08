@@ -104,4 +104,14 @@ config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AIRTIME_POLICY
 	  firmware's airtime management). Nothing changes unless a config
 	  sets airtime_mode (default 0).
 
+config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_OCV
+	bool "hostapd: operating channel validation (ocv)"
+	depends on BR2_PACKAGE_HOSTAPD
+	help
+	  Build Buildroot's hostapd with CONFIG_OCV, which Buildroot's
+	  hostapd package has no option for. It adds the ocv key (WPA3
+	  release 3): the OCI in the 4-way handshake and SA Query, built
+	  from the channel the driver reports. Nothing changes unless a
+	  config sets ocv=1 (the generator's network key ocv=1).
+
 endif

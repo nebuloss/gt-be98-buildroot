@@ -2570,5 +2570,71 @@ for k in multicast_to_unicast proxy_arp; do
 	rm -f "$T/slots"; gen "$T/mc6" -c -M 1; check "MC2UC: $k=1 on the MLO network refused" "1 1" "$? $(grep -c "$k=1 refused on the MLO network" "$T/err")"
 done
 
+# ---- WPA3 release 3 (open-wifi docs/WPA3R3-2026-12-08.md): ocv, sae_pk,
+# sae_h2e_only, transition_disable, beacon_prot on Enterprise ----
+for x in ocv sae_pk sae_h2e_only transition_disable; do
+	check "-F: feature $x 1" "feature $x 1" "$($SH "$G" -F | grep "^feature $x ")"
+done
+# a throwaway SAE-PK test vector (hostapd sae_pk_gen, Sec=3, SSID pkssid)
+PKPASS=yxm7-xmw2-zyui
+PKM=06c0f799f82b73def9c22025ac19e915:MHcCAQEEIHnuEwR/NPJMuLXEqNy38CFUWhtICeS0FlgyH0itOhK3oAoGCCqGSM49AwEHoUQDQgAEYpqQjC9ao/egyNzoLcG6exP7fYZe+r9+aocvJc4LQl5QX4tTmZDhYgUkiHIFPcsSwIMunribkyAmM0eZoooa0w==
+{ net 1 pkssid sae "$PKPASS" 5gl 1; printf 'sae_pk=%s\ntransition_disable=1\n' "$PKM"; } > "$T/pk"
+rm -f "$T/slots"; gen "$T/pk"; check "sae_pk= on a sae network: accepted" 0 $?
+check "sae_pk=: sae_password with pk=, sae_pwe=1, no wpa_passphrase, transition_disable 0x03" "yes yes no yes" \
+	"$(has bcawl0 "sae_password=$PKPASS|pk=$PKM") $(has bcawl0 sae_pwe=1) $(grep -q '^wpa_passphrase=' "$T/o/sec-bcawl0" && echo yes || echo no) $(has bcawl0 transition_disable=0x03)"
+check "sae_pk=: the key is never echoed on stderr" "" "$(grep -F 'MHcCAQ' "$T/err")"
+conf_ok "sae_pk"
+w3ref() {	# name want-substring list
+	rm -f "$T/slots"; gen "$2"; r=$?
+	check "WPA3R3 refuse: $1" "1 yes" "$r $(grep -qF -- "$1" "$T/err" && echo yes || echo no)"
+}
+{ net 1 pkssid psk2sae "$PKPASS" 5gl 1; printf 'sae_pk=%s\n' "$PKM"; } > "$T/r"
+w3ref "sae_pk= refused with security psk2sae" "$T/r"
+{ net 1 pkssid sae "$PKPASS" 5gl 1; printf 'sae_pk=xyz\n'; } > "$T/r"
+w3ref "sae_pk= must be M:KEY" "$T/r"
+{ net 1 pkssid sae password1 5gl 1; printf 'sae_pk=%s\n' "$PKM"; } > "$T/r"
+w3ref "sae_pk= needs passphrase= to be the SAE-PK password" "$T/r"
+check "sae_pk= refusals never echo the key" "" "$(grep -F 'MHcCAQ' "$T/err")"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "sae_pk=$PKM"; } > "$T/r"
+mlo_refuse "$T/r" "sae_pk= refused with mld_ap=1"
+# ocv=1: PMF BSSes only; open-owe: its OWE BSS (6 GHz), not its open one; warned (unmeasured on this firmware)
+{ net 1 a sae password1 "2g 5gl" 1; printf 'ocv=1\n'; printf 'network=2\nssid=o\nsecurity=open-owe\nbands=5gl 6g\nvlan=2\nocv=1\n'; } > "$T/ocv"
+rm -f "$T/slots"; gen "$T/ocv"; check "ocv=1 on sae and open-owe: accepted, warned" "0 yes" "$? $(grep -q 'ocv=1: the firmware composes the beacon RSN element' "$T/err" && echo yes || echo no)"
+ocvl() { for x in $(awk '$1 == "bss" { print $5 "@" $3 }' "$T/o/plan"); do grep -qx 'ocv=1' "$T/o/sec-${x#*@}" && printf '%s ' "$x"; done | sed 's/ $//'; }
+check "ocv=1: every PMF BSS of both networks, not the open BSS of open-owe" "$(for x in $(awk '$1 == "bss" { print $5 "@" $3 }' "$T/o/plan"); do grep -qE '^ieee80211w=[12]$' "$T/o/sec-${x#*@}" && printf '%s ' "$x"; done | sed 's/ $//')" "$(ocvl)"
+check "ocv=1: 3 BSSes carry it" 3 "$(cat "$T"/o/sec-* | grep -c '^ocv=1$')"
+conf_ok "ocv"
+{ net 1 a psk2 password1 5gl 1; printf 'ocv=1\n'; } > "$T/r"
+w3ref "ocv=1 refused with security psk2" "$T/r"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "ocv=1"; } > "$T/r"
+mlo_refuse "$T/r" "ocv=1 refused with mld_ap=1"
+# sae_h2e_only=1: sae_pwe=1 on the SAE BSSes of a psk2sae network (2.4/5 GHz; 6 GHz is 1 anyway)
+{ net 1 a psk2sae password1 "2g 5gl 6g" 1; printf 'sae_h2e_only=1\n'; net 2 b psk2sae password2 "2g" 2; } > "$T/h2e"
+rm -f "$T/slots"; gen "$T/h2e"; check "sae_h2e_only=1: accepted" 0 $?
+check "sae_h2e_only=1: network 1 sae_pwe=1 on 2g/5gl/6g, network 2 keeps 2" "yes yes yes yes" \
+	"$(has bcawl3 sae_pwe=1) $(has bcawl0 sae_pwe=1) $(has bcawl2 sae_pwe=1) $(has bcawl3-1 sae_pwe=2)"
+conf_ok "sae_h2e_only"
+{ net 1 a psk2 password1 5gl 1; printf 'sae_h2e_only=1\n'; } > "$T/r"
+w3ref "sae_h2e_only=1 refused with security psk2" "$T/r"
+# transition_disable=1: the bitmap follows each BSS's security
+{ net 1 a psk2sae password1 "2g 6g" 1; printf 'transition_disable=1\n'
+  printf 'network=2\nssid=o\nsecurity=owe\nbands=5gl\nvlan=2\ntransition_disable=1\n'
+  printf 'network=3\nssid=x\nsecurity=wpa3-eap\nbands=5gl\nvlan=3\nradius_server=192.0.2.10\nradius_secret=s3cret\ntransition_disable=1\n'; } > "$T/td"
+rm -f "$T/slots"; gen "$T/td"; check "transition_disable=1: accepted" 0 $?
+check "transition_disable=1: psk2sae 0x01 (2g, 6g), owe 0x08, wpa3-eap 0x04" "yes yes yes yes" \
+	"$(has bcawl3 transition_disable=0x01) $(has bcawl2 transition_disable=0x01) $(has bcawl0 transition_disable=0x08) $(has bcawl0-1 transition_disable=0x04)"
+conf_ok "transition_disable"
+{ net 1 a psk2 password1 5gl 1; printf 'transition_disable=1\n'; } > "$T/r"
+w3ref "transition_disable=1 refused with security psk2" "$T/r"
+# beacon_prot=1: also the Enterprise PMF BSSes of the -B radios
+{ printf 'network=1\nssid=x\nsecurity=wpa3-eap\nbands=2g 5gl\nvlan=1\nradius_server=192.0.2.10\nradius_secret=s3cret\nbeacon_prot=1\n'
+  printf 'network=2\nssid=y\nsecurity=wpa3-eap\nbands=2g\nvlan=2\nradius_server=192.0.2.10\nradius_secret=s3cret\n'; } > "$T/bpe"
+rm -f "$T/slots"; gen "$T/bpe" -B "2g"
+check "beacon_prot=1 on wpa3-eap, -B 2g: the 2g BSS of network 1 only" "0 yes no no" \
+	"$? $(has bcawl3 beacon_prot=1) $(has bcawl0 beacon_prot=1) $(has bcawl3-1 beacon_prot=1)"
+conf_ok "beacon_prot Enterprise"
+{ net 1 a psk2 password1 5gl 1; printf 'beacon_prot=1\n'; } > "$T/r"
+w3ref "beacon_prot=1 refused with security psk2" "$T/r"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
