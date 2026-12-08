@@ -318,6 +318,22 @@
 #                                   start). [ZW-ETSI] one switch in this
 #                                   file (zwetsi5gh, 0 today) lets 5gh
 #                                   write it in ETSI too
+#     punct=0xHHHH                  5gl/5gh/6g with EHT, 80 MHz or wider:
+#                                   static preamble puncturing, hostapd
+#                                   punct_bitmap (bit 0 = the lowest
+#                                   20 MHz). Never the primary 20 MHz; at
+#                                   320 MHz never the primary 80 MHz (the
+#                                   firmware refuses it). Dropped with a
+#                                   warning when the channel/width in force
+#                                   cannot carry it, and with channel=auto
+#     mbssid=0|1                    6g: hostapd mbssid=1, the Multiple-BSSID
+#                                   set the firmware already beacons (the
+#                                   secondaries are nontransmitted BSSIDs of
+#                                   the anchor). Default 0. Written with 2+
+#                                   BSSs when each BSS's BSSID index is its
+#                                   rank, no station, no AP MLD link and no
+#                                   hidden network on the radio; else
+#                                   dropped with a warning. No EMA
 #     monitor=0|1                   1: the radio is a monitor, no BSS: its
 #                                   networks are not rendered there (they
 #                                   keep their slots) and the plan gets a
@@ -836,6 +852,8 @@ features() {
 	feature zwdfs 1
 	feature monitor 1
 	feature led 1
+	feature punct 1
+	feature mbssid 1
 	feature bssid 1
 	feature twt 0
 	feature wds 1
@@ -1088,6 +1106,26 @@ function vht160(ch) { return (ch >= 36 && ch <= 64) ? 50 : (ch >= 100 && ch <= 1
 # the centre channel index (80/160 MHz only)
 function chw5(w) { return w == 160 ? 2 : w == 80 ? 1 : 0 }
 function c5(ch, w) { return w == 160 ? vht160(ch) : vht80(ch) }
+# [WIFI7] a hex string (no 0x) as a number
+function hexval(h,    i, n) { n = 0; h = tolower(h); for (i = 1; i <= length(h); i++) n = n * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return n }
+# [WIFI7-PUNCT] why punct_bitmap pm cannot run on radio b, channel ch, width w
+# ("" when it can). The driver advertises puncturing on EHT radios; the
+# firmware (eht dissubchan) validates the bitmap against the chanspec and
+# refuses a puncture inside the PRIMARY 80 MHz of a 320 MHz channel (the
+# driver refuses that BSS, open-wifi WIFI7-PUNCT); cfg80211 refuses the
+# primary 20 and any pattern outside its table (802.11be 36.3.12.11)
+function punctwhy(b, ch, w, pm,    c, lo, sb, n) {
+	if (b == "2g") return "no puncturing on 2.4 GHz"
+	if (w < 80) return "puncturing needs 80 MHz or wider (the radio runs " w ")"
+	if (!(w == 320 || rbe[b])) return "puncturing is EHT: be=1 needed"
+	c = (b == "6g") ? c6(ch, w) : c5(ch, w)
+	if (!c) return "no " w " MHz block holds channel " ch
+	n = w / 20; lo = c - (w / 5) / 2 + 2; sb = (ch - lo) / 4
+	if (pm >= 2 ^ n) return sprintf("bitmap 0x%04x has bits above the %d subchannels of %d MHz", pm, n, w)
+	if (int(pm / 2 ^ sb) % 2) return sprintf("bitmap 0x%04x punctures the primary 20 MHz (subchannel %d)", pm, sb)
+	if (w == 320 && int(pm / 2 ^ (int(sb / 4) * 4)) % 16) return sprintf("bitmap 0x%04x punctures the primary 80 MHz of the 320 MHz channel (subchannels %d-%d): the firmware refuses it", pm, int(sb / 4) * 4, int(sb / 4) * 4 + 3)
+	return ""
+}
 # a 5 GHz radio whose channel block (at width w) holds a DFS (radar)
 # channel, 52-144: a DFS primary, or 160 MHz (36-64 holds 52-64)
 function dfs5(b, ch, w) { return (b == "5gl" || b == "5gh") && ((ch >= 52 && ch <= 144) || (w == 160 && vht160(ch) != 0)) }
@@ -1476,6 +1514,9 @@ cur == "r" {
 	else if (k == "zwdfs" && (v == "0" || v == "1")) rzw[cr] = v + 0
 	else if (k == "monitor" && (v == "0" || v == "1")) rmon[cr] = v + 0
 	else if (k == "led" && (v == "0" || v == "1")) rled[cr] = v + 0
+	# [WIFI7] punct=0xHHHH (hostapd punct_bitmap), mbssid=0|1 (6g, hostapd mbssid)
+	else if (k == "punct" && v ~ /^0x[0-9a-fA-F]{1,4}$/) rpunct[cr] = hexval(substr(v, 3))
+	else if (k == "mbssid" && (v == "0" || v == "1")) rmbs[cr] = v + 0
 	else err("radio " cr ": " k "=" v " refused")
 	next
 }
@@ -2191,6 +2232,35 @@ END {
 		if (acs) print "acs_num_scans=2" > hdr
 		# TWT responder: on by hostapd default; rtwt[] holds numbers
 		if (!rtwt[b]) print "he_twt_responder=0" > hdr
+		# [WIFI7-PUNCT] static preamble puncturing (hostapd punct_bitmap,
+		# bit 0 = the lowest 20 MHz): checked at the width in force, dropped
+		# with a warning when it cannot run (a stored bitmap must not keep
+		# the radio down after a channel or width change)
+		if (rpunct[b] && !acs) {
+			pw = punctwhy(b, ch, w, rpunct[b])
+			if (pw == "") print "punct_bitmap=" sprintf("0x%04x", rpunct[b]) > hdr
+			else warn("radio " b ": punct=" sprintf("0x%04x", rpunct[b]) " ignored: " pw)
+		} else if (rpunct[b]) warn("radio " b ": punct= ignored with channel=auto (the bitmap is tied to a channel)")
+		# [WIFI7-MBSSID] 6 GHz: hostapd describes the firmware Multiple-
+		# BSSID set (mbssid=1; open-wifi advertises it on the 6 GHz radio and
+		# checks the hostapd index against the firmware one: index = bsscfg =
+		# the BSS rank on the radio, its BSSID = the anchor + index, the
+		# default bssid() rule). Only when the BSSID index of every BSS is its
+		# rank, no station, no AP MLD link and no hidden network on the
+		# radio (hostapd refuses mbssid with ignore_broadcast_ssid). No EMA
+		if (rmbs[b]) {
+			mw = (b != "6g") ? "6 GHz only" : ista[b] ? "a station runs on the radio (its APs are not the anchor)" : ""
+			r = 0
+			for (k = 0; k < cap && mw == ""; k++) {
+				i = used[b, k]; if (i == "") continue
+				if (mlk[i]) mw = "an AP MLD link runs on the radio (the firmware runs no Multiple-BSSID set there)"
+				else if (hid[i]) mw = "network " net[i] " is hidden"
+				else if (mi[b, net[i]] != r) mw = "network " net[i] " has BSSID index " mi[b, net[i]] ", not its rank " r " (mac.6g=)"
+				r++
+			}
+			if (mw == "" && r > 1) print "mbssid=1" > hdr
+			else if (mw != "") warn("radio " b ": mbssid=1 ignored: " mw)
+		}
 		if (ccok && country != "") {
 			print "country_code=" country > hdr; print "ieee80211d=1" > hdr
 			if (b != "2g" && b != "6g") print "ieee80211h=1" > hdr
