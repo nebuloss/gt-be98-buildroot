@@ -2759,5 +2759,35 @@ for bad in wmm_be=1,4,10,0 wmm_be=3,11,10,0 wmm_be=3,4,16,0 wmm_be=3,4,10,65536 
 done
 check "-F: feature qos_map 1, feature wmm 1" "1 1" "$($SH "$G" -F | awk '$2 == "qos_map" { print $3 }') $($SH "$G" -F | awk '$2 == "wmm" { print $3 }')"
 
+# ---- [open-wifi AFC] 6 GHz power type (he_6ghz_reg_pwr_type), TPE values, AFC client ----
+check "-F: feature reg_pwr_type 1, feature afc 0 (GT_BE98_AFC=0) / 1 (GT_BE98_AFC=1)" "1 0 1" \
+	"$($SH "$G" -F | awk '$2 == "reg_pwr_type" { print $3 }') $(GT_BE98_AFC=0 $SH "$G" -F | awk '$2 == "afc" { print $3 }') $(GT_BE98_AFC=1 $SH "$G" -F | awk '$2 == "afc" { print $3 }')"
+net 1 a sae password1 "6g 5gh" 1 > "$T/af0"
+rm -f "$T/slots"; GT_BE98_AFC=0 gen "$T/af0" -c
+check "AFC: no key: 6g writes he_6ghz_reg_pwr_type=0 (LPI, not the hostapd VLP default), 5gh none" "0 yes no" \
+	"$? $(hdr_has bcawl2 he_6ghz_reg_pwr_type=0) $(grep -q '^he_6ghz_reg_pwr_type' "$T/o/hdr-bcawl1" && echo yes || echo no)"
+check "AFC: the single-BSS 6 GHz config carries it" 1 "$(grep -c '^he_6ghz_reg_pwr_type=0$' "$T/o/bss-bcawl2.conf")"
+{ printf 'radio=6g\nhe_6ghz_reg_pwr_type=2\nreg_def_cli_eirp_psd=-2\nreg_def_cli_eirp=36\nafcd_sock=/run/afcd.sock\n'; net 1 a sae password1 6g 1; } > "$T/af1"
+rm -f "$T/slots"; GT_BE98_AFC=0 gen "$T/af1" -c; rc=$?
+check "AFC: VLP + TPE values written, afc* ignored with a warning, never written (non-SP)" "0 yes yes yes 1 no" \
+	"$rc $(hdr_has bcawl2 he_6ghz_reg_pwr_type=2) $(hdr_has bcawl2 reg_def_cli_eirp_psd=-2) $(hdr_has bcawl2 reg_def_cli_eirp=36) $(grep -c 'warning: radio 6g: afcd_sock ignored: AFC is used only with he_6ghz_reg_pwr_type=1 or 4' "$T/err") $(grep -q '^afc' "$T/o/hdr-bcawl2" && echo yes || echo no)"
+conf_ok "AFC VLP"
+{ printf 'radio=6g\nhe_6ghz_reg_pwr_type=1\n'; net 1 a sae password1 6g 1; } > "$T/af2"
+rm -f "$T/slots"; GT_BE98_AFC=0 gen "$T/af2" -c; rc=$?
+check "AFC: SP without a hostapd AFC client: refused, named" "1 1" "$rc $(grep -c 'he_6ghz_reg_pwr_type=1 (standard power) refused: the OS hostapd has no AFC client' "$T/err")"
+rm -f "$T/slots"; GT_BE98_AFC=1 gen "$T/af2" -c; rc=$?
+check "AFC: SP with the client but no AFC config: refused, the missing keys named" "1 1" \
+	"$rc $(grep -c 'AFC needs afcd_sock afc_serial_number afc_cert_ids afc_linear_polygon|afc_radial_polygon' "$T/err")"
+{ printf 'radio=6g\nhe_6ghz_reg_pwr_type=4\nafcd_sock=/run/afcd.sock\nafc_serial_number=SN0001\nafc_cert_ids=US_47_CFR_PART_15_SUBPART_E:CID000\nafc_location_type=0\nafc_linear_polygon=-122.984157:37.425056\nafc_major_axis=100\nafc_minor_axis=50\nafc_orientation=70\nafc_height=3.0\nafc_height_type=AGL\nafc_freq_range=5925-6425,6525-6875\nafc_op_class=131,132,133,134,136,137\n'; net 1 a sae password1 6g 1; } > "$T/af3"
+rm -f "$T/slots"; GT_BE98_AFC=1 gen "$T/af3" -c; rc=$?
+check "AFC: Indoor SP with the client and a full AFC config: accepted, every key written as given" "0 yes yes yes yes yes yes" \
+	"$rc $(hdr_has bcawl2 he_6ghz_reg_pwr_type=4) $(hdr_has bcawl2 afcd_sock=/run/afcd.sock) $(hdr_has bcawl2 afc_cert_ids=US_47_CFR_PART_15_SUBPART_E:CID000) $(hdr_has bcawl2 afc_linear_polygon=-122.984157:37.425056) $(hdr_has bcawl2 afc_height=3.0) $(hdr_has bcawl2 afc_op_class=131,132,133,134,136,137)"
+for bad in 'he_6ghz_reg_pwr_type=5' 'reg_def_cli_eirp_psd=128' 'afc_location_type=3' 'afcd_sock=run/afcd' 'afc_height=3m' 'afc_serial_number=a b' 'afc_bogus=1'; do
+	{ printf 'radio=6g\n%s\n' "$bad"; net 1 a sae password1 6g 1; } > "$T/af4"
+	rm -f "$T/slots"; GT_BE98_AFC=1 gen "$T/af4" -c; check "AFC: $bad refused" 1 $?
+done
+{ printf 'radio=5gh\nhe_6ghz_reg_pwr_type=0\n'; net 1 a sae password1 5gh 1; } > "$T/af5"
+rm -f "$T/slots"; gen "$T/af5" -c; check "AFC: he_6ghz_reg_pwr_type on 5gh refused (6 GHz only)" "1 1" "$? $(grep -c 'radio 5gh: he_6ghz_reg_pwr_type / reg_\*_cli_\* / afc\* refused (6 GHz only)' "$T/err")"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

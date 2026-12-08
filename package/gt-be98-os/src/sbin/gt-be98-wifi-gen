@@ -388,6 +388,39 @@
 #                                   rank, no station, no AP MLD link and no
 #                                   hidden network on the radio; else
 #                                   dropped with a warning. No EMA
+#     he_6ghz_reg_pwr_type=0..4     6g: hostapd's 6 GHz regulatory power
+#                                   type (the HE Operation element's
+#                                   Regulatory Info): 0 indoor / low power
+#                                   (LPI, default), 1 standard power (SP,
+#                                   AFC), 2 very low power (VLP), 3 indoor
+#                                   enabled, 4 indoor standard power. Always
+#                                   written on 6g (hostapd's own default is
+#                                   VLP; the Wi-Fi driver programs the
+#                                   firmware with hostapd's value, open-wifi
+#                                   docs/AFC-6GHZ.md). 1 and 4 need AFC
+#                                   (below): refused without it
+#     reg_def_cli_eirp_psd=N        6g: hostapd's Transmit Power Envelope
+#     reg_sub_cli_eirp_psd=N        values (-128..127, 0.5 dB units: default
+#     reg_def_cli_eirp=N            client PSD dBm/MHz, subordinate client
+#                                   PSD, default client EIRP dBm); absent =
+#                                   hostapd's own. With AFC hostapd uses the
+#                                   AFC response instead
+#     afcd_sock=PATH                6g AFC (standard power): hostapd's AFC
+#     afc_request_version=V         client (CONFIG_AFC), keys and values as
+#     afc_serial_number=S           hostapd.conf. The AFC daemon at afcd_sock
+#     afc_cert_ids=RULE:ID[,..]     is the operator's (relays to a certified
+#     afc_location_type=0|1|2       AFC system; none ships). Written only with
+#     afc_linear_polygon=LON:LAT,.. he_6ghz_reg_pwr_type=1|4, which needs
+#     afc_radial_polygon=LEN:ANG,.. afcd_sock, afc_serial_number,
+#     afc_major_axis=M              afc_cert_ids and a location
+#     afc_minor_axis=M              (afc_linear_polygon or
+#     afc_orientation=DEG           afc_radial_polygon), and a hostapd built
+#     afc_height=M                  with CONFIG_AFC (-F feature afc 1:
+#     afc_height_type=AGL|AMSL      BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AFC).
+#     afc_vertical_tolerance=M      Otherwise refused (SP type) or ignored
+#     afc_min_power=DBM             with a warning (afc_* with another type:
+#     afc_freq_range=LO-HI[,..]     a hostapd without CONFIG_AFC refuses the
+#     afc_op_class=N[,..]           whole config on an afc_* key)
 #     monitor=0|1                   1: the radio is a monitor, no BSS: its
 #                                   networks are not rendered there (they
 #                                   keep their slots) and the plan gets a
@@ -1146,6 +1179,15 @@ MLOMEM=2
 # address table has 3 entries (mld_unit 0..2, open-wifi bca_cfg80211_iface.c).
 # ONE constant: lower it here if the firmware RE says fewer MLDs can run at once
 MLDMAX=3
+# [open-wifi AFC] 1 when the OS hostapd carries the AFC client (CONFIG_AFC:
+# BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AFC): its binary knows the afcd_sock key.
+# (GT_BE98_AFC: the offline test harness only)
+AFCCAP=${GT_BE98_AFC:-}
+afc_cap() {
+	case "$AFCCAP" in 0|1) echo "$AFCCAP"; return ;; esac
+	h=$(command -v hostapd 2>/dev/null)
+	if [ -n "$h" ] && grep -q afcd_sock "$h" 2>/dev/null; then echo 1; else echo 0; fi
+}
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
 NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD='' STABAND='' STAMLO=0
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
@@ -1257,6 +1299,8 @@ features() {
 	echo "feature dtim_period 1"
 	echo "feature steer $KV"
 	echo "feature ft $FT"
+	echo "feature reg_pwr_type 1"
+	echo "feature afc $(afc_cap)"
 }
 while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:G:Y:W o; do
 	case $o in
@@ -1311,7 +1355,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -1369,6 +1413,15 @@ function dfsetsi(c) { return c != "US" && c != "JP" }
 # a start whose channel is not available needs an AVAILABLE temp channel, and
 # every 5gh channel is DFS in ETSI, so a cold boot fails the radio setup).
 function zwetsi5gh() { return 0 }
+# [AFC] a hostapd AFC value: one token, the characters of the hostapd.conf examples
+function afcval(k, v) {
+	if (v == "" || length(v) > 512 || v !~ /^[-A-Za-z0-9_.:,\/+]+$/) return 0
+	if (k == "afc_location_type") return v ~ /^[012]$/
+	if (k == "afcd_sock") return v ~ /^\//
+	if (k ~ /^afc_(major_axis|minor_axis|orientation|min_power|vertical_tolerance)$/) return v ~ /^-?[0-9]+$/
+	if (k == "afc_height") return v ~ /^-?[0-9]+(\.[0-9]+)?$/
+	return 1
+}
 # [MLO] the plain primary of an MLD link radio (6g, 5gh; design note open-wifi
 # docs/MLO-PROD2-2026-11-24.md 19, rule 2: the first BSS of the radio config is
 # a plain BSS, the MLD link a later bss=mld0). "hidden" (decision (c), the
@@ -2018,6 +2071,13 @@ cur == "r" {
 	# [QOS] EDCA: wmm_<ac> (advertised, hostapd wmm_ac_*), txq_<ac> (own, tx_queue_*)
 	else if (k ~ /^wmm_(be|bk|vi|vo)$/ && wmmok(v)) rwmm[cr, substr(k, 5)] = v
 	else if (k ~ /^txq_(be|bk|vi|vo)$/ && txqok(v)) rtxq[cr, substr(k, 5)] = v
+	# [AFC] 6 GHz power type / TPE values / hostapd AFC client keys (checked in END)
+	else if (k == "he_6ghz_reg_pwr_type" && v ~ /^[0-4]$/) rpwr[cr] = v + 0
+	else if (k ~ /^reg_(def_cli_eirp_psd|sub_cli_eirp_psd|def_cli_eirp)$/ && v ~ /^-?[0-9]+$/ && v + 0 >= -128 && v + 0 <= 127) rtpe[cr, k] = v + 0
+	else if (k ~ /^(afcd_sock|afc_(request_version|serial_number|cert_ids|location_type|linear_polygon|radial_polygon|major_axis|minor_axis|orientation|height|height_type|vertical_tolerance|min_power|freq_range|op_class))$/ && afcval(k, v)) {
+		if (!((cr, k) in rafc)) rafck[cr] = rafck[cr] " " k
+		rafc[cr, k] = v
+	}
 	else err("radio " cr ": " k "=" v " refused")
 	next
 }
@@ -2453,6 +2513,25 @@ END {
 		else if (rzw[b] && dfsetsi(country) && !(b == "5gh" && zwetsi5gh())) {
 			warn("radio " b ": zwdfs=1 ignored: zero-wait DFS (background CAC) is not offered in country " country " (an ETSI DFS region: US and JP only), enable_background_radar is not written")
 			rzw[b] = 0
+		}
+		# [open-wifi AFC] the 6 GHz power type and the AFC client
+		if (b != "6g" && ((b in rpwr) || rafck[b] != "" || ((b, "reg_def_cli_eirp_psd") in rtpe) || ((b, "reg_sub_cli_eirp_psd") in rtpe) || ((b, "reg_def_cli_eirp") in rtpe)))
+			err("radio " b ": he_6ghz_reg_pwr_type / reg_*_cli_* / afc* refused (6 GHz only)")
+		if (b == "6g") {
+			if (!(b in rpwr)) rpwr[b] = 0
+			rsp = rpwr[b] == 1 || rpwr[b] == 4
+			if (rsp && !afccap) err("radio 6g: he_6ghz_reg_pwr_type=" rpwr[b] " (standard power) refused: the OS hostapd has no AFC client (CONFIG_AFC, -F feature afc 0); without it hostapd would start a standard-power AP with no AFC response")
+			else if (rsp) {
+				afcmiss = ""
+				if (!((b, "afcd_sock") in rafc)) afcmiss = afcmiss " afcd_sock"
+				if (!((b, "afc_serial_number") in rafc)) afcmiss = afcmiss " afc_serial_number"
+				if (!((b, "afc_cert_ids") in rafc)) afcmiss = afcmiss " afc_cert_ids"
+				if (!((b, "afc_linear_polygon") in rafc) && !((b, "afc_radial_polygon") in rafc)) afcmiss = afcmiss " afc_linear_polygon|afc_radial_polygon"
+				if (afcmiss != "") err("radio 6g: he_6ghz_reg_pwr_type=" rpwr[b] " (standard power) refused: AFC needs" afcmiss)
+			} else if (rafck[b] != "") {
+				warn("radio 6g:" rafck[b] " ignored: AFC is used only with he_6ghz_reg_pwr_type=1 or 4 (standard power)")
+				delete rafck[b]
+			}
 		}
 		if (!(b in rtwt)) rtwt[b] = 1
 		if (!(b in rled)) rled[b] = 1
@@ -2969,6 +3048,14 @@ END {
 				print "tx_queue_data" n "_aifs=" t[1] > hdr; print "tx_queue_data" n "_cwmin=" t[2] > hdr
 				print "tx_queue_data" n "_cwmax=" t[3] > hdr; print "tx_queue_data" n "_burst=" t[4] > hdr
 			}
+		}
+		# [open-wifi AFC] 6 GHz power type (always: the hostapd default is VLP), TPE values, AFC client
+		if (b == "6g") {
+			print "he_6ghz_reg_pwr_type=" rpwr[b] > hdr
+			split("reg_def_cli_eirp_psd reg_sub_cli_eirp_psd reg_def_cli_eirp", tpek, " ")
+			for (tj = 1; tj <= 3; tj++) if ((b, tpek[tj]) in rtpe) print tpek[tj] "=" rtpe[b, tpek[tj]] > hdr
+			nak = split(rafck[b], afck, " ")
+			for (tj = 1; tj <= nak; tj++) print afck[tj] "=" rafc[b, afck[tj]] > hdr
 		}
 		close(hdr)
 		# the first BSS (interface= of the radio config): slot 0, else the

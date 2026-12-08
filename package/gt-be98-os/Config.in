@@ -114,4 +114,17 @@ config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_OCV
 	  from the channel the driver reports. Nothing changes unless a
 	  config sets ocv=1 (the generator's network key ocv=1).
 
+config BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AFC
+	bool "hostapd: AFC client (6 GHz standard power)"
+	depends on BR2_PACKAGE_HOSTAPD
+	help
+	  Build Buildroot's hostapd with CONFIG_AFC (src/ap/afc.c), which
+	  Buildroot's hostapd package has no option for: the client of an
+	  AFC daemon (afcd_sock=) that hostapd asks before starting a
+	  6 GHz standard-power AP (he_6ghz_reg_pwr_type=1 or 4). No AFC
+	  daemon ships: the operator provides one that relays to a
+	  certified AFC system. gt-be98-wifi-gen offers standard power
+	  only with this option (-F feature afc). Off: 6 GHz runs low
+	  power indoor. See open-wifi docs/AFC-6GHZ.md.
+
 endif
