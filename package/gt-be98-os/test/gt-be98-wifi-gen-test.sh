@@ -2823,5 +2823,40 @@ for bad in mscs=2 mscs=yes mscs=; do
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
 
+# ---- [RATES] no_11b / supported_rates / basic_rates / beacon_rate / min_rssi (per network) ----
+rl() { grep -E '^(supported_rates|basic_rates|beacon_rate)=' "$T/o/sec-$1" | tr '\n' '|'; }
+{ net 1 a sae password1 "2g 5gl" 1; printf 'no_11b=1\n'; } > "$T/ra1"
+rm -f "$T/slots"; gen "$T/ra1"; check "no_11b=1: accepted" 0 $?
+check "no_11b=1 -> OFDM only + basic 6/12/24 on 2.4 GHz, nothing on 5 GHz" \
+	"supported_rates=60 90 120 180 240 360 480 540|basic_rates=60 120 240|#" "$(rl bcawl3)#$(rl bcawl0)"
+conf_ok "no_11b=1"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'supported_rates=10,20,60,120,240\nbasic_rates=10,60\nbeacon_rate=10\n'; } > "$T/ra2"
+rm -f "$T/slots"; gen "$T/ra2"; check "supported/basic/beacon_rate: accepted" 0 $?
+check "per band: 11b kept on 2.4 GHz, dropped on 5 GHz; beacon_rate 1 Mbit/s on 2.4 only" \
+	"supported_rates=10 20 60 120 240|basic_rates=10 60|beacon_rate=10|#supported_rates=60 120 240|basic_rates=60|" "$(rl bcawl3)#$(rl bcawl0)"
+check "beacon_rate not a 5 GHz rate: a warning" "1" "$(grep -c 'network 1 on 5gl: beacon_rate=10 is not one of its rates: skipped' "$T/err")"
+conf_ok "supported/basic/beacon_rate"
+{ net 1 a sae password1 "2g" 1; printf 'supported_rates=60,90,120\n'; } > "$T/ra3"
+rm -f "$T/slots"; gen "$T/ra3"
+check "2.4 GHz OFDM-only supported, no basic given: basic 6/12 (the 11g default 11b basics are not there)" \
+	"supported_rates=60 90 120|basic_rates=60 120|" "$(rl bcawl3)"
+conf_ok "OFDM-only 2.4 GHz"
+{ net 1 a sae password1 "5gl" 1; printf 'supported_rates=10,20\n'; } > "$T/ra4"
+rm -f "$T/slots"; gen "$T/ra4"
+check "only 11b rates on 5 GHz: left to hostapd, a warning" "0 1" \
+	"$(rl bcawl0 | wc -c | tr -d ' ') $(grep -c 'network 1 on 5gl: no basic rate among its supported rates' "$T/err")"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'min_rssi=-75\n'; net 2 b sae password2 "5gl" 2; } > "$T/ra5"
+rm -f "$T/slots"; gen "$T/ra5"; check "min_rssi=-75: accepted" 0 $?
+check "min_rssi -> a minrssi plan line per BSS of the network only" "minrssi bcawl3 -75|minrssi bcawl0 -75|" \
+	"$(awk '$1 == "minrssi"' "$T/o/plan" | tr '\n' '|')"
+check "min_rssi writes no hostapd rssi_reject_assoc_rssi" "0" "$(cat "$T"/o/sec-* "$T"/o/hdr-* | grep -c rssi_reject)"
+{ net 1 a sae password1 "5gl" 1; printf 'min_rssi=0\n'; } > "$T/ra6"
+rm -f "$T/slots"; gen "$T/ra6"; check "min_rssi=0: no plan line" "0 0" "$? $(grep -c '^minrssi' "$T/o/plan")"
+for bad in no_11b=2 supported_rates=11 supported_rates= basic_rates=60,60 beacon_rate=65 min_rssi=-30 min_rssi=-101 min_rssi=75; do
+	{ net 1 a sae password1 5gl 1; printf '%s\n' "$bad"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature rates 1" "1" "$($SH "$G" -F | awk '$2 == "rates" { print $3 }')"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

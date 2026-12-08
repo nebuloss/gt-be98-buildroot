@@ -761,6 +761,42 @@
 #                                   driver only until tested (a shipped
 #                                   driver logs it and leaves it off).
 #                                   Default 0
+#     no_11b=0|1                    1: no 802.11b (DSSS/CCK 1, 2, 5.5, 11
+#                                   Mbit/s) rates on the network's 2.4 GHz
+#                                   BSS: hostapd supported_rates = the
+#                                   OFDM rates, basic_rates 6 12 24 (unless
+#                                   given below). Nothing on 5/6 GHz (no
+#                                   11b there). Default 0
+#     supported_rates=R,R,...       the legacy rates the BSSes offer, in
+#     basic_rates=R,R,...           100 kbit/s (hostapd's unit and keys):
+#                                   10 20 55 110 (11b, 2.4 GHz only) 60 90
+#                                   120 180 240 360 480 540; basic = the
+#                                   rates every client must support (the
+#                                   lowest basic rate is the management
+#                                   frame rate). Per BSS, each band keeps
+#                                   the rates it has (no 11b on 5/6 GHz);
+#                                   a band left with no basic rate among
+#                                   its supported ones keeps hostapd's
+#                                   defaults (a warning). open-wifi carries
+#                                   them to the firmware, which composes
+#                                   the beacon's rate elements itself, and
+#                                   reads them back (RATES)
+#     beacon_rate=R                 the beacon rate, 100 kbit/s (legacy,
+#                                   hostapd's key): written on each band
+#                                   that offers that rate, skipped (a
+#                                   warning) on one that does not
+#     min_rssi=DBM                  -100..-40: the firmware refuses the
+#                                   association of a client heard below
+#                                   DBM dBm on each BSS of the network
+#                                   (plan line "minrssi <ifname> <dBm>";
+#                                   the service sends it to open-wifi, a
+#                                   vendor command). 0 = off (default).
+#                                   hostapd's rssi_reject_assoc_rssi is
+#                                   radio-wide and never sees a firmware-
+#                                   handled association: not used. No kick
+#                                   of an associated client that fades
+#                                   (the steering daemon's assist is a BSS
+#                                   transition request, kv=1 steer=1)
 #     twt=0|1                       network level: refused (-F: feature
 #                                   twt 0). TWT is radio-wide in hostapd
 #                                   (radio twt=, feature twt_responder)
@@ -1156,6 +1192,8 @@
 #   rate <ifname> <down> <up>                  (a BSS of a network with rate_down/
 #                                               rate_up/rate_sta; kbit/s, 0 = none)
 #   ratesta <ifname> <mac> <down> <up>         (each rate_sta of that network, per BSS)
+#   minrssi <ifname> <dBm>                     (a BSS of a network with min_rssi;
+#                                               gt-be98-wifi minrssi_apply)
 #   skipped <id>                               (-S: a network left out, see -S)
 #   park <band> <dev> <ifname> <id>            (a scheduled-off network kept as
 #                                               its radio's anchor: the service
@@ -1315,6 +1353,7 @@ features() {
 	feature qos_map 1
 	feature wmm 1
 	feature mscs 1
+	feature rates 1
 	EOF
 	echo "feature mlo $(mlo_cap)"
 	echo "feature mlo_2g $(mlo2g_cap)"
@@ -1605,6 +1644,49 @@ function ratesta(s,    p, o) {
 	RMAC = tolower(p[1]); RD = p[2] + 0; RU = p[3] + 0
 	return 1
 }
+# [RATES] the legacy rates, 100 kbit/s: RCCK 11b (2.4 GHz only), ROFDM all bands
+function rlistok(v,    t, n, j, seen) {
+	n = split(v, t, ",")
+	if (n < 1 || n > 12) return 0
+	for (j = 1; j <= n; j++) { if (!(t[j] in RALL) || (t[j] in seen)) return 0; seen[t[j]] = 1 }
+	return 1
+}
+# list L (comma) kept to the rates of band B (no 11b on 5/6 GHz, nor with no11b), space-separated
+function rfilt(l, b, no11b,    t, n, j, o) {
+	n = split(l, t, ","); o = ""
+	for (j = 1; j <= n; j++)
+		if ((t[j] in ROFDM) || (b == "2g" && !no11b && (t[j] in RCCK))) o = o (o == "" ? "" : " ") t[j]
+	return o
+}
+# 1 when a rate of space list A is in space list S
+function rmeet(a, s,    t, u, n, j, in_s) {
+	n = split(s, u, " "); for (j = 1; j <= n; j++) in_s[u[j]] = 1
+	n = split(a, t, " "); for (j = 1; j <= n; j++) if (t[j] in in_s) return 1
+	return 0
+}
+# the supported_rates / basic_rates / beacon_rate lines of network i on band b (header no_11b=)
+function ratelines(i, b, f,    nb, sup, bas, esup, ebas, nm) {
+	nb = (b == "2g" && n11b[i])
+	sup = (srate[i] != "") ? rfilt(srate[i], b, nb) : (nb ? "60 90 120 180 240 360 480 540" : "")
+	bas = (brate[i] != "") ? rfilt(brate[i], b, nb) : ""
+	esup = (sup != "") ? sup : (b == "2g" ? "10 20 55 110 60 90 120 180 240 360 480 540" : "60 90 120 180 240 360 480 540")
+	ebas = (bas != "") ? bas : (b == "2g" && !nb ? "10 20 55 110" : "60 120 240")
+	# the 11g default basic set of hostapd is all 11b: none of it is in an OFDM-only set
+	if (bas == "" && !rmeet(ebas, esup)) ebas = "60 120 240"
+	nm = (bh[i] ? "backhaul" : "network " net[i]) " on " b
+	if ((srate[i] != "" && sup == "") || !rmeet(ebas, esup)) {
+		warn(nm ": no basic rate among its supported rates: supported_rates / basic_rates left to hostapd")
+		sup = ""; esup = (b == "2g" ? "10 20 55 110 60 90 120 180 240 360 480 540" : "60 90 120 180 240 360 480 540")
+		ebas = ""
+	} else {
+		if (sup != "") print "supported_rates=" sup > f
+		if (bas != "" || ebas != (b == "2g" ? "10 20 55 110" : "60 120 240")) print "basic_rates=" ebas > f
+	}
+	if (bcnr[i] != "") {
+		if (rmeet(bcnr[i], esup)) print "beacon_rate=" bcnr[i] > f
+		else warn(nm ": beacon_rate=" bcnr[i] " is not one of its rates: skipped")
+	}
+}
 function rateok(v) { return isnum(v) && (v + 0 == 0 || (v + 0 >= 64 && v + 0 <= 10000000)) }
 function chans(b, ch) {
 	if (b == "2g") return isnum(ch) && ch >= 1 && ch <= 13
@@ -1887,6 +1969,9 @@ function ssidline(s,    i, h) {
 }
 BEGIN {
 	nbands = split("2g 5gl 5gh 6g", BANDS, " ")
+	# [RATES] the legacy rates, 100 kbit/s (header supported_rates=)
+	n = split("10 20 55 110", t, " "); for (i = 1; i <= n; i++) { RCCK[t[i]] = 1; RALL[t[i]] = 1 }
+	n = split("60 90 120 180 240 360 480 540", t, " "); for (i = 1; i <= n; i++) { ROFDM[t[i]] = 1; RALL[t[i]] = 1 }
 	for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
 	n = split(devlist, t, " ")
 	for (i = 1; i <= n; i++) {
@@ -1985,6 +2070,7 @@ function newnet(v) {
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
+	n11b[ci] = 0; srate[ci] = ""; brate[ci] = ""; bcnr[ci] = ""; mrssi[ci] = 0
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
 }
 k == "network" {
@@ -2162,6 +2248,13 @@ cur == "n" {
 	else if (k == "qos_map" && qmapok(v)) qmap[ci] = v
 	# [MSCS] mirrored stream classification: hostapd ext_capa bit 85, the driver enables it
 	else if (k == "mscs" && (v == "0" || v == "1")) mscs[ci] = v + 0
+	# [RATES] legacy rate hygiene (header no_11b=); rendered per band
+	else if (k == "no_11b" && (v == "0" || v == "1")) n11b[ci] = v + 0
+	else if (k == "supported_rates" && rlistok(v)) srate[ci] = v
+	else if (k == "basic_rates" && rlistok(v)) brate[ci] = v
+	else if (k == "beacon_rate" && (v == "" || (v in RALL))) bcnr[ci] = v
+	else if (k == "min_rssi" && isnum(v) && (v + 0 == 0)) mrssi[ci] = 0
+	else if (k == "min_rssi" && v ~ /^-[0-9]+$/ && v + 0 >= -100 && v + 0 <= -40) mrssi[ci] = v + 0
 	else if (k == "schedule" && (v == "" || schedok(v))) nsch[ci] = v
 	else if (k == "schedule_default" && (v == "on" || v == "off")) nsdef[ci] = v
 	else if (k == "airtime_weight" && isnum(v) && v + 0 >= 1 && v + 0 <= 1000) aw[ci] = v + 0
@@ -2181,7 +2274,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|no_11b|supported_rates|basic_rates|beacon_rate|min_rssi|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2442,6 +2535,8 @@ END {
 			sec[ci] = sec[mx]; pass[ci] = pass[mx]; ssid[ci] = ssid[mx]
 			rs[ci] = rs[mx]; rp[ci] = rp[mx]; rk[ci] = rk[mx]; as[ci] = as[mx]; ap[ci] = ap[mx]; ak[ci] = ak[mx]
 			vlan[ci] = vlan[mx]; nbr[ci] = nbr[mx]; iso[ci] = iso[mx]; maxc[ci] = maxc[mx]
+			# [RATES] the MLD links keep the legacy rate hygiene of the network
+			n11b[ci] = n11b[mx]; srate[ci] = srate[mx]; brate[ci] = brate[mx]; bcnr[ci] = bcnr[mx]; mrssi[ci] = mrssi[mx]
 			wds[ci] = wds[mx]	# [mlo-4addr] 4-address clients on the MLD too (header wds=)
 			nb[ci] = 2 + mlk3[k]; hasb[ci, "6g"] = 1; hasb[ci, "5gh"] = 1
 			if (mlk3[k]) hasb[ci, "2g"] = 1
@@ -3157,6 +3252,8 @@ END {
 			# [MSCS] Extended Capabilities bit 85 (octet 10, 0x20): open-wifi enables MSCS on a BSS whose
 			# element carries it (the firmware composes the element on the air; hostapd has no MSCS key)
 			if (mscs[i]) print "ext_capa=0000000000000000000020" > f
+			# [RATES] the legacy rate sets and beacon rate of this band (header no_11b=)
+			ratelines(i, b, f)
 			# 4-address clients: their AP_VLAN into the network bridge
 			if (wds[i] && !bh[i]) { print "multi_ap=3" > f; print "wds_sta=1" > f; print "wds_bridge=" br > f }
 			if (maxc[i] != "") print "max_num_sta=" maxc[i] > f
@@ -3318,6 +3415,8 @@ END {
 				print "rate " ifn " " (rdn[i] + 0) " " (rup[i] + 0) > plan
 				for (rj = 1; rj <= nrs[i]; rj++) print "ratesta " ifn " " rs[i, rj] > plan
 			}
+			# [RATES] the association RSSI floor of the firmware (gt-be98-wifi minrssi_apply)
+			if (mrssi[i]) print "minrssi " ifn " " mrssi[i] > plan
 			if ((b, id) in park) print "park " b " " d " " ifn " " id > plan
 			onradio[id] = 1
 			# an MLO network is on the air through its MLD links (its bridge,

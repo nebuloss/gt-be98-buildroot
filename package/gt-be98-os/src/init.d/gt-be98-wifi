@@ -278,6 +278,13 @@
 # netdev whose record matches and whose qdiscs are still there is left
 # alone, one hostapd re-created (qdiscs gone) or whose lines changed is
 # set again, and a netdev no longer listed is cleared. Stop clears them all.
+# Minimum association RSSI (network min_rssi, gt-be98-wifi-gen; plan line
+# "minrssi <ifname> <dBm>"): sent to open-wifi on each BSS netdev once its BSS
+# runs (iw vendor send, Broadcom OUI 0x001018, subcommand 0x4604, one signed
+# byte; the driver sets the firmware's assoc_rssi_th on that BSS and keeps it
+# across a restart of the BSS). Recorded in $STATE/minrssi/<ifname>; a BSS
+# whose network dropped min_rssi is sent 0 (off); stop sends 0 to them all.
+# A driver without the command (the 4.19 build) leaves it off: a warning.
 # Firmware: /lib/firmware/brcm/bca (gt-be98-vendor-firmware).
 # shellcheck disable=SC2034 # read by openrc-run
 description="Open Wi-Fi driver + hostapd (optional)"
@@ -632,6 +639,42 @@ rate_apply() {
 		fi
 	done
 	return $rc
+}
+
+# ---- minimum association RSSI (header; plan: minrssi) ----
+
+# send dBm $2 (0 = off) to the driver of BSS netdev $1 (one signed byte)
+minrssi_send() { iw dev "$1" vendor send 0x001018 0x4604 "$(printf '0x%02x' $(( ($2 + 256) % 256 )))" > /dev/null 2>&1; }
+
+minrssi_apply() {
+	local i w h
+	mkdir -p "$STATE/minrssi"
+	for i in $(awk '$1 == "bss" { print $3 }' "$STATE/gen/plan" 2>/dev/null) $(ls "$STATE/minrssi" 2>/dev/null); do
+		[ -e "$SYSNET/$i" ] || { rm -f "$STATE/minrssi/$i"; continue; }
+		w=$(awk -v i="$i" '$1 == "minrssi" && $2 == i { print $3; exit }' "$STATE/gen/plan" 2>/dev/null)
+		w=${w:-0}; h=0
+		[ -f "$STATE/minrssi/$i" ] && read -r h < "$STATE/minrssi/$i"
+		[ "$w" = "$h" ] && continue
+		ebegin "Minimum association RSSI on $i: $( [ "$w" = 0 ] && echo off || echo "$w dBm")"
+		if minrssi_send "$i" "$w"; then
+			if [ "$w" = 0 ]; then rm -f "$STATE/minrssi/$i"; else echo "$w" > "$STATE/minrssi/$i"; fi
+			eend 0
+		else
+			eend 0; ewarn "$i: the driver refused the minimum RSSI (no open-wifi vendor command 0x4604?): left off"
+		fi
+	done
+	return 0
+}
+
+minrssi_stop() {
+	local i
+	for i in "$STATE"/minrssi/*; do
+		[ -f "$i" ] || continue
+		i=${i##*/}
+		[ -e "$SYSNET/$i" ] && minrssi_send "$i" 0
+		rm -f "$STATE/minrssi/$i"
+	done
+	return 0
 }
 
 # every limit this service set (stop)
@@ -2227,6 +2270,7 @@ apply_hostapd() {
 	isolate_ports "$brs"
 	mcast_ports "$brs"
 	rate_apply || rc=1
+	minrssi_apply
 	# virtual interfaces, VLANs and bridges no longer listed, now that no BSS
 	# uses them
 	vif_prune "${STA_FIRSTS:-}"
@@ -2541,6 +2585,7 @@ stop_hostapd() {
 	local d
 	stop_legacy
 	rate_stop
+	minrssi_stop
 	hap_daemon_stop
 	mesh_stop
 	# the stations after the APs, then their routing and interfaces
