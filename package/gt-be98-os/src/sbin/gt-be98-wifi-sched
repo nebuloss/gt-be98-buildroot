@@ -16,9 +16,11 @@
 #                              daemon gt-be98-wifi starts and stops)
 #
 # Without a synchronised clock (no RTC on the board: the time is wrong until
-# NTP answers) the schedules are not applied: every scheduled network and
-# radio runs, and gt-be98-wifi logs it. A schedule needs a clock that can be
-# trusted; failing closed would leave a box without NTP without Wi-Fi.
+# NTP answers) the schedules are not applied: each scheduled network and
+# radio takes its schedule_default (on unless set off: a kids' network may
+# stay off until the time is known), and gt-be98-wifi logs it. On is the
+# default because failing closed would leave a box without NTP without
+# Wi-Fi.
 #
 # Settings (parsed, not sourced; /etc/conf.d/gt-be98-wifi-ap wins over
 # /etc/conf.d/gt-be98-wifi):

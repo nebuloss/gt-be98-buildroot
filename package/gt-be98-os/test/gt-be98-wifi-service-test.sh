@@ -55,8 +55,8 @@ case " $* " in *" -a "*)
 	sh "$FAKE/bin/fakeproc" hostapd_cli-mesh > /dev/null 2>&1 < /dev/null & echo $! > "$pf"
 	exit 0 ;;
 esac
-ifn=
-while [ $# -gt 0 ]; do case $1 in -i) ifn=$2; shift 2 ;; -p) shift 2 ;; raw) shift; break ;; *) break ;; esac; done
+ifn= raw=
+while [ $# -gt 0 ]; do case $1 in -i) ifn=$2; shift 2 ;; -p) shift 2 ;; raw) raw=1; shift; break ;; *) break ;; esac; done
 S=$FAKE/hapd
 p=$(cat "$FAKE/run/hostapd-wifi.pid" 2>/dev/null)
 [ -n "$p" ] && kill -0 "$p" 2>/dev/null || { echo "Failed to connect to hostapd"; exit 255; }
@@ -66,6 +66,18 @@ touch "$S"
 if [ "${1:-}" = status ]; then
 	tr ' ' '\n' < "$S" | grep -qx "$ifn" || exit 1
 	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"; exit 0
+fi
+# [wifisched] a BSS's own commands (park): list_sta answers $FAKE/sta-<ifname>;
+# the others are logged "<ifname> CMD ..." and answer OK (STOP_AP: FAIL when
+# $FAKE/stopped-<ifname> says it is not beaconing, as cfg80211 answers)
+if [ -z "$raw" ] && [ -n "$ifn" ]; then
+	tr ' ' '\n' < "$S" | grep -qx "$ifn" || { echo FAIL; exit 0; }
+	case "$1" in
+	list_sta) cat "$FAKE/sta-$ifn" 2>/dev/null; exit 0 ;;
+	STOP_AP) echo "$ifn $*" >> "$FAKE/cmds"; [ -f "$FAKE/stopped-$ifn" ] && { echo FAIL; exit 0; }; touch "$FAKE/stopped-$ifn"; echo OK; exit 0 ;;
+	UPDATE_BEACON) echo "$ifn $*" >> "$FAKE/cmds"; rm -f "$FAKE/stopped-$ifn"; echo OK; exit 0 ;;
+	*) echo "$ifn $*" >> "$FAKE/cmds"; echo OK; exit 0 ;;
+	esac
 fi
 case "$1" in PING|INTERFACES) ;; *) echo "$*" >> "$FAKE/cmds"; echo "hapd $*" >> "$FAKE/seq" ;; esac
 if [ -f "$FAKE/fail" ] && echo "$*" | grep -q -f "$FAKE/fail"; then echo FAIL; exit 0; fi
@@ -382,7 +394,37 @@ check "schedule, Mon 08:00: office's BSS added back alone" "0 ADD bss_config=phy
 rm -f "$T/now"; echo '6 09:00' > "$T/now.x"; apply
 check "schedule, clock not synchronised: every network runs, warned" "0 - net 2 on yes" \
 	"$rc -$cmds $(cat "$G/sched") $(grep -q 'schedules are not applied' "$T/out" && echo yes || echo no)"
-: > "$T/nets"; apply; WIFI_SCHED=/nonexistent
+: > "$T/nets"; apply
+
+# 15b. [wifisched] the radio's FIRST BSS scheduled off while another runs:
+# PARKED (its stations deauthenticated, STOP_AP), never removed (a REMOVE of
+# a first BSS is the whole radio); on again: UPDATE_BEACON + REKEY_GTK
+pk() { apply; : > "$T/cmds"; ( park_apply ) >> "$T/out" 2>&1; pcmds=$(cat "$T/cmds" | tr '\n' '|'); }
+{ net 2 office sae password2 2g 2; printf 'schedule=weekdays@08:00-18:00\n'; net 1 always sae password1 2g 1; } > "$T/nets"
+rm -f "$T/slots" "$T/run/gt-be98-wifi/parked" "$T"/stopped-*
+echo '1 09:00' > "$T/now"; pk
+check "park, Mon 09:00: office is the anchor, both run, nothing parked" "0 phy3 bcawl3 bcawl3-1|" "$rc $(hapd)|$pcmds"
+echo 'aa:bb:cc:00:00:01' > "$T/sta-bcawl3"
+echo '6 09:00' > "$T/now"; pk
+check "park, Sat 09:00: no radio change (no REMOVE/ADD), the plan parks bcawl3" "0 - phy3 bcawl3 bcawl3-1 park 2g bcawl3 bcawl3 2" \
+	"$rc -$cmds $(hapd) $(grep '^park ' "$G/plan")"
+check "park, Sat 09:00: its client deauthenticated, then STOP_AP" "bcawl3 deauthenticate aa:bb:cc:00:00:01 reason=3|bcawl3 STOP_AP|" "$pcmds"
+check "park, Sat: parked state + office's slot 0 kept" "bcawl3 |2g 0 2" "$(cat "$T/run/gt-be98-wifi/parked")|$(grep '^2g 0 ' "$T/slots" | cut -d' ' -f1-3)"
+rm -f "$T/sta-bcawl3"; pk
+check "park, a second apply: parked again (idempotent: STOP_AP answers FAIL, harmless)" "0 -|bcawl3 STOP_AP|" "$rc -$cmds|$pcmds"
+echo '1 08:00' > "$T/now"; pk
+check "park, Mon 08:00: started again alone (UPDATE_BEACON + REKEY_GTK), no radio change" "0 -|bcawl3 UPDATE_BEACON|bcawl3 REKEY_GTK|" "$rc -$cmds|$pcmds"
+check "park, Mon: nothing parked" "" "$(tr -d ' ' < "$T/run/gt-be98-wifi/parked")"
+# the only network of the radio scheduled off: no park (nothing else runs), the radio goes
+{ net 2 office sae password2 2g 2; printf 'schedule=weekdays@08:00-18:00\n'; } > "$T/nets"
+echo '6 09:00' > "$T/now"; pk
+check "park, the radio's only network off: not parked, nothing of it runs" "0 [] 0" "$rc [$(hapd)] $(grep -c '^park ' "$G/plan")"
+# no trusted time: schedule_default=off keeps it off (parked: another network runs)
+{ net 2 office sae password2 2g 2; printf 'schedule=weekdays@08:00-18:00\nschedule_default=off\n'; net 1 always sae password1 2g 1; } > "$T/nets"
+rm -f "$T/now"; pk
+check "schedule_default=off, clock not synchronised: off (parked), warned" "net 2 off|park 2g bcawl3 bcawl3 2|yes" \
+	"$(cat "$G/sched")|$(grep '^park ' "$G/plan")|$(grep -q 'schedule_default' "$T/out" && echo yes || echo no)"
+: > "$T/nets"; apply; rm -f "$T/run/gt-be98-wifi/parked"; WIFI_SCHED=/nonexistent
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon
 # is created and tuned; back to AP: the monitor goes first, then the radio
