@@ -536,6 +536,20 @@
 #     airtime_sta_weight=MAC W      one station's weight, W = 1..65535
 #                                   (airtime=1); the key repeats, at most
 #                                   64 per network
+#     block=MAC                     a blocked client (lane clients): the
+#                                   key repeats, at most 64 per network (the
+#                                   firmware list holds 96; the steer
+#                                   daemon holds up to 32 more), a unicast
+#                                   MAC. Every BSS of a network (not the
+#                                   mesh backhaul) gets deny_mac_file=
+#                                   OUTDIR/deny-<ifname>, its blocks one per
+#                                   line, empty when none, so a block never
+#                                   changes the BSS config (no restart: the
+#                                   service pushes a changed list live,
+#                                   hostapd DENY_ACL; hostapd reads the file
+#                                   whenever it starts or reloads the BSS,
+#                                   and open-wifi enforces it, MAC ACL
+#                                   offload, hostapd patch 0011)
 #     multicast_to_unicast=0|1      hostapd multicast_to_unicast, default
 #                                   0: 1 sends every group ARP / IPv4 /
 #                                   IPv6 frame of the network's BSSes as one
@@ -1278,6 +1292,7 @@ features() {
 	feature schedule 1
 	feature schedule_default 1
 	feature schedule_park 1
+	feature block 1
 	feature enterprise 1
 	feature width320 1
 	feature airtime 1
@@ -1372,7 +1387,7 @@ fi
 umask 077
 if [ "$QUERY" = 0 ]; then
 	mkdir -p "$OUT" || exit 1
-	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* \
+	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* "$OUT"/deny-* \
 		"$OUT"/plan "$OUT"/plan.raw "$OUT"/slots.new "$OUT"/sched
 fi
 S=${SLOTS:-/dev/null}
@@ -1981,7 +1996,7 @@ function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
 	sec[ci] = ""; ssid[ci] = ""; pass[ci] = ""; vlan[ci] = ""; hid[ci] = 0; iso[ci] = 0; maxc[ci] = ""
 	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0; mlif[ci] = ""
-	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0
+	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
@@ -2171,6 +2186,12 @@ cur == "n" {
 		if ((ci, AMAC) in aswseen) nerrf(ci, "network " net[ci] ": airtime_sta_weight " AMAC " listed twice")
 		else { aswseen[ci, AMAC] = 1; asw[ci, ++nasw[ci]] = AMAC " " AW }
 	}
+	# [clients] a blocked client: the BSS deny list (deny_mac_file)
+	else if (k == "block" && parsemac(v, tmo) && tmo[0] % 2 == 0 && nblk[ci] < 64) {
+		v = tolower(v)
+		if ((ci, v) in blkseen) nerrf(ci, "network " net[ci] ": block " v " listed twice")
+		else { blkseen[ci, v] = 1; blk[ci, ++nblk[ci]] = v }
+	}
 	else if (k == "rate_down" && rateok(v)) rdn[ci] = v + 0
 	else if (k == "rate_up" && rateok(v)) rup[ci] = v + 0
 	else if (k == "rate_sta" && ratesta(v) && nrs[ci] < 64) {
@@ -2182,7 +2203,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -3150,6 +3171,14 @@ END {
 			# port: the driver then leaves client-to-client frames to the bridge, whose isolated flag
 			# (isolate=1, the net line of the plan) still blocks them (open-wifi MC2UC)
 			if (iso[i] || parp[i]) print "ap_isolate=1" > f
+			# [clients] the blocked clients (block=), on every BSS but the backhaul (its accept list)
+			if (!bh[i]) {
+				df = out "/deny-" ifn
+				printf "" > df
+				for (dj = 1; dj <= nblk[i]; dj++) print blk[i, dj] > df
+				close(df)
+				print "deny_mac_file=" df > f
+			}
 			if (parp[i]) { print "proxy_arp=1" > f; print "bridge_hairpin=1" > f }
 			if (parp[i] && namc[i]) print "na_mcast_to_ucast=1" > f
 			if (mcu[i]) print "multicast_to_unicast=1" > f

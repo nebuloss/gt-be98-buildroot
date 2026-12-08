@@ -307,8 +307,50 @@ check "never a disconnect of an associated station: no DENY_ACL ADD of C; no dea
 printf '%s 2 -60\n' $HB > "$T/hap/$A5.track"; echo $HB > "$T/hap/$A2.deny"; echo 1 > "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"
 timeout 10 $SH "$S" run; r=$?
 check "run: a leftover 2.4 GHz deny list is cleared at start (and the run exits: pid file)" "0 1 0" \
-	"$r $(grep -c "^STEER-HOLD clear if=$A2 rc=OK" "$T/log") $(wc -l < "$T/hap/$A2.deny" | tr -d ' ')"
+	"$r $(grep -c "^STEER-HOLD clear if=$A2 sta=$HB rc=OK" "$T/log") $(wc -l < "$T/hap/$A2.deny" | tr -d ' ')"
 rm -f "$T/hap/$A5.track" "$T/hap/$A6.track" "$T/run/gt-be98-wifi-steer.pid"
+
+# ---- 2d. blocked clients (block= of the list: the generator's deny-<if>,
+# lane clients) share the deny list: never cleared, held nor released ----
+BK=00:00:5e:00:53:5b
+grep -c . "$T/run/gt-be98-wifi/gen/deny-$A2" > "$T/x" 2>&1; check "blocked: the generator wrote an empty deny-$A2" "0" "$(cat "$T/x")"
+echo $BK > "$T/run/gt-be98-wifi/gen/deny-$A2"
+printf '%s\n%s\n' $BK $HB > "$T/hap/$A2.deny"; echo 1 > "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"
+timeout 10 $SH "$S" run
+check "blocked: run clears the leftover hold, keeps the blocked client" "$BK 1 0" \
+	"$(cat "$T/hap/$A2.deny") $(grep -c "^STEER-HOLD clear if=$A2 sta=$HB " "$T/log") $(grep -c "sta=$BK" "$T/log")"
+rm -f "$T/run/gt-be98-wifi-steer.pid"
+printf '%s 2 -60\n' $BK > "$T/hap/$A5.track"; : > "$T/log"; fill; tick
+check "blocked: heard on 5 GHz: never held (no ADD, no STEER-HOLD), still denied" "0 0 $BK" \
+	"$(grep -c "DENY_ACL ADD_MAC $BK" "$T/cmds") $(grep -c "sta=$BK" "$T/log") $(cat "$T/hap/$A2.deny")"
+# a station held, then blocked: its release leaves it on the list
+rm -f "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A2.deny"; fill; tick
+echo $BK > "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A5.track"; : > "$T/log"; fill; tick
+check "blocked: a hold released (unseen) after the block: rc=blocked, no DEL, still denied" "1 0 $BK" \
+	"$(grep -c "^STEER-HOLD release reason=unseen if=$A2 sta=$BK .* rc=blocked" "$T/log") $(grep -c "DEL_MAC $BK" "$T/cmds") $(cat "$T/hap/$A2.deny")"
+: > "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A2.deny"; rm -f "$T/hap/$A5.track"
+
+# ---- 2e. move MAC BAND (the web UI's Clients page): one BTM request ----
+MV=00:00:5e:00:53:6a MP=00:00:5e:00:53:6b MN=00:00:5e:00:53:6c
+echo 000008 > "$T/hap/sta.$MV"; echo '[AUTH][ASSOC][AUTHORIZED][MFP]' > "$T/hap/sta.$MV.flags"; echo 'AKMSuiteSelector=00-0f-ac-8' > "$T/hap/sta.$MV.x"
+echo 000008 > "$T/hap/sta.$MP"; echo 'AKMSuiteSelector=00-0f-ac-2' > "$T/hap/sta.$MP.x"
+echo 000000 > "$T/hap/sta.$MN"; echo 'AKMSuiteSelector=00-0f-ac-8' > "$T/hap/sta.$MN.x"
+: > "$T/cmds"; : > "$T/log"
+r=$($SH "$S" move $(echo $MV | tr a-f A-F) 6g); c=$?
+check "move: SAE + PMF station to 6g: OK, one request from its BSS to the 6g BSS alone" \
+	"0 OK $I6|$A2 BSS_TM_REQ $MV pref=1 abridged=1 valid_int=255 neighbor=$I6,0x0000008f,131,69,14,0301ff" \
+	"$c $r|$(grep "BSS_TM_REQ" "$T/cmds")"
+check "move: the STEER kind=manual line" "STEER kind=manual if=$A2 sta=$MV band=6g target=$I6 rc=OK" "$(grep "kind=manual" "$T/log")"
+: > "$T/cmds"
+mv_rc() { local o; o=$($SH "$S" move "$@"); echo "$o $?"; }
+check "move: WPA2-PSK station to 6g refused (6g-wpa3), no request" "ERR 6g-wpa3 1 0" "$(mv_rc $MP 6g) $(grep -c BSS_TM_REQ "$T/cmds")"
+check "move: no BSS Transition capability" "ERR no-btm 1" "$(mv_rc $MN 5gl)"
+check "move: already on that band" "ERR same-band 1" "$(mv_rc $MV 2g)"
+check "move: the network has no 5gh BSS" "ERR no-target 1" "$(mv_rc $MV 5gh)"
+check "move: a station not associated" "ERR not-associated 1" "$(mv_rc 00:00:5e:00:53:6f 5gl)"
+check "move: bad arguments: exit 2" "ERR usage 2|ERR usage 2" "$(mv_rc $MV 7g)|$(mv_rc nomac 5gl)"
+check "move control: no request for the refused moves" "0" "$(grep -c BSS_TM_REQ "$T/cmds")"
+rm -f "$T"/hap/sta.$MV* "$T"/hap/sta.$MP* "$T"/hap/sta.$MN*
 
 # ---- 3. a BSS leaves the network: its entries are removed from the siblings ----
 : > "$T/log"

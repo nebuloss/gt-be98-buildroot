@@ -36,6 +36,9 @@ plan_bss() { awk '$1 == "bss" { print $3, $4, $5, $6, $7, $8 }' "$T/o/plan"; }
 # BSSID of ifname $1
 bssid_of() { awk -v i="$1" '$1 == "bss" && $3 == i { print $7 }' "$T/o/plan"; }
 has() { grep -qx "$2" "$T/o/sec-$1" && echo yes || echo no; }
+# cpconf SRC DST: a generated config kept beyond the next run, its deny file
+# (deny_mac_file=, lane clients; the next run removes OUTDIR/deny-*) with it
+cpconf() { : > "$2.deny"; sed "s#^deny_mac_file=.*#deny_mac_file=$2.deny#" "$1" > "$2"; }
 conf_ok() {	# every generated config parses with hostapd (when available)
 	[ -n "$CONFCHECK" ] || { echo "skip $1 (no hostapd-confcheck)"; return 0; }
 	if "$CONFCHECK" "$T"/o/hostapd-*.conf "$T"/o/bss-*.conf > "$T/cc" 2>&1; then
@@ -506,6 +509,35 @@ done
 refuse "one station weighted twice" "$T/r"
 { net 1 a sae password1 2g 1; i=0; while [ $i -lt 65 ]; do printf 'airtime_sta_weight=02:00:5e:00:%02x:%02x 5\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/r"
 refuse "65 station weights in one network" "$T/r"
+
+# ---- 10a2. blocked clients (block=, lane clients): every BSS gets its deny file ----
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=02:00:5E:00:53:01\nblock=02:00:5e:00:53:02\n'; net 2 b sae password2 2g 2; } > "$T/b1"
+rm -f "$T/slots"; gen "$T/b1"; check "block: two blocked clients: accepted" 0 $?
+check "block: deny_mac_file on every BSS of both networks (OUTDIR/deny-<if>)" "yes yes yes" \
+	"$(has bcawl3 "deny_mac_file=$T/o/deny-bcawl3") $(has bcawl0 "deny_mac_file=$T/o/deny-bcawl0") $(has bcawl3-1 "deny_mac_file=$T/o/deny-bcawl3-1")"
+check "block: the lists, lower case, in order; network 2's empty" "02:00:5e:00:53:01|02:00:5e:00:53:02 02:00:5e:00:53:01|02:00:5e:00:53:02 0" \
+	"$(tr '\n' '|' < "$T/o/deny-bcawl3" | sed 's/|$//') $(tr '\n' '|' < "$T/o/deny-bcawl0" | sed 's/|$//') $(wc -c < "$T/o/deny-bcawl3-1" | tr -d ' ')"
+check "block: macaddr_acl stays 0 (no line): deny mode" "" "$(grep '^macaddr_acl' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0")"
+check "block: the single-BSS config carries it too" "1" "$(grep -c "^deny_mac_file=$T/o/deny-bcawl3-1$" "$T/o/bss-bcawl3-1.conf")"
+s1=$(grep -v '^#' "$T/o/sec-bcawl3" | cksum)
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=02:00:5e:00:53:03\n'; net 2 b sae password2 2g 2; } > "$T/b2"
+gen "$T/b2"
+check "block: another list changes the file, never the BSS config (no restart)" "same 02:00:5e:00:53:03" \
+	"$([ "$(grep -v '^#' "$T/o/sec-bcawl3" | cksum)" = "$s1" ] && echo same || echo changed) $(cat "$T/o/deny-bcawl3")"
+check "block: the plan's BSS checksums do not move with the list" "same" \
+	"$(gen "$T/b1"; awk '$1 == "bss" { print $10 }' "$T/o/plan" > "$T/ck1"; gen "$T/b2"; awk '$1 == "bss" { print $10 }' "$T/o/plan" | cmp -s - "$T/ck1" && echo same || echo changed)"
+check "block: feature block 1" "1" "$($SH "$G" -F | grep -c '^feature block 1$')"
+conf_ok "block"
+rm -f "$T/slots"; gen "$T/a0"
+for v in "03:00:5e:00:53:01" "02:00:5e:00:53" "nomac" "02:00:5e:00:53:01 x"; do
+	{ net 1 a sae password1 2g 1; printf 'block=%s\n' "$v"; } > "$T/r"; refuse "block=$v" "$T/r"
+done
+{ net 1 a sae password1 2g 1; printf 'block=02:00:5e:00:53:01\nblock=02:00:5E:00:53:01\n'; } > "$T/r"; refuse "one client blocked twice" "$T/r"
+{ net 1 a sae password1 2g 1; i=0; while [ $i -lt 65 ]; do printf 'block=02:00:5e:00:%02x:%02x\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/r"
+refuse "65 blocked clients in one network" "$T/r"
+{ net 1 a sae password1 2g 1; i=0; while [ $i -lt 64 ]; do printf 'block=02:00:5e:00:%02x:%02x\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/b3"
+rm -f "$T/slots"; gen "$T/b3"; check "64 blocked clients: accepted, 64 lines" "0 64" "$? $(wc -l < "$T/o/deny-bcawl3" | tr -d ' ')"
+rm -f "$T/slots"; gen "$T/a0"
 
 # ---- 10b1. rate limits (rate_down/rate_up/rate_sta -> plan rate/ratesta, per BSS) ----
 plan_rate() { awk '$1 == "rate" || $1 == "ratesta"' "$T/o/plan" | tr '\n' '|' | sed 's/|$//'; }
@@ -1298,7 +1330,7 @@ for w in 20 40 80 160 320; do
 		{ printf 'radio=6g\nchannel=%s\nwidth=%s\n' "$c" "$w"; net 1 a sae password1 6g 1; } > "$T/w6"
 		rm -f "$T/slots"
 		if gen "$T/w6" -6 233; then
-			k=$((k + 1)); cp "$T/o/hostapd-bcawl2.conf" "$T/w6all/c$c-w$w.conf"
+			k=$((k + 1)); cpconf "$T/o/hostapd-bcawl2.conf" "$T/w6all/c$c-w$w.conf"
 		fi
 		c=$((c + 4))
 	done
@@ -1403,7 +1435,7 @@ check "6g be=0, no width: 160 (no EHT: centre line absent)" "134  -" "$(w6d 37 '
 check "6g width=20 kept: op_class 131" "131  -" "$(w6d 37 'width=20
 ')"
 check "-6 300: refused" "1" "$(printf 'radio=6g\n' > "$T/r6"; net 1 a sae password1 6g 1 >> "$T/r6"; gen "$T/r6" -6 300; echo $?)"
-for c in 1 33 61 65 93; do w6d $c > /dev/null; cp "$T/o/hostapd-bcawl2.conf" "$T/w6de-$c.conf" 2>/dev/null; done
+for c in 1 33 61 65 93; do w6d $c > /dev/null; [ -f "$T/o/hostapd-bcawl2.conf" ] && cpconf "$T/o/hostapd-bcawl2.conf" "$T/w6de-$c.conf"; done
 if [ -n "$CONFCHECK" ]; then
 	check "hostapd parses the DE 320 configs (ch 1 33 61 65 93)" "5" "$("$CONFCHECK" "$T"/w6de-*.conf 2>/dev/null | grep -c '^OK ')"
 fi
@@ -1708,7 +1740,7 @@ check "-U 5660 (ch 132), US: lowered to 80 (centre 138)" "channel=132 vht_oper_c
 rm -f "$T/slots"; gen "$T/w5m"
 check "monitor 5gl 36 at 160: centre 5250 MHz" "monitor 5gl bcawl0 5180 160 5250" "$(grep '^monitor ' "$T/o/plan")"
 if [ -n "$CONFCHECK" ]; then
-	for c in 5gl:36 5gh:100; do w5 "${c%%:*}" "${c#*:}" 160 > /dev/null; cp "$T/o/hostapd-bcawl$( [ "${c%%:*}" = 5gl ] && echo 0 || echo 1).conf" "$T/w5-${c%%:*}.conf"; done
+	for c in 5gl:36 5gh:100; do w5 "${c%%:*}" "${c#*:}" 160 > /dev/null; cpconf "$T/o/hostapd-bcawl$( [ "${c%%:*}" = 5gl ] && echo 0 || echo 1).conf" "$T/w5-${c%%:*}.conf"; done
 	"$CONFCHECK" "$T/w5-5gl.conf" "$T/w5-5gh.conf" > "$T/cc5" 2>&1
 	check "hostapd reads 5 GHz 160 (EHT width 2, centre 50 / 114)" "be=1/2/50 be=1/2/114" \
 		"$(grep -o 'be=1/2/[0-9]*' "$T/cc5" | tr '\n' ' ' | sed 's/ $//')"
@@ -1953,6 +1985,7 @@ check "backhaul: hidden, multi_ap=1 wds_sta=1 profile 2 vlanid 0, no bridge=, no
 	"$(has bcawl0-1 ignore_broadcast_ssid=1) $(has bcawl0-1 multi_ap=1) $(has bcawl0-1 wds_sta=1) $(has bcawl0-1 multi_ap_profile=2) $(has bcawl0-1 multi_ap_vlanid=0) $(grep -q '^bridge=' "$T/o/sec-bcawl0-1" && echo yes || echo no) $(has bcawl0-1 rnr=1)"
 check "backhaul: ONE leaf: max_num_sta=1, macaddr_acl=1, the accept file holds the leaf (lower case)" "yes yes yes 02:00:00:00:00:0a" \
 	"$(has bcawl0-1 max_num_sta=1) $(has bcawl0-1 macaddr_acl=1) $(has bcawl0-1 "accept_mac_file=$T/o/accept-bcawl0-1") $(cat "$T/o/accept-bcawl0-1")"
+check "backhaul: no deny_mac_file (its accept list alone)" "0" "$(grep -c '^deny_mac_file' "$T/o/sec-bcawl0-1")"
 check "backhaul: SAE only, PMF required (default security=sae)" "yes yes yes" \
 	"$(has bcawl0-1 wpa_key_mgmt=SAE) $(has bcawl0-1 ieee80211w=2) $(has bcawl0-1 sae_require_mfp=1)"
 check "control: the fronthaul BSS of 5gl keeps its bridge and rnr, no multi_ap, no ACL" "yes yes no no" \

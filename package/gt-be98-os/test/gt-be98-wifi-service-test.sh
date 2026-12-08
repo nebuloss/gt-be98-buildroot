@@ -67,6 +67,19 @@ if [ "${1:-}" = status ]; then
 	tr ' ' '\n' < "$S" | grep -qx "$ifn" || exit 1
 	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"; exit 0
 fi
+# [clients] a BSS's deny list (raw DENY_ACL ADD_MAC|DEL_MAC|SHOW):
+# $FAKE/denyl-<ifname>, logged "<ifname> DENY_ACL ..." (not SHOW)
+if [ -n "$raw" ] && [ "${1:-}" = DENY_ACL ]; then
+	tr ' ' '\n' < "$S" | grep -qx "$ifn" || { echo FAIL; exit 0; }
+	dl=$FAKE/denyl-$ifn; touch "$dl"
+	case "$2" in
+	SHOW) sed 's/$/ VLAN_ID=0/' "$dl" ;;
+	ADD_MAC) echo "$ifn $*" >> "$FAKE/cmds"; grep -qx "$3" "$dl" || echo "$3" >> "$dl"; echo OK ;;
+	DEL_MAC) echo "$ifn $*" >> "$FAKE/cmds"; grep -vx "$3" "$dl" > "$dl.n"; mv "$dl.n" "$dl"; echo OK ;;
+	*) echo FAIL ;;
+	esac
+	exit 0
+fi
 # [wifisched] a BSS's own commands (park): list_sta answers $FAKE/sta-<ifname>;
 # the others are logged "<ifname> CMD ..." and answer OK (STOP_AP: FAIL when
 # $FAKE/stopped-<ifname> says it is not beaconing, as cfg80211 answers)
@@ -443,6 +456,33 @@ rm -f "$T/now"; pk
 check "schedule_default=off, clock not synchronised: off (parked), warned" "net 2 off|park 2g bcawl3 bcawl3 2|yes" \
 	"$(cat "$G/sched")|$(grep '^park ' "$G/plan")|$(grep -q 'schedule_default' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply; rm -f "$T/run/gt-be98-wifi/parked"; WIFI_SCHED=/nonexistent
+
+# 15c. [clients] blocked clients (block=): every BSS's deny file, its path
+# under gen; a changed list changes no BSS (no REMOVE/ADD) and is pushed
+# live (DENY_ACL), the steer daemon's own entries left alone
+dn() { : > "$T/cmds"; ( deny_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/cmds" | tr '\n' '|'); }
+B1=02:00:5e:00:53:01 B2=02:00:5e:00:53:02 SH9=02:00:5e:00:53:99
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B1; net 2 b sae password2 2g 2; } > "$T/nets"
+rm -f "$T/slots" "$T"/denyl-*; apply
+check "block: started; deny_mac_file names gen (not gen.new); the file" "0 $G/deny-bcawl3 $B1 $G/deny-bcawl3-1" \
+	"$rc $(sed -n 's/^deny_mac_file=//p' "$G/hostapd-bcawl3.conf" | head -n1) $(cat "$G/deny-bcawl3") $(sed -n 's/^deny_mac_file=//p' "$G/bss-bcawl3-1.conf")"
+dn
+check "block: pushed live on network 1's BSSes only" "bcawl0 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|" \
+	"$(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+dn
+check "block: again: nothing to push" "" "$dcmds"
+echo $SH9 >> "$T/denyl-bcawl3"	# a band hold of the steer daemon
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B2; net 2 b sae password2 2g 2; } > "$T/nets"
+apply
+check "block: another list: no BSS removed or added" "0 -" "$rc -$cmds"
+dn
+check "block: the new one added, the old one removed, the steer hold kept" "bcawl3 DENY_ACL ADD_MAC $B2|bcawl3 DENY_ACL DEL_MAC $B1|$(LC_ALL=C; printf '%s\n' $SH9 $B2 | sort | tr '\n' ' ')" \
+	"$(echo "$dcmds" | tr '|' '\n' | grep '^bcawl3' | tr '\n' '|')$(LC_ALL=C sort "$T/denyl-bcawl3" | tr '\n' ' ')"
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b sae password2 2g 2; } > "$T/nets"; apply; dn
+check "block: none left: removed live, the steer hold still kept" "0 - $SH9" "$rc -$(echo "$cmds" | grep -c 'ADD\|REMOVE' | sed 's/^0$//') $(cat "$T/denyl-bcawl3")"
+check "block: the record of what was pushed follows (empty)" "0" "$(wc -c < "$T/run/gt-be98-wifi/deny/bcawl3" | tr -d ' ')"
+: > "$T/nets"; apply; dn; rm -f "$T"/denyl-*
+check "block: no plan BSS: the records go" "" "$(ls "$T/run/gt-be98-wifi/deny" 2>/dev/null)"
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon
 # is created and tuned; back to AP: the monitor goes first, then the radio

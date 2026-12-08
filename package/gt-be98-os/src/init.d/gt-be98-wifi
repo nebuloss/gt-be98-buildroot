@@ -1074,7 +1074,7 @@ cand_save() {
 		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
 	done
 	# shellcheck disable=SC2013 # generated paths: no whitespace
-	for f in $(sed -n 's/^accept_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	for f in $(sed -n 's/^\(accept\|deny\)_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
 	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
 	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
 	f=$(band_of "$d"); echo "$f" > "$t/band"
@@ -1503,10 +1503,11 @@ gen_networks() {
 	mv "$STATE/gen.new" "$STATE/gen"
 	# the generator wrote the configs under gen.new: point the plan at gen
 	sed -i "s#$STATE/gen.new/#$STATE/gen/#g" "$STATE/gen/plan"
-	# the backhaul BSS's leaf list (accept_mac_file=) names a file of gen too
+	# the backhaul BSS's leaf list (accept_mac_file=) and every BSS's
+	# blocked clients (deny_mac_file=) name a file of gen too
 	for t in "$STATE"/gen/hostapd-*.conf "$STATE"/gen/bss-*.conf; do
-		[ -f "$t" ] && grep -q "^accept_mac_file=$STATE/gen.new/" "$t" &&
-			sed -i "s#^accept_mac_file=$STATE/gen.new/#accept_mac_file=$STATE/gen/#" "$t"
+		[ -f "$t" ] && grep -q "^\(accept\|deny\)_mac_file=$STATE/gen.new/" "$t" &&
+			sed -i "s#^\(accept\|deny\)_mac_file=$STATE/gen.new/#\1_mac_file=$STATE/gen/#" "$t"
 	done
 	[ "${1:-}" = again ] && return 0
 	while read -r t a b c d; do
@@ -2337,6 +2338,48 @@ hap_bss() {
 # of the radio runs. Its BSS stops ALONE: every station deauthenticated
 # (hostapd's own kick, the PMF order of the driver), then STOP_AP (hostapd
 # patch 0012: it stays stopped until UPDATE_BEACON). The radio, its other
+# [clients] the blocked clients (block= of the list): the generator writes
+# every BSS's list to $STATE/gen/deny-<ifname> (deny_mac_file=, read by
+# hostapd whenever it starts or reloads the BSS; the BSS config itself does
+# not change with it). A list that changed while the BSS runs is pushed
+# live: DENY_ACL ADD_MAC (hostapd disassociates a blocked station that is
+# associated; open-wifi's MAC ACL offload has the firmware refuse its
+# probes and association) and DEL_MAC for what this service pushed before
+# and the list no longer holds. Entries it never pushed (the steer daemon's
+# band holds) are left alone. $STATE/deny/<ifname>: what was pushed.
+deny_apply() {
+	local plan="$STATE/gen/plan" live i f m shown n
+	[ -f "$plan" ] || return 0
+	live=$(hap_live)
+	mkdir -p "$STATE/deny"
+	for i in $(awk '$1 == "bss" { print $3 }' "$plan"); do
+		f="$STATE/gen/deny-$i"
+		[ -f "$f" ] && in_list "$live" "$i" || { rm -f "$STATE/deny/$i"; continue; }
+		shown=" $(hap_bss "$i" raw DENY_ACL SHOW | awk '{ print tolower($1) }' | tr '\n' ' ') "
+		n=0
+		while read -r m; do
+			[ -n "$m" ] || continue
+			in_list "$shown" "$m" && continue
+			[ "$(hap_bss "$i" raw DENY_ACL ADD_MAC "$m" | tail -n1)" = OK ] && n=$((n + 1))
+		done < "$f"
+		if [ -f "$STATE/deny/$i" ]; then
+			while read -r m; do
+				[ -n "$m" ] || continue
+				grep -qxF "$m" "$f" && continue
+				in_list "$shown" "$m" || continue
+				[ "$(hap_bss "$i" raw DENY_ACL DEL_MAC "$m" | tail -n1)" = OK ] && n=$((n + 1))
+			done < "$STATE/deny/$i"
+		fi
+		[ "$n" = 0 ] || slog "clients: BSS $i blocked-client list updated live ($n change(s))"
+		cp "$f" "$STATE/deny/$i"
+	done
+	for f in "$STATE"/deny/*; do
+		[ -f "$f" ] || continue
+		awk -v i="${f##*/}" '$1 == "bss" && $3 == i { x = 1 } END { exit !x }' "$plan" || rm -f "$f"
+	done
+	return 0
+}
+
 # BSSes and their clients are not touched (a REMOVE of a first BSS removes
 # the whole radio). Run after every apply: a radio restarted since starts
 # the BSS again, so a parked BSS is parked again (STOP_AP of a BSS not
@@ -2612,9 +2655,11 @@ start() {
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
 	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
+	rm -rf "$STATE/deny"	# nor of an earlier blocked-client push
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
 	park_apply
+	deny_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
 		# run stop, so nothing of it may stay running
@@ -2701,6 +2746,7 @@ reload() {
 	apply_hostapd
 	rc=$?
 	park_apply
+	deny_apply
 	sched_start
 	reprobe_start
 	steer_apply	# a kv network added or gone
