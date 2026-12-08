@@ -14,8 +14,8 @@ GT_BE98_OS_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
 
 GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
-	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr gt-be98-coredump gt-be98-buttons \
-	sshd dhcpcd chronyd \
+	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr gt-be98-coredump \
+	gt-be98-buttons sshd dhcpcd chronyd \
 	syslogd dnsmasq
 
 define GT_BE98_OS_BUILD_CMDS
