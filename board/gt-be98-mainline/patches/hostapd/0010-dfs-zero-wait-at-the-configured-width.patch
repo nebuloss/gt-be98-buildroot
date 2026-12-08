@@ -33,9 +33,9 @@ CAC completes, nothing is switched (logged).
 
 Every CAC still runs in full, on the background chain; only the wait in
 silence goes. Only an interface with enable_background_radar=1 on a driver
-declaring RADAR_BACKGROUND is affected. Applies after 0001-0007. Host-tested
+declaring RADAR_BACKGROUND is affected. Applies after 0001-0007 (independent of 0008 / 0009). Host-tested
 with test/hostapd-dfs-wide-test.c (build-hostapd-dfs-wide-test.sh --selftest:
-GREEN on the tree with 0008, RED with it reversed); the zw80 scenario
+GREEN on the tree with 0010, RED with it reversed); the zw80 scenario
 (hostapd-dfs-bg-test) is unchanged.
 
 The driver side (open-wifi, ZW-WIDE): a 160 MHz background target and a CSA
@@ -49,7 +49,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
  static void hostapd_dfs_update_background_chain(struct hostapd_iface *iface);
  static void dfs_note_cfg_chwidth(struct hostapd_iface *iface);
  
-+/* gt-be98 0008: where to serve while the background chain clears the
++/* gt-be98 0010: where to serve while the background chain clears the
 + * configured block (dfs_narrow_serving()) */
 +struct dfs_serve {
 +	struct hostapd_channel_data *chan;	/* where to serve */
@@ -88,7 +88,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 -			   iface->freq);
 -		background = false;
 +		/*
-+		 * gt-be98 0008: no available block of the configured width:
++		 * gt-be98 0010: no available block of the configured width:
 +		 * serve narrower (the configured block's own half, or a block
 +		 * outside it) while the background chain clears it.
 +		 */
@@ -101,7 +101,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 +		}
 +	}
 +
-+	/* the CAC's own block: the configured one, or (0008 widen) its
++	/* the CAC's own block: the configured one, or (0010 widen) its
 +	 * half that holds the radar channels */
 +	cac_freq = iface->freq;
 +	cac_chan = iface->conf->channel;
@@ -170,7 +170,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 +		iface->radar_background.widen = narrow && ns.widen;
 +		if (narrow) {
 +			/*
-+			 * gt-be98 0008: the configured block is the target
++			 * gt-be98 0010: the configured block is the target
 +			 * (the switch after the CAC, and the way back later)
 +			 */
 +			iface->radar_background.cfg_chwidth =
@@ -210,7 +210,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
  
  
 +/*
-+ * gt-be98 0008: the 20 MHz pieces of [lo, hi): 0 if one is missing,
++ * gt-be98 0010: the 20 MHz pieces of [lo, hi): 0 if one is missing,
 + * disabled or out of service (radar UNAVAILABLE); else 1, with the number
 + * of radar pieces and how many of them are already available.
 + */
@@ -269,7 +269,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 +
 +
 +/*
-+ * gt-be98 0008: a block of the configured width ("the configured block")
++ * gt-be98 0010: a block of the configured width ("the configured block")
 + * whose half the main chain serves on, or can serve on now. `home_lo` is
 + * that half's first MHz (-1: either half may serve, the one with every
 + * piece usable at once). On success: *srv_lo = the serving half, *clr_lo =
@@ -308,7 +308,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 +
 +
 +/*
-+ * gt-be98 0008: point the background chain at the whole configured block
++ * gt-be98 0010: point the background chain at the whole configured block
 + * (its half was cleared: hostapd_dfs_complete_cac() switches to it). 0 if
 + * the block is not usable without a CAC after all.
 + */
@@ -348,7 +348,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 +
 +
 +/*
-+ * gt-be98 0008: where to serve while the background chain clears the
++ * gt-be98 0010: where to serve while the background chain clears the
 + * configured block, when no available block has the configured width (a
 + * band whose blocks of that width are all DFS and not cleared yet). hostapd
 + * 2.12 serves only on an available block OF THE CONFIGURED WIDTH
@@ -434,7 +434,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
  				&oper_centr_freq_seg1_idx);
  			upgrade = channel != NULL;
 +			/*
-+			 * gt-be98 0008: the main chain serves on one half of
++			 * gt-be98 0010: the main chain serves on one half of
 +			 * the configured block (which therefore overlaps it):
 +			 * clear the other half, then widen to the whole block.
 +			 */
@@ -497,7 +497,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
  				iface->radar_background.temp_ch = 0;
  				iface->radar_background.upgrade = 0;
  				iface->radar_background.upgrade_retries = 0;
-+				/* gt-be98 0008: a cleared half widens to the
++				/* gt-be98 0010: a cleared half widens to the
 +				 * whole configured block */
 +				if (iface->radar_background.widen &&
 +				    !dfs_background_target_cfg(iface)) {
@@ -514,7 +514,7 @@ diff -urN a/src/ap/hostapd.h b/src/ap/hostapd.h
  		unsigned int upgrade:1;
  		/* way-back attempts the driver ended without a radar (r3) */
  		u8 upgrade_retries;
-+		/* gt-be98 0008: the chain clears only the half of the
++		/* gt-be98 0010: the chain clears only the half of the
 +		 * configured block the main chain does not serve on; its
 +		 * completion switches to the WHOLE configured block */
 +		unsigned int widen:1;

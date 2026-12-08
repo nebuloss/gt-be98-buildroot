@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * hostapd-dfs-wide-test: zero-wait DFS at the CONFIGURED width (board patch
- * 0008 on top of 0004 + 0005), driven on the host like hostapd-dfs-bg-test
+ * 0010 on top of 0004 + 0005), driven on the host like hostapd-dfs-bg-test
  * (the objects of a host build of the tree, the driver calls wrapped with
  * -Wl,--wrap: hostapd_start_dfs_cac recorded and refused like nl80211 over a
  * disabled piece; hostapd_switch_channel recorded, with
@@ -30,7 +30,7 @@
  *        100/160 (5500, cf1 5570); no CAC on the main chain;
  *     H2 that CAC completes: one CSA, to 100/160 (5500, cf1 5570), that passes
  *        the old-frequency check; no AP stop.
- * Without 0008 every scenario is RED: L1/H1 run the CAC on the main chain
+ * Without 0010 every scenario is RED: L1/H1 run the CAC on the main chain
  * (0004's fallback: the AP silent for the CAC).
  * Exit 0 GREEN, 1 RED.
  */

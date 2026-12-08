@@ -57,9 +57,9 @@ for cp in $CONTROL_PATCHES; do
 	k=$((k + 1))
 	echo "=== control $k: $(basename "$cp") in place of the given 0005 (must be RED)"
 	rm -rf "$w/cb"; cp -a "$src" "$w/cb"
-	# 0008 sits on top of 0005's code: off first (the controls are 0005s alone)
-	(cd "$w/cb" && { [ ! -f "$pd/0008-dfs-zero-wait-at-the-configured-width.patch" ] ||
-			 patch -p1 -R -s < "$pd/0008-dfs-zero-wait-at-the-configured-width.patch"; } &&
+	# 0010 sits on top of 0005's code: off first (the controls are 0005s alone)
+	(cd "$w/cb" && { [ ! -f "$pd/0010-dfs-zero-wait-at-the-configured-width.patch" ] ||
+			 patch -p1 -R -s < "$pd/0010-dfs-zero-wait-at-the-configured-width.patch"; } &&
 	 patch -p1 -R -s < "$pd/0005-dfs-background-chain-narrower-standby-and-way-back.patch" && patch -p1 -s < "$cp")
 	build "$w/cb" "$w/t-cb$k"
 	if "$w/t-cb$k" "$conf" > "$w/cb$k.out" 2>&1; then echo "  BLIND: GREEN"; fail=1
