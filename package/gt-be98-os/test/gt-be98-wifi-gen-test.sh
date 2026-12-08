@@ -1069,6 +1069,18 @@ check "twt=0 -> he_twt_responder=0 (6g, 5gl); twt=1 -> no line (2g)" "yes yes no
 	"$(hdr_has bcawl2 he_twt_responder=0) $(hdr_has bcawl0 he_twt_responder=0) $(grep -q '^he_twt_responder' "$T/o/hdr-bcawl3" && echo yes || echo no)"
 check "the single-BSS config carries he_twt_responder=0 too" 1 "$(grep -c '^he_twt_responder=0$' "$T/o/bss-bcawl2.conf")"
 conf_ok "twt"
+# [TWT-SR] HE spatial reuse (spr_*): hostapd he_spr_*, each field only with its SR Control bit
+{ printf 'radio=5gl\nspr_ctrl=12\nspr_nsrg=10\nspr_srg_min=2\nspr_srg_max=15\nspr_srg_colors=1,2,10,63\nspr_srg_bssid=0 5\nradio=6g\nspr_ctrl=1\n'; net 1 a sae password1 "2g 5gl 6g" 1; } > "$T/x3s"
+rm -f "$T/slots"; gen "$T/x3s"; check "spr_ctrl=12 with its fields (5gl) + spr_ctrl=1 (6g): accepted" 0 $?
+check "5gl: the six he_spr_* lines, as given (lists space-separated)" "yes yes yes yes yes yes" \
+	"$(hdr_has bcawl0 he_spr_sr_control=12) $(hdr_has bcawl0 he_spr_non_srg_obss_pd_max_offset=10) $(hdr_has bcawl0 he_spr_srg_obss_pd_min_offset=2) $(hdr_has bcawl0 he_spr_srg_obss_pd_max_offset=15) $(hdr_has bcawl0 'he_spr_srg_bss_colors=1 2 10 63') $(hdr_has bcawl0 'he_spr_srg_partial_bssid=0 5')"
+check "6g spr_ctrl=1: the control line only; 2g without spr_ctrl: no he_spr line" "yes 1 0" \
+	"$(hdr_has bcawl2 he_spr_sr_control=1) $(grep -c '^he_spr_' "$T/o/hdr-bcawl2") $(grep -c '^he_spr_' "$T/o/hdr-bcawl3")"
+check "the single-BSS config carries he_spr_sr_control too" 1 "$(grep -c '^he_spr_sr_control=12$' "$T/o/bss-bcawl0.conf")"
+conf_ok "spr"
+{ printf 'radio=2g\nax=0\nspr_ctrl=2\n'; net 1 a sae password1 2g 1; } > "$T/x3t"
+rm -f "$T/slots"; gen "$T/x3t"; check "2g ax=0 + spr_ctrl=2: accepted, warned, no he_spr line" "0 yes 0" \
+	"$? $(grep -q 'spr_ctrl=2 ignored with ax=0' "$T/err" && echo yes || echo no) $(grep -c '^he_spr_' "$T/o/hdr-bcawl3")"
 { printf 'country=US\nradio=5gl\nzwdfs=1\nchannel=52\nwidth=80\nradio=5gh\nzwdfs=0\n'; net 1 a sae password1 "5gl 5gh" 1; } > "$T/x4"
 rm -f "$T/slots"; gen "$T/x4"; check "country=US: zwdfs=1 on 5gl, zwdfs=0 on 5gh: accepted, no zwdfs warning" "0 no" \
 	"$? $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
@@ -1166,6 +1178,11 @@ for kv in 'radio=6g ax=0' 'radio=2g ax=2' 'radio=5gl be=2' 'radio=5gl twt=x' 'ra
 	{ printf '%s\n%s\n' "${kv%% *}" "${kv#* }"; net 1 a sae password1 2g 1; } > "$T/r"; refuse "$kv" "$T/r"
 done
 { net 1 a sae password1 2g 1; printf 'twt=1\n'; } > "$T/r"; refuse "network twt=1 (TWT is radio-wide)" "$T/r"
+# [TWT-SR] spr_*: out of range, or a field without its SR Control bit (or the bit without its field)
+for kv in 'spr_ctrl=32' 'spr_ctrl=x' 'spr_nsrg=21' 'spr_srg_min=-1' 'spr_srg_colors=64' 'spr_srg_bssid=a' \
+	'spr_ctrl=4' 'spr_nsrg=5' 'spr_ctrl=8\nspr_srg_min=1' 'spr_srg_colors=1' 'spr_ctrl=8\nspr_srg_min=9\nspr_srg_max=3'; do
+	{ printf 'radio=5gl\n'"$kv"'\n'; net 1 a sae password1 5gl 1; } > "$T/r"; refuse "radio=5gl $kv" "$T/r"
+done
 { printf 'radio=5gl\nax=0\nbe=1\n'; net 1 a sae password1 2g 1; } > "$T/r"; refuse "be=1 with ax=0 (EHT needs HE)" "$T/r"
 { printf 'radio=6g\nbe=0\nchannel=37\nwidth=320\n'; net 1 a sae password1 6g 1; } > "$T/r"; refuse "6g be=0 at 320 MHz" "$T/r"
 mv "$T/slots.keep0" "$T/slots.keep"
@@ -1179,6 +1196,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 	"feature he 1|feature eht 1|feature twt_responder 1|feature zwdfs 1|feature monitor 1|feature led 1|" \
 	"$(for k in he eht twt_responder zwdfs monitor led; do grep "^feature $k " "$T/feat"; done | tr '\n' '|')"
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
+check "-F: feature spr 1 (HE spatial reuse, TWT-SR)" "feature spr 1" "$(grep '^feature spr ' "$T/feat")"
 check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
 check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192" \
