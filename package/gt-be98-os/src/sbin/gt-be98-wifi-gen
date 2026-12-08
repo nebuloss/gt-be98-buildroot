@@ -17,7 +17,7 @@
 #                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
 #                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
-#                    [-Y BAND]
+#                    [-Y BAND] [-W]
 #   gt-be98-wifi-gen -F
 #
 #   -n  the network list (format below)          -o  output dir (created)
@@ -85,6 +85,12 @@
 #       service passes what wpa_supplicant reports (gt-be98-wifi-sta freq)
 #   -X  ctrl_interface of the station's wpa_supplicant (default
 #       /run/wpa_supplicant)
+#   -W  BENCH ONLY (the service passes it when conf.d WIFI_BENCH_STA_MLO
+#       names the client-side MLO TEST module, never in a shipped setup): the
+#       station joins as a Wi-Fi 7 MLD. It must run on 6g or 5gh (an MLO
+#       group member), and no network may have a BSS on 5gh or 6g: each
+#       member radio carries a link of the station (open-wifi STA-MLO
+#       companions need a radio with no AP). Such a network is refused.
 #   -Y  the band the station runs on NOW (2g|5gl|5gh|6g): the station= band
 #       or one of its fallback= bands (the service passes the band chosen by
 #       gt-be98-wifi-sta's band step, $STATE/sta-band). Another band, or none:
@@ -808,7 +814,7 @@ KV=${GT_BE98_KV:-0}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
-NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD='' STABAND=''
+NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD='' STABAND='' STAMLO=0
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 usage() { sed -n '/^#   gt-be98-wifi-gen -n/,/^#   -F  /p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 # what this generator supports (-F): keep it in line with the checks below
@@ -892,14 +898,14 @@ features() {
 	echo "feature kv $KV"
 	echo "feature steer $KV"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:Y: o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:Y:W o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; Y) STABAND=$OPTARG ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; Y) STABAND=$OPTARG ;; W) STAMLO=1 ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
@@ -943,7 +949,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" -v stamlo="$STAMLO" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -1584,6 +1590,12 @@ END {
 			else warn("-Y " staband ": not a band of the station (" stord "): the station runs on " stab)
 		}
 	}
+	# ---- [BENCH STA-MLO] -W: the client-side MLO TEST module (bench only) ----
+	if (stamlo) {
+		if (!nsta || !stenab) err("-W (bench station MLO): it needs an enabled station= block")
+		else if (stab != "6g" && stab != "5gh") err("-W (bench station MLO): the station must run on 6g or 5gh (an MLO group member), not " stab)
+		else warn("BENCH station MLO (-W): the station on " stab " joins as a Wi-Fi 7 MLD (the MLO TEST module); radios 5gh and 6g carry no AP")
+	}
 	# the top 6 GHz channel a 320 MHz block may reach (-6, else by country)
 	T6 = (sixtop != "") ? sixtop + 0 : (country == "US") ? 233 : 93
 	# ---- validate each network ----
@@ -1682,6 +1694,9 @@ END {
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		if (mld[i]) mldcheck(i, tag)
+		# [BENCH STA-MLO] -W: each member radio carries a link of the station MLD
+		if (stamlo && (((i, "5gh") in hasb) || ((i, "6g") in hasb)))
+			nerrf(i, tag ": -W (bench station MLO) refuses a BSS on radio 5gh or 6g (each MLO group member carries a link of the station MLD and runs no AP)")
 	}
 	# one MLO network per list: one multi-link device (mld0)
 	nml = 0

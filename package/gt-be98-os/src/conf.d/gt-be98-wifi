@@ -3,6 +3,12 @@
 #WIFI_ARGS="bind_domain=2 max_eps=1 hybrid_msi=0 rx_nullbuf=0"
 WIFI_ARGS=
 WIFI_KO=
+# BENCH ONLY, never set in an image: the path of the client-side MLO TEST
+# module (gt-be98-open-wifi `mlobench-stamlo`, -DBCA_TEST_STA_MLO). Set, and
+# the file present, it is loaded instead of the image's builds and the
+# station= joins as a Wi-Fi 7 MLD (gt-be98-wifi-gen -W: the station on 6g or
+# 5gh, no BSS on 5gh or 6g). Empty: off.
+WIFI_BENCH_STA_MLO=
 # The Wi-Fi networks (see /etc/hostapd/networks.conf.example and
 # /usr/sbin/gt-be98-wifi-gen): each network becomes one BSS on each radio of
 # its band set, all radios in one hostapd process. Their bridges brwifi<id>,

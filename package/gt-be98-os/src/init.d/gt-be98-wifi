@@ -312,13 +312,29 @@ SYSMOD=${GT_BE98_SYSMODULE:-/sys/module}
 ko_mlo_wanted() { grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null; }
 # the module file the list wants ("" = modprobe, the image's own build)
 ko_for_list() {
+	if bench_sta_mlo; then echo "$WIFI_BENCH_STA_MLO"; return 0; fi
 	if [ -n "${WIFI_KO:-}" ]; then echo "$WIFI_KO"; return 0; fi
 	[ -f "$KO_SINGLE" ] || return 0
 	ko_mlo_wanted || echo "$KO_SINGLE"
 }
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the client-side MLO TEST module
+# (bench only; a missing file is ignored with a warning, the image's builds run)
+bench_sta_mlo() {
+	[ -n "${WIFI_BENCH_STA_MLO:-}" ] || return 1
+	[ -f "$WIFI_BENCH_STA_MLO" ] && return 0
+	ewarn "WIFI_BENCH_STA_MLO $WIFI_BENCH_STA_MLO: no such file (the bench station-MLO module): ignored"
+	return 1
+}
 # 0 = the loaded module is not the build the list wants (an MLO image only)
 ko_mismatch() {
 	local have single
+	if bench_sta_mlo; then
+		wifi_loaded || return 1
+		have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+		single=$(modinfo -F srcversion "$WIFI_BENCH_STA_MLO" 2>/dev/null)
+		[ -n "$have" ] && [ -n "$single" ] && [ "$have" != "$single" ]
+		return
+	fi
 	[ -z "${WIFI_KO:-}" ] && [ -f "$KO_SINGLE" ] && wifi_loaded || return 1
 	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
 	single=$(modinfo -F srcversion "$KO_SINGLE" 2>/dev/null)
@@ -1318,7 +1334,7 @@ six_top() {
 # $1 = "again": the same list rendered once more with the stations'
 # frequencies (-U) that changed since; the bridges/VLANs are not re-read
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb sm
 	WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1335,6 +1351,9 @@ gen_networks() {
 	bp=$(bcnprot_bands)
 	st=$(six_top)
 	sb=$(sta_band)
+	# [BENCH STA-MLO] the station joins as an MLD (gt-be98-wifi-gen -W)
+	sm=
+	bench_sta_mlo 2>/dev/null && sm=-W
 	# the AP MLD addresses of this module load (MLO-STALE-MLD-DELETE-TRAP)
 	[ -f "$STATE/mld.load" ] && mz=$(tr '\n' ' ' < "$STATE/mld.load") && mz=${mz% }
 	# shellcheck disable=SC2086 # $cc: an option or nothing
@@ -1342,7 +1361,7 @@ gen_networks() {
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
-		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ||
+		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run

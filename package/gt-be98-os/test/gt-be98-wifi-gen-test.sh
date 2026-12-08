@@ -2238,6 +2238,20 @@ stref "fallback= band twice" "listed twice (or the station= band)" station=2g ss
 stref "fallback= the station= band" "listed twice (or the station= band)" station=2g ssid=x security=sae passphrase=SECRETpass fallback=2g $(nl "$N1")
 stref "fallback= with bssid=" "bssid= and fallback= exclude each other" station=2g ssid=x security=sae passphrase=SECRETpass bssid=02:00:5e:00:53:01 fallback=5gl $(nl "$N1")
 stref "fallback=6g with psk2" "6 GHz needs WPA3 (security=sae or psk2sae) (6g is a fallback= band)" station=2g ssid=x security=psk2 passphrase=SECRETpass fallback=6g $(nl "$N1")
+# [BENCH STA-MLO] -W (conf.d WIFI_BENCH_STA_MLO, bench only): the station on an MLO member, no BSS on 5gh/6g
+{ stab 6g ssid=up security=sae passphrase=password9; net 1 a sae password1 "2g 5gl" 1; } > "$T/sm1"
+rm -f "$T/slots"; gen "$T/sm1" -W
+check "-W: 6g station, networks on 2g/5gl only: accepted, station 6g, said" "0 station 6g bcawl2 yes" \
+	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan") $(grep -q 'BENCH station MLO (-W): the station on 6g joins as a Wi-Fi 7 MLD' "$T/err" && echo yes || echo no)"
+{ stab 6g ssid=up security=sae passphrase=password9; net 1 a sae password1 "2g 5gh" 1; } > "$T/sm2"
+rm -f "$T/slots"; gen "$T/sm2" -W
+check "-W: a network with a 5gh BSS: refused, named" "1 yes" "$? $(grep -q 'network 1: -W (bench station MLO) refuses a BSS on radio 5gh or 6g' "$T/err" && echo yes || echo no)"
+rm -f "$T/slots"; gen "$T/sm2"; check "no -W: the same list is accepted" 0 $?
+{ stab 5gl ssid=up security=sae passphrase=password9; net 1 a sae password1 2g 1; } > "$T/sm3"
+rm -f "$T/slots"; gen "$T/sm3" -W
+check "-W: a 5gl station (no MLO member): refused" "1 yes" "$? $(grep -q 'the station must run on 6g or 5gh (an MLO group member), not 5gl' "$T/err" && echo yes || echo no)"
+{ net 1 a sae password1 2g 1; } > "$T/sm4"
+rm -f "$T/slots"; gen "$T/sm4" -W; check "-W without a station: refused" "1 yes" "$? $(grep -q 'it needs an enabled station= block' "$T/err" && echo yes || echo no)"
 # a fallback= radio carries one network less (the station may take its slot 0)
 { stab 2g fallback=5gl; for i in 1 2 3 4; do net $i n$i sae password$i 5gl $i; done; } > "$T/r"
 rm -f "$T/slots"; gen "$T/r"; check "fallback=5gl, 4 networks on 5gl, -C 4: refused (at most 3)" "1 yes" "$? $(grep -q 'radio 5gl: 4 networks, at most 3 per radio (its station takes one of 4)' "$T/err" && echo yes || echo no)"

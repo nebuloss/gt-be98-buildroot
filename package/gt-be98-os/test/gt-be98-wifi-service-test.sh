@@ -1195,6 +1195,15 @@ check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprob
 check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
 rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
 check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W
+rc stop; unset WIFI_KO; WIFI_BENCH_STA_MLO="$T/stamlo.ko"; : > "$WIFI_BENCH_STA_MLO"; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=password9\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rc start
+check "BENCH STA-MLO: the TEST module loaded (insmod), the generator said -W" "insmod $T/stamlo.ko|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+rm -f "$WIFI_BENCH_STA_MLO"; rc stop; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"; rc start
+check "BENCH STA-MLO: the file missing: ignored, warned, no -W" "yes|no" \
+	"$(grep -q 'WIFI_BENCH_STA_MLO .*no such file' "$T/out" && echo yes || echo no)|$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+unset WIFI_BENCH_STA_MLO
 rc stop; unset WIFI_KO; unset -f modinfo insmod; KO_SINGLE="$T/none.ko"; rm -rf "$SYSMOD"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
 wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
