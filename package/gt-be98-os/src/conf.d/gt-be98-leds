@@ -8,9 +8,15 @@ WIFI_LEDS="bcawl3 bcawl0 bcawl1 bcawl2"
 # further LEDs: "led=netdev ..." and "led=trigger ..." (LED names as in
 # /sys/class/leds). The board device tree (open-ethernet series.leds)
 # declares the front panel: white:power (lit at boot), white:lan,
-# white:lan-6 ("10G LAN-6"), white:wan, red:wan, afc. As stock rc: WAN
-# follows the WAN port (rnr0, "10G WAN/LAN-1"), 10G LAN follows rnr3, LAN
-# is lit while a 2.5G jack has link (rtl8372.ko trigger rtl8372-jacks).
-# red:wan (link without Internet) and afc stay off.
-LED_NETDEV="white:wan=rnr0 white:lan-6=rnr3"
+# white:lan-6 ("10G LAN-6"), white:wan, red:wan, afc. As stock rc: 10G LAN
+# follows rnr3, LAN is lit while a LAN port has link and blinks on LAN
+# traffic (rtl8372.ko trigger rtl8372-jacks + LAN_LED_*), WAN white /
+# red follow the WAN state (WAN_LEDS). afc stays off.
+LED_NETDEV="white:lan-6=rnr3"
 LED_TRIGGER="white:lan=rtl8372-jacks"
+# the WAN pair: lit when connected, lit otherwise ("" = leave both alone)
+WAN_LEDS="white:wan red:wan"
+# also light the LAN LED: "1G LAN-5" (not behind the switch)
+LAN_LED_LINK="rnr2"
+# blink the LAN LED on their traffic (stock: eth1 = the switch uplink, eth2)
+LAN_LED_ACTIVITY="rnr1 rnr2"

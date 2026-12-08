@@ -77,10 +77,10 @@
 #  restored and read back; the LAB poke stays behind -DRTL8372_LAB; shipped rtl8372.ko 7010af97, 0 params; driver/rtl8372 + tests + docs)
 # oe-cfg80211-monitor-radio-2026-11-25 65712bd (imgint17a, MLO: RC15 ba2aae8 + kernel patch 1200 in series.wifi: on a
 #  multi-radio wiphy a monitor tunes its own radio; single-radio wiphys unchanged; KUnit 64/64 under UML on v7.2.9)
-# oe-leds-2026-12-08 a09e400 (65712bd + kernel series.leds 1300-1302: the front-panel LEDs as gpio-leds on their
-#  active-low SoC GPIOs + pinctrl GPIO groups; rtl8372.ko LED trigger "rtl8372-jacks"; docs/front-panel-leds.md.
+# oe-leds-2026-12-08 f3418a8 (65712bd + kernel series.leds 1300-1302: the front-panel LEDs as gpio-leds on their
+#  active-low SoC GPIOs + pinctrl GPIO groups; rtl8372.ko LED trigger "rtl8372-jacks" = stock LAN LED (link incl. led_link_netdevs, activity blink); docs/front-panel-leds.md.
 #  The kernel series changed: an existing output tree needs linux-dirclean. Not yet on silicon.)
-GT_BE98_OPEN_ETHERNET_VERSION = a09e40086e9ad902f078966cd1c45abf87c641e9
+GT_BE98_OPEN_ETHERNET_VERSION = f3418a8cf64b4d2631a17ac03c9138a3d30218b6
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

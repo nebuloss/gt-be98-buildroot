@@ -88,19 +88,47 @@ check "control: no uevent -> no LED found for bcawl1" "[none] netdev yes" "$(cat
 check "usage: exit 2" 2 "$(run bogus > /dev/null; echo $?)"
 
 # the shipped defaults (conf.d) on the board's front-panel LEDs (open-ethernet
-# series.leds) + the rtl8372-jacks trigger; Wi-Fi LEDs absent here
-rm -rf "$T/leds"; mkdir -p "$T/net/rnr3/device"
+# series.leds) + the rtl8372-jacks trigger; Wi-Fi LEDs absent here. A stub
+# gt-be98-wan (status) and ip (-6 route) give the WAN state.
+rm -rf "$T/leds"; mkdir -p "$T/net/rnr3/device" "$T/bin" "$T/rtl/mdio_bus:1d"
+: > "$T/rtl/mdio_bus:1d/led_link_netdevs"; : > "$T/rtl/mdio_bus:1d/led_activity_netdevs"
+cat > "$T/bin/wan" <<'W'
+#!/bin/sh
+cat "$WAN_STATUS"
+W
+cat > "$T/bin/ip" <<'W'
+#!/bin/sh
+cat "$IP6_DEFAULT" 2>/dev/null
+W
+chmod +x "$T/bin/wan" "$T/bin/ip"
+export GT_BE98_WAN_TOOL="$T/bin/wan" GT_BE98_RTL8372="$T/rtl" WAN_STATUS="$T/wanst" IP6_DEFAULT="$T/ip6" PATH="$T/bin:$PATH"
+printf 'proto=dhcp\nport=rnr0\nifname=rnr0\ngw4=192.0.2.1\n' > "$T/wanst"; echo 1 > "$T/net/rnr0/carrier"
 mkled white:wan netdev; mkled white:lan-6 netdev; mkled white:lan netdev rtl8372-jacks; mkled red:wan netdev
 cp "$here/../src/conf.d/gt-be98-leds" "$T/conf"
 run apply > "$T/out"; rc=$?
-check "shipped defaults: WAN on rnr0, 10G LAN-6 on rnr3, LAN on rtl8372-jacks, red:wan untouched" \
-	"0 netdev rnr0 netdev rnr3 rtl8372-jacks [none] netdev" \
-	"$rc $(cat "$T/leds/white:wan/trigger") $(cat "$T/leds/white:wan/device_name") $(cat "$T/leds/white:lan-6/trigger") $(cat "$T/leds/white:lan-6/device_name") $(cat "$T/leds/white:lan/trigger") $(cat "$T/leds/red:wan/trigger")"
+check "shipped defaults: 10G LAN-6 on rnr3, LAN on rtl8372-jacks + its netdevs, WAN connected: white 1 red 0" \
+	"0 netdev rnr3 rtl8372-jacks rnr2|rnr1 rnr2 none 1 none 0" \
+	"$rc $(cat "$T/leds/white:lan-6/trigger") $(cat "$T/leds/white:lan-6/device_name") $(cat "$T/leds/white:lan/trigger") $(cat "$T/rtl/mdio_bus:1d/led_link_netdevs")|$(cat "$T/rtl/mdio_bus:1d/led_activity_netdevs") $(cat "$T/leds/white:wan/trigger") $(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/trigger") $(cat "$T/leds/red:wan/brightness")"
+echo 0 > "$T/net/rnr0/carrier"; run wan > /dev/null
+check "WAN port without carrier (a lease still listed): white 0 red 1" "0 1" "$(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/brightness")"
+echo 1 > "$T/net/rnr0/carrier"; printf 'proto=dhcp\nport=rnr0\nifname=rnr0\ngw4=\n' > "$T/wanst"; run wan > /dev/null
+check "carrier, no default route (not connected): white 0 red 1" "0 1" "$(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/brightness")"
+echo "default via fe80::1 proto ra metric 1024" > "$T/ip6"; run wan > /dev/null
+check "carrier + an IPv6 default route only: connected" "1 0" "$(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/brightness")"
+rm -f "$T/ip6"; printf 'proto=pppoe\nport=rnr0\nifname=pppoe-wan\ngw4=dev\n' > "$T/wanst"; run wan > /dev/null
+check "PPPoE up (default route on pppoe-wan): connected" "1 0" "$(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/brightness")"
+printf 'error=bad\n' > "$T/wanst"; run wan > /dev/null
+check "control: gt-be98-wan status fails -> not connected" "0 1" "$(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/brightness")"
+printf 'LEDS_OFF=1\n' > "$T/conf"; run wan > /dev/null
+check "LEDS_OFF=1: both WAN LEDs off" "0 0" "$(cat "$T/leds/white:wan/brightness") $(cat "$T/leds/red:wan/brightness")"
+printf 'WAN_LEDS=""\n' > "$T/conf"; echo 1 > "$T/leds/red:wan/brightness"; run wan > /dev/null
+check "WAN_LEDS empty: the WAN LEDs are left alone" "1" "$(cat "$T/leds/red:wan/brightness")"
 # control: rtl8372.ko not loaded (trigger not offered): LAN refused, exit 1, the rest still applied
-mkled white:lan netdev; mkled white:wan netdev
+cp "$here/../src/conf.d/gt-be98-leds" "$T/conf"; rm -rf "$T/rtl"
+mkled white:lan netdev; mkled white:lan-6 netdev
 run apply > "$T/out"; rc=$?
-check "control: no rtl8372-jacks trigger -> LAN refused (exit 1), WAN still on rnr0" "1 [none] netdev netdev yes" \
-	"$rc $(cat "$T/leds/white:lan/trigger") $(cat "$T/leds/white:wan/trigger") $(grep -q 'white:lan: trigger rtl8372-jacks not offered' "$T/out" && echo yes || echo no)"
+check "control: no rtl8372 -> LAN refused (exit 1), 10G LAN-6 still on rnr3" "1 [none] netdev netdev yes" \
+	"$rc $(cat "$T/leds/white:lan/trigger") $(cat "$T/leds/white:lan-6/trigger") $(grep -q 'white:lan: trigger rtl8372-jacks not offered' "$T/out" && echo yes || echo no)"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
