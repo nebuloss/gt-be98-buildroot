@@ -7,6 +7,12 @@
 # Hook for the webui-go port (separate repository and build): installs a
 # prebuilt delivery from a local directory; nothing is downloaded or built.
 # www-portal/, www-captive/ and scripts/ are never installed.
+#
+# Web UI pin of the build (the delivery is chosen by WEBUI_DIR in the build conf, built on the build host with
+# gt-be98-webui-go tools/build-delivery.sh; nothing in this file selects it):
+# dev-int 2026-12-08 (imgdev2+): wu-features-2026-12-08 2e8e4e3df83dff8216510c6bfa6774978400fcad,
+#  --version gt-be98-rc16-20-g2e8e4e3, delivery webui.dev-int-2e8e4e3,
+#  webui sha256 6177d6e296400324b4af5cce901f2c92a3e5b0fcf16060993b5d9a0f2831e244 (RC17: 5c69a41, 5efeaba6...)
 GT_BE98_WEBUI_SOURCE =
 GT_BE98_WEBUI_LICENSE = see gt-be98-webui-go
 GT_BE98_WEBUI_DIR_SRC = $(call qstrip,$(BR2_PACKAGE_GT_BE98_WEBUI_DIR))
