@@ -50,6 +50,8 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/08-gt-be98-lan
 	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/09-gt-be98-gw \
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/09-gt-be98-gw
+	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/10-gt-be98-leds \
+		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/10-gt-be98-leds
 	mkdir -p $(TARGET_DIR)/etc/gt-be98-wan && chmod 0700 $(TARGET_DIR)/etc/gt-be98-wan
 	mkdir -p $(TARGET_DIR)/rom $(TARGET_DIR)/overlay $(TARGET_DIR)/data \
 		$(TARGET_DIR)/etc/ssh/authorized_keys $(TARGET_DIR)/etc/syslog.d

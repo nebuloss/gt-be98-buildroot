@@ -8,7 +8,9 @@
 description="LED triggers (Wi-Fi radio up/traffic, LED_NETDEV, LED_TRIGGER)"
 
 depend() {
-	after gt-be98-drivers
+	# gt-be98-lan loads rtl8372.ko, whose trigger (rtl8372-jacks) the LAN
+	# LED uses
+	after gt-be98-drivers gt-be98-lan
 }
 
 start() {
