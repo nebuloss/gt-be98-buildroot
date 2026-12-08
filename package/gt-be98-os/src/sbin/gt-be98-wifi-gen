@@ -205,6 +205,13 @@
 #                                   6g:
 #                                   refused (the driver's survey does not
 #                                   serve 6 GHz, open-wifi ACS-1 H2-H4).
+#                                   After the pick, gt-be98-rfscan's
+#                                   daemon re-optimises: a channel whose
+#                                   others' airtime stays >= 40 % moves
+#                                   (CSA, after >= 900 s on it) to a
+#                                   quieter block that needs no CAC
+#                                   (stock acsd2's thresholds; see its
+#                                   header). A numeric channel never moves.
 #                                   A station radio (station=) takes its
 #                                   uplink's channel (-U), the default
 #                                   channel before it associates; a
