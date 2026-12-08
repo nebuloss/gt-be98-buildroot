@@ -839,6 +839,134 @@ reset
 printf 'WAN_PROTO=dhcp\nWAN_VLAN=835\n' > "$T/etc/wan.conf"
 check "  control: a non-PPPoE WAN prints no ppp_* line" 0 "$(wan status | grep -c '^ppp_')"
 
+# ---- dual-WAN failover (WAN2_*, FAILOVER_*) ---------------------------------------------
+# fakes: ping passes through DEV when $FAKE/ping-ok-DEV exists; conntrack logs
+cat > "$T/bin/ping" <<'X'
+#!/bin/sh
+echo "ping $*" >> "$FAKE/log"
+d=; while [ $# -gt 0 ]; do [ "$1" = -I ] && d=$2; shift; done
+[ -e "$FAKE/ping-ok-$d" ]
+X
+printf '#!/bin/sh\necho "conntrack $*" >> "$FAKE/log"\nexit 0\n' > "$T/bin/conntrack"
+chmod +x "$T/bin/ping" "$T/bin/conntrack"
+reset
+B="WAN2_PROTO=dhcp WAN2_PORT=usb0"
+check "fo: WAN2_PORT without WAN2_PROTO refused" 1 "$(ck WAN2_PORT=usb0)"
+check "fo: FAILOVER_TARGETS without a backup refused" 1 "$(ck FAILOVER_TARGETS=192.0.2.1)"
+check "  control: a dhcp backup on usb0" 0 "$(ck $B)"
+check "fo: WAN2_PROTO=pppoe refused (one pppd)" 1 "$(ck WAN2_PROTO=pppoe WAN2_PORT=usb0)"
+check "fo: WAN2_PORT = the primary's port refused" 1 "$(ck WAN2_PROTO=dhcp WAN2_PORT=rnr0)"
+check "  control: rnr1" 0 "$(ck WAN2_PROTO=dhcp WAN2_PORT=rnr1)"
+check "fo: WAN2_PORT wlan0 refused" 1 "$(ck WAN2_PROTO=dhcp WAN2_PORT=wlan0)"
+check "  control: wwan0 / eth1" "0 0" "$(ck WAN2_PROTO=dhcp WAN2_PORT=wwan0) $(ck WAN2_PROTO=dhcp WAN2_PORT=eth1)"
+check "fo: WAN2_VLAN on a USB netdev refused" 1 "$(ck $B WAN2_VLAN=10)"
+check "  control: WAN2_VLAN on rnr1" 0 "$(ck WAN2_PROTO=dhcp WAN2_PORT=rnr1 WAN2_VLAN=10)"
+check "fo: static backup without gw refused" 1 "$(ck WAN2_PROTO=static WAN2_PORT=rnr1 WAN2_ADDR=203.0.113.2/24)"
+check "  control: with gw" 0 "$(ck WAN2_PROTO=static WAN2_PORT=rnr1 WAN2_ADDR=203.0.113.2/24 WAN2_GW=203.0.113.1)"
+check "fo: WAN2_ADDR on a dhcp backup refused" 1 "$(ck $B WAN2_ADDR=203.0.113.2/24)"
+check "fo: target 'example' refused" 1 "$(ck $B FAILOVER_TARGETS=example)"
+check "fo: 5 targets refused" 1 "$(ck $B 'FAILOVER_TARGETS="192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4 192.0.2.5"')"
+check "  control: v4 + v6 targets" 0 "$(ck $B 'FAILOVER_TARGETS="192.0.2.1 2001:db8::1"')"
+check "fo: FAILOVER_INTERVAL 0 / FAILOVER_DOWN 21 / FAILOVER_UP 0 refused" "1 1 1" \
+	"$(ck $B FAILOVER_INTERVAL=0) $(ck $B FAILOVER_DOWN=21) $(ck $B FAILOVER_UP=0)"
+check "fo: FAILBACK 2 / FAILBACK_DELAY 3601 refused" "1 1" "$(ck $B FAILBACK=2) $(ck $B FAILBACK_DELAY=3601)"
+check "  control: FAILBACK=0 FAILBACK_DELAY=0" 0 "$(ck $B FAILBACK=0 FAILBACK_DELAY=0)"
+check "fo: WAN_METRIC 1 with a backup refused (the failover route is metric 1)" 1 "$(ck $B WAN_METRIC=1)"
+check "  control: WAN_METRIC 2" 0 "$(ck $B WAN_METRIC=2)"
+check "  control: WAN_METRIC 1 without a backup" 0 "$(ck WAN_METRIC=1)"
+cfg WAN_VLAN=835
+check "fo: no backup: check prints no WAN2/FAILOVER line" 0 "$(wan check "$T/c.conf" | grep -c '^\(WAN2_\|FAILOVER\|FAILBACK\|IFNAME2\)')"
+check "fo: no backup: dhcpcd config has no backup block" 0 "$(GT_BE98_WAN_CONF="$T/c.conf" wan dhcpcd-conf >/dev/null; grep -c 'metric 9000' "$T/run/dhcpcd.conf")"
+check "fo: no backup: failover-status" "failover=0" "$(GT_BE98_WAN_CONF="$T/c.conf" wan failover-status)"
+cfg $B 'FAILOVER_TARGETS="192.0.2.1"'
+check "fo: check normalizes the backup" "WAN2_PROTO=dhcp|WAN2_PORT=usb0|FAILOVER_TARGETS=\"192.0.2.1\"|FAILOVER_INTERVAL=5|FAILOVER_DOWN=3|FAILOVER_UP=5|FAILBACK=1|FAILBACK_DELAY=60|IFNAME2=usb0" \
+	"$(wan check "$T/c.conf" | grep -E '^(WAN2_PROTO|WAN2_PORT|FAILOVER|FAILBACK|IFNAME2)' | tr '\n' '|' | sed 's/|$//')"
+# dhcpcd: the backup's block with metric 9000, allowed even if the image's list does not name it
+printf 'WAN2_PROTO=static\nWAN2_PORT=usb0\nWAN2_ADDR=203.0.113.2/24\nWAN2_GW=203.0.113.1\n' > "$T/etc/wan.conf"
+wan dhcpcd-conf >/dev/null
+check "fo: dhcpcd block of the backup" "interface usb0|metric 9000|static ip_address=203.0.113.2/24|static routers=203.0.113.1" \
+	"$(sed -n '/^interface usb0$/,/^static routers/p' "$T/run/dhcpcd.conf" | tr '\n' '|' | sed 's/|$//')"
+check "fo: usb0 is already allowed by the image's usb* (not appended)" no "$(yes_no grep -qE '^allowinterfaces .* usb0' "$T/run/dhcpcd.conf")"
+printf 'WAN2_PROTO=dhcp\nWAN2_PORT=rnr1\n' > "$T/etc/wan.conf"; wan dhcpcd-conf >/dev/null
+check "fo: a backup on rnr1 is appended to allowinterfaces" yes "$(yes_no grep -qE '^allowinterfaces .* rnr1$' "$T/run/dhcpcd.conf")"
+check "fo: is not the default config (the primary's own block, no metric)" "interface rnr0" "$(grep -m1 '^interface rnr0$' "$T/run/dhcpcd.conf")"
+
+# start / the monitor / the state machine
+reset
+mkdir -p "$T/net/usb0" "$T/net/rnr1/device"; echo up > "$T/net/usb0/operstate"; : > "$T/net/rnr1/device/flows_flush"
+printf 'WAN2_PROTO=dhcp\nWAN2_PORT=usb0\nFAILOVER_DOWN=2\nFAILOVER_UP=2\nFAILBACK_DELAY=10\n' > "$T/etc/wan.conf"
+wan start 2>/dev/null
+check "fo start: the monitor is started" yes "$(yes_no has "$FAKE/log" 'start-stop-daemon --start --background --make-pidfile --pidfile')"
+check "fo start: the backup's input filter" yes "$(yes_no grep -qF 'iifname "usb0" drop' "$T/run/wan.nft")"
+check "fo start: no input filter on the management port rnr0" no "$(yes_no grep -qF 'iifname "rnr0" drop' "$T/run/wan.nft")"
+check "fo start: active primary, ifname rnr0" "primary rnr0" "$(wan failover-status | sed -n 's/^active=//p') $(wan ifname)"
+echo "2: rnr0    inet 198.51.100.10/24 brd 198.51.100.255 scope global rnr0" > "$FAKE/addr4-rnr0"
+echo "3: usb0    inet 192.0.2.20/24 brd 192.0.2.255 scope global usb0" > "$FAKE/addr4-usb0"
+echo "default via 198.51.100.1 dev rnr0 proto dhcp src 198.51.100.10 metric 1002" > "$FAKE/route4-rnr0"
+echo "default via 192.0.2.1 dev usb0 proto dhcp src 192.0.2.20 metric 9000" > "$FAKE/route4-usb0"
+echo "default via fe80::1 dev usb0 proto ra metric 9000 pref medium" > "$FAKE/route6-usb0"
+: > "$FAKE/ping-ok-rnr0"; : > "$FAKE/ping-ok-usb0"
+fs() { wan failover-status | sed -n "s/^$1=//p"; }
+: > "$FAKE/log"
+wan failover-tick
+check "fo: no target set: the WAN's own gateway is pinged through it" yes "$(yes_no has "$FAKE/log" 'ping -4 -n -q -c 1 -W 2 -I usb0 192.0.2.1')"
+check "fo: one passed backup sample: not up yet (FAILOVER_UP=2)" 0 "$(fs backup_up)"
+wan failover-tick
+check "fo: two passed: the backup is up, still on the primary" "1 primary" "$(fs backup_up) $(fs active)"
+rm -f "$FAKE/ping-ok-rnr0"; : > "$FAKE/log"
+wan failover-tick
+check "fo: one failed primary sample: no switch (hysteresis)" "1 primary" "$(fs primary_up) $(fs active)"
+printf 'nat 192.168.1.0/24\n' > "$T/lan.applied"
+LAN_APPLIED="$T/lan.applied" wan failover-tick 2>/dev/null
+check "fo: two failed: failover to the backup" "0 backup usb0" "$(fs primary_up) $(fs active) $(wan ifname)"
+check "fo failover: the metric-1 default through the backup (v4)" yes "$(yes_no has "$FAKE/log" 'ip -4 route replace default via 192.0.2.1 dev usb0 metric 1')"
+check "fo failover: and v6 (the backup has an IPv6 default)" yes "$(yes_no has "$FAKE/log" 'ip -6 route replace default via fe80::1 dev usb0 metric 1')"
+check "fo failover: conntrack entries NATed to the old WAN address deleted" yes "$(yes_no has "$FAKE/log" 'conntrack -D -q 198.51.100.10')"
+check "fo failover: the Runner flow cache flushed for rnr0" "rnr0" "$(cat "$T/net/rnr1/device/flows_flush")"
+i=0; while [ $i -lt 20 ] && ! has "$FAKE/log" 'rc-service gt-be98-lan reroute'; do sleep 0.1; i=$((i + 1)); done
+check "fo failover: the routed LAN re-routes / re-NATs" yes "$(yes_no has "$FAKE/log" 'rc-service gt-be98-lan reroute')"
+check "fo: switches / hwflush counted" "1 1" "$(fs switches) $(fs hwflush)"
+check "fo status: fo_ keys" "fo_active=backup fo_active_ifname=usb0" "$(wan status | grep -E '^fo_active(_ifname)?=' | tr '\n' ' ' | sed 's/ $//')"
+# the override is not taken for the backup's gateway (a new lease's gateway wins)
+printf 'default via 192.0.2.1 dev usb0 metric 1\ndefault via 192.0.2.254 dev usb0 proto dhcp metric 9000\n' > "$FAKE/route4-usb0"
+: > "$FAKE/log"; wan failover-tick
+check "fo on backup: the override follows the backup's new gateway" yes "$(yes_no has "$FAKE/log" 'ip -4 route replace default via 192.0.2.254 dev usb0 metric 1')"
+# failback: the primary up again (2 samples), then FAILBACK_DELAY=10 s
+: > "$FAKE/ping-ok-rnr0"
+wan failover-tick; wan failover-tick
+check "fo: primary up again, delay not over: still on the backup" "1 backup" "$(fs primary_up) $(fs active)"
+echo "1009.00 2000.00" > "$T/uptime"; wan failover-tick
+check "  9 s later: still on the backup" backup "$(fs active)"
+: > "$FAKE/log"; echo "1010.00 2000.00" > "$T/uptime"; wan failover-tick
+check "fo: 10 s later: failback to the primary" "primary rnr0" "$(fs active) $(wan ifname)"
+check "fo failback: the override routes removed" "yes yes" "$(yes_no has "$FAKE/log" 'ip -4 route del default dev usb0 metric 1') $(yes_no has "$FAKE/log" 'ip -6 route del default dev usb0 metric 1')"
+check "fo failback: conntrack entries NATed to the backup's address deleted" yes "$(yes_no has "$FAKE/log" 'conntrack -D -q 192.0.2.20')"
+check "fo failback: the flow cache flushed for usb0" usb0 "$(cat "$T/net/rnr1/device/flows_flush")"
+# FAILBACK=0: the backup is kept while it works, left when it dies
+wan stop 2>/dev/null
+check "fo stop: the monitor stopped and the state gone" "yes no" "$(yes_no has "$FAKE/log" 'start-stop-daemon --stop --pidfile') $(yes_no test -f "$T/run/failover")"
+printf 'WAN2_PROTO=dhcp\nWAN2_PORT=usb0\nFAILOVER_DOWN=1\nFAILOVER_UP=1\nFAILBACK=0\n' > "$T/etc/wan.conf"
+wan start 2>/dev/null; rm -f "$FAKE/ping-ok-rnr0"
+wan failover-tick 2>/dev/null
+check "fo FAILBACK=0: failed over" backup "$(fs active)"
+: > "$FAKE/ping-ok-rnr0"; echo "5000.00 2000.00" > "$T/uptime"; wan failover-tick 2>/dev/null
+check "fo FAILBACK=0: the primary back: the backup kept" backup "$(fs active)"
+rm -f "$FAKE/ping-ok-usb0"; wan failover-tick 2>/dev/null
+check "fo FAILBACK=0: the backup dies: back to the primary" primary "$(fs active)"
+# the backup absent (an unplugged phone) is down; nothing moves to it
+rm -rf "$T/net/usb0"; : > "$FAKE/ping-ok-usb0"; rm -f "$FAKE/ping-ok-rnr0"
+wan failover-tick 2>/dev/null; wan failover-tick 2>/dev/null
+check "fo: both down, the backup absent: stays on the primary" "0 primary" "$(fs backup_up) $(fs active)"
+# a stop while failed over removes the override
+mkdir -p "$T/net/usb0"; echo up > "$T/net/usb0/operstate"
+wan failover-tick 2>/dev/null; : > "$FAKE/log"
+check "  (failed over again)" backup "$(fs active)"
+wan stop 2>/dev/null
+check "fo stop while on the backup: the override removed" yes "$(yes_no has "$FAKE/log" 'ip -4 route del default dev usb0 metric 1')"
+rm -rf "$T/net/usb0" "$T/net/rnr1"; rm -f "$FAKE"/ping-ok-* "$FAKE"/addr4-* "$FAKE"/route4-* "$FAKE"/route6-usb0 "$T/lan.applied"
+echo "1000.00 2000.00" > "$T/uptime"
+reset
+
 echo "gt-be98-wan-test ($SH): $((n - fail))/$n ok"
 [ $fail -eq 0 ] && echo "all passed"
 [ $fail -eq 0 ]

@@ -5,8 +5,10 @@
 # /etc/gt-be98-wan/wan.conf (the default) it does nothing: the WAN is DHCP
 # on rnr0 by dhcpcd, as before. dhcpcd itself reads the config this tool
 # renders (init.d/dhcpcd start_pre). A trial config (web UI) lives only in
-# /run/gt-be98-wan and reverts by itself unless confirmed.
-description="WAN mode: DHCP (default) / static / PPPoE, optional VLAN, DHCPv6-PD"
+# /run/gt-be98-wan and reverts by itself unless confirmed. With a backup WAN
+# (WAN2_*), `gt-be98-wan start` also starts the failover monitor
+# (gt-be98-wan monitor, $RUN/failover.pid) and `stop` stops it.
+description="WAN mode: DHCP (default) / static / PPPoE, optional VLAN, DHCPv6-PD, dual-WAN failover"
 extra_started_commands="reload"
 
 depend() {

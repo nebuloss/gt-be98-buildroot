@@ -25,6 +25,11 @@
 #                                  "<prefix>/<len> <preferred s> <valid s>"
 #                                  (remaining; 4294967295 = infinite), rc 1
 #                                  and nothing printed when there is none
+#   gt-be98-wan failover-status    key=value state of the dual-WAN failover
+#                                  (failover=0 without a backup WAN)
+#   gt-be98-wan monitor            the failover monitor loop (started by
+#                                  `start` when a backup WAN is configured)
+#   gt-be98-wan failover-tick      one monitor pass (tests, diagnosis)
 #   gt-be98-wan input-nft TABLE IF [--igmp] [CIDR...]
 #                                  print an nft file: table inet TABLE with the
 #                                  WAN input filter on IF, plus accept from
@@ -57,6 +62,37 @@
 #   their /64s from what is left: this tool records the prefix ($RUN/pd6,
 #   `pd6`) and runs `gt-be98-gw reroute` when it changes. Without
 #   WAN_PD_LANS dhcpcd assigns it to no interface ("ia_pd ... -"))
+#   Dual-WAN failover (a BACKUP WAN; none = the single-WAN behaviour above,
+#   byte for byte):
+#   WAN2_PROTO=dhcp|static        the backup (PPPoE: the primary's only, one
+#                                 pppd per box)
+#   WAN2_PORT=rnr0..rnr3|usb0..9|wwan0..9|eth0..9   a Runner port, or a USB
+#                                 netdev (a tethered phone: cdc_ether /
+#                                 cdc_ncm / rndis_host name it usbN, ipheth
+#                                 ethN); never the primary's port
+#   WAN2_VLAN=1..4094 (Runner port)  WAN2_ADDR= WAN2_GW= WAN2_DNS= (static)
+#   FAILOVER_TARGETS="192.0.2.1 2001:db8::1"  up to 4 IPv4/IPv6 addresses,
+#                                 pinged THROUGH each WAN (ping -I); one
+#                                 answer = the sample passes. Empty: the
+#                                 WAN's own gateway (PPPoE: its peer); a WAN
+#                                 with neither is judged on link + address
+#   FAILOVER_INTERVAL=1..60 (s, 5)  FAILOVER_DOWN=1..20 (3 failed samples
+#                                 in a row = down)  FAILOVER_UP=1..60 (5
+#                                 passed samples in a row = up)
+#   FAILBACK=0|1 (1)  FAILBACK_DELAY=0..3600 (s, 60: the primary up that
+#                                 long before the WAN moves back)
+#   A sample passes when the WAN netdev exists, its link is not down, it
+#   has a global IPv4 address (the DHCP lease, the static address, the
+#   PPPoE session's IPCP) and a target answers. The backup's dhcpcd routes
+#   carry metric 9000 (never preferred); on failover a default route with
+#   metric 1 through the backup (IPv4, and IPv6 when the backup has an IPv6
+#   default) overrides the primary's, `ifname` names the backup, router
+#   mode / the routed LAN / the gateway networks re-route and re-NAT to it
+#   (their reroute), conntrack entries NATed to the old WAN's address are
+#   deleted (conntrack -D), and the Runner flow cache drops what used the old
+#   WAN (sysfs flows_flush, open-ethernet). IPv6 prefix delegation does NOT
+#   move: the LANs keep the primary's prefix, which the backup's ISP will
+#   not route; the backup gives IPv4 (and the box's own IPv6) only.
 # Settings: /etc/conf.d/gt-be98-wan (paths, IFACE_WAIT, WAN_TABLE6).
 set -u
 PATH=$PATH:/usr/sbin:/usr/bin:/sbin:/bin
@@ -95,6 +131,12 @@ IFACE_WAIT=${IFACE_WAIT:-20}
 WAN_TABLE6=${WAN_TABLE6:-182}
 PPP_IF=pppoe-wan
 TRIAL=$RUN/wan.trial.conf
+# dual-WAN failover: its state (key=value), the backup's route metric, the
+# failover override's metric (below any primary default: WAN_METRIC >= 2)
+FO=$RUN/failover
+B_METRIC=9000
+FO_METRIC=1
+PING_WAIT=${PING_WAIT:-2}
 APPLIED=$RUN/applied
 NFT_TABLE=gt_be98_wan
 # the largest MTU of a WAN port (open-ethernet framesize.c: max_mtu with the
@@ -142,6 +184,34 @@ wifi_trunk_vlans() {
 }
 
 # load FILE into W_* (defaults for a missing file or key); 1 + reason if invalid
+# static IPv4 settings of the WAN keyed K (WAN / WAN2): ADDR GW DNS
+static_check() {
+	local k=$1 a=$2 g=$3 d=$4 v l n=0
+	case "$a" in */*) ;; *) echo "${k}_ADDR '$a': a.b.c.d/prefix"; return 1 ;; esac
+	ipv4_ok "${a%/*}" && num_in "${a#*/}" 8 32 || { echo "${k}_ADDR '$a': a.b.c.d/prefix (8..32)"; return 1; }
+	ipv4_ok "$g" || { echo "${k}_GW '$g': an IPv4 address"; return 1; }
+	[ "$g" != "${a%/*}" ] || { echo "${k}_GW is the WAN's own address"; return 1; }
+	l=${a#*/}
+	if [ "$l" -lt 31 ]; then
+		v=$(( (0xffffffff << (32 - l)) & 0xffffffff ))
+		[ $(( $(ipv4_int "$g") & v )) = $(( $(ipv4_int "${a%/*}") & v )) ] ||
+			{ echo "${k}_GW $g is not in $a"; return 1; }
+	fi
+	for v in $d; do
+		ipv4_ok "$v" || { echo "${k}_DNS '$v': an IPv4 address"; return 1; }
+		n=$((n + 1))
+	done
+	[ $n -le 3 ] || { echo "${k}_DNS: at most 3 servers"; return 1; }
+	return 0
+}
+# a Wi-Fi trunk VLAN of port $1 is $2? (the WAN cannot take it)
+trunk_vlan() {
+	local v
+	wifi_trunk_vlans
+	[ "$TRUNK" = "$1" ] || return 1
+	for v in $TRUNK_VLANS; do [ "$v" = "$2" ] && return 0; done
+	return 1
+}
 load() {
 	local f=$1 v l n=0 lb
 	W_PROTO=$(val WAN_PROTO "$f"); W_PROTO=${W_PROTO:-dhcp}
@@ -166,21 +236,7 @@ load() {
 		fi
 	fi
 	if [ "$W_PROTO" = static ]; then
-		case "$W_ADDR" in */*) ;; *) echo "WAN_ADDR '$W_ADDR': a.b.c.d/prefix"; return 1 ;; esac
-		ipv4_ok "${W_ADDR%/*}" && num_in "${W_ADDR#*/}" 8 32 || { echo "WAN_ADDR '$W_ADDR': a.b.c.d/prefix (8..32)"; return 1; }
-		ipv4_ok "$W_GW" || { echo "WAN_GW '$W_GW': an IPv4 address"; return 1; }
-		[ "$W_GW" != "${W_ADDR%/*}" ] || { echo "WAN_GW is the WAN's own address"; return 1; }
-		l=${W_ADDR#*/}
-		if [ "$l" -lt 31 ]; then
-			v=$(( (0xffffffff << (32 - l)) & 0xffffffff ))
-			[ $(( $(ipv4_int "$W_GW") & v )) = $(( $(ipv4_int "${W_ADDR%/*}") & v )) ] ||
-				{ echo "WAN_GW $W_GW is not in $W_ADDR"; return 1; }
-		fi
-		for v in $W_DNS; do
-			ipv4_ok "$v" || { echo "WAN_DNS '$v': an IPv4 address"; return 1; }
-			n=$((n + 1))
-		done
-		[ $n -le 3 ] || { echo "WAN_DNS: at most 3 servers"; return 1; }
+		static_check WAN "$W_ADDR" "$W_GW" "$W_DNS" || return 1
 	else
 		[ -z "$W_ADDR$W_GW$W_DNS" ] || { echo "WAN_ADDR/WAN_GW/WAN_DNS are for WAN_PROTO=static"; return 1; }
 	fi
@@ -218,6 +274,56 @@ load() {
 	fi
 	W_LOWER=$W_PORT${W_VLAN:+.$W_VLAN}
 	if [ "$W_PROTO" = pppoe ]; then W_IF=$PPP_IF; else W_IF=$W_LOWER; fi
+	load_backup "$f"
+}
+# the backup WAN and the failover settings (B_*, F_*; B_IF "" = none)
+load_backup() {
+	local f=$1 v n=0
+	B_PROTO=$(val WAN2_PROTO "$f"); B_PORT=$(val WAN2_PORT "$f"); B_VLAN=$(val WAN2_VLAN "$f")
+	B_ADDR=$(val WAN2_ADDR "$f"); B_GW=$(val WAN2_GW "$f"); B_DNS=$(val WAN2_DNS "$f")
+	F_TARGETS=$(val FAILOVER_TARGETS "$f"); F_INTERVAL=$(val FAILOVER_INTERVAL "$f")
+	F_DOWN=$(val FAILOVER_DOWN "$f"); F_UP=$(val FAILOVER_UP "$f")
+	F_BACK=$(val FAILBACK "$f"); F_BACK_DELAY=$(val FAILBACK_DELAY "$f")
+	B_LOWER= B_IF=
+	if [ -z "$B_PROTO" ]; then
+		[ -z "$B_PORT$B_VLAN$B_ADDR$B_GW$B_DNS$F_TARGETS$F_INTERVAL$F_DOWN$F_UP$F_BACK$F_BACK_DELAY" ] ||
+			{ echo "WAN2_*/FAILOVER_*/FAILBACK* keys need WAN2_PROTO (the backup WAN)"; return 1; }
+		return 0
+	fi
+	case "$B_PROTO" in dhcp|static) ;; *) echo "WAN2_PROTO '$B_PROTO': dhcp or static (PPPoE: the primary only)"; return 1 ;; esac
+	case "$B_PORT" in
+	rnr[0-3]|usb[0-9]|wwan[0-9]|eth[0-9]) ;;
+	*) echo "WAN2_PORT '$B_PORT': rnr0..rnr3, or a USB netdev usb0..9 / wwan0..9 / eth0..9"; return 1 ;;
+	esac
+	[ "$B_PORT" != "$W_PORT" ] || { echo "WAN2_PORT $B_PORT is the primary's port (a backup there fails with it)"; return 1; }
+	if [ -n "$B_VLAN" ]; then
+		case "$B_PORT" in rnr*) ;; *) echo "WAN2_VLAN is for a Runner port (rnr0..rnr3)"; return 1 ;; esac
+		num_in "$B_VLAN" 1 4094 || { echo "WAN2_VLAN '$B_VLAN': 1..4094"; return 1; }
+		trunk_vlan "$B_PORT" "$B_VLAN" && { echo "WAN2_VLAN $B_VLAN is a Wi-Fi network's trunk VLAN on $B_PORT"; return 1; }
+	fi
+	if [ "$B_PROTO" = static ]; then
+		static_check WAN2 "$B_ADDR" "$B_GW" "$B_DNS" || return 1
+	else
+		[ -z "$B_ADDR$B_GW$B_DNS" ] || { echo "WAN2_ADDR/WAN2_GW/WAN2_DNS are for WAN2_PROTO=static"; return 1; }
+	fi
+	for v in $F_TARGETS; do
+		case "$v" in
+		*:*) printf '%s' "$v" | grep -qE '^[0-9A-Fa-f:]+$' || { echo "FAILOVER_TARGETS '$v': an IPv4 or IPv6 address"; return 1; } ;;
+		*) ipv4_ok "$v" || { echo "FAILOVER_TARGETS '$v': an IPv4 or IPv6 address"; return 1; } ;;
+		esac
+		n=$((n + 1))
+	done
+	[ $n -le 4 ] || { echo "FAILOVER_TARGETS: at most 4 addresses"; return 1; }
+	F_INTERVAL=${F_INTERVAL:-5}; F_DOWN=${F_DOWN:-3}; F_UP=${F_UP:-5}
+	F_BACK=${F_BACK:-1}; F_BACK_DELAY=${F_BACK_DELAY:-60}
+	num_in "$F_INTERVAL" 1 60 || { echo "FAILOVER_INTERVAL '$F_INTERVAL': 1..60 s"; return 1; }
+	num_in "$F_DOWN" 1 20 || { echo "FAILOVER_DOWN '$F_DOWN': 1..20 samples"; return 1; }
+	num_in "$F_UP" 1 60 || { echo "FAILOVER_UP '$F_UP': 1..60 samples"; return 1; }
+	case "$F_BACK" in 0|1) ;; *) echo "FAILBACK '$F_BACK': 0 or 1"; return 1 ;; esac
+	[ "$F_BACK_DELAY" = 0 ] || num_in "$F_BACK_DELAY" 1 3600 || { echo "FAILBACK_DELAY '$F_BACK_DELAY': 0..3600 s"; return 1; }
+	# the failover override (metric FO_METRIC) must beat the primary's own
+	[ -z "$W_METRIC" ] || [ "$W_METRIC" -gt $FO_METRIC ] || { echo "WAN_METRIC $W_METRIC: 2..9999 with a backup WAN (the failover route is metric $FO_METRIC)"; return 1; }
+	B_LOWER=$B_PORT${B_VLAN:+.$B_VLAN}; B_IF=$B_LOWER
 	return 0
 }
 # load the active config or die with the reason
@@ -228,7 +334,7 @@ load_active() {
 }
 # a config that needs nothing beyond dhcpcd on untagged rnr0: the default
 is_default() {
-	[ "$W_PROTO" = dhcp ] && [ "$W_PORT" = rnr0 ] && [ -z "$W_VLAN$W_MTU$W_METRIC" ] && [ "$W_IPV6" = 0 ]
+	[ "$W_PROTO" = dhcp ] && [ "$W_PORT" = rnr0 ] && [ -z "$W_VLAN$W_MTU$W_METRIC$B_IF" ] && [ "$W_IPV6" = 0 ]
 }
 
 cmd_check() {
@@ -243,6 +349,13 @@ cmd_check() {
 	[ "$W_PROTO" = pppoe ] && echo "PPPOE_MTU=$P_MTU" || echo "PPPOE_MTU="
 	echo "WAN_IPV6=$W_IPV6"; echo "WAN_PD_LANS=\"$W_PD_LANS\""; echo "WAN_PD_LEN=$W_PD_LEN"
 	echo "IFNAME=$W_IF"
+	[ -n "$B_IF" ] || return 0
+	echo "WAN2_PROTO=$B_PROTO"; echo "WAN2_PORT=$B_PORT"; echo "WAN2_VLAN=$B_VLAN"
+	echo "WAN2_ADDR=$B_ADDR"; echo "WAN2_GW=$B_GW"; echo "WAN2_DNS=\"$B_DNS\""
+	echo "FAILOVER_TARGETS=\"$F_TARGETS\""; echo "FAILOVER_INTERVAL=$F_INTERVAL"
+	echo "FAILOVER_DOWN=$F_DOWN"; echo "FAILOVER_UP=$F_UP"
+	echo "FAILBACK=$F_BACK"; echo "FAILBACK_DELAY=$F_BACK_DELAY"
+	echo "IFNAME2=$B_IF"
 }
 
 # ---- dhcpcd ------------------------------------------------------------------------
@@ -270,7 +383,7 @@ render_dhcpcd() {
 	allow=$(sed -n 's/^allowinterfaces[[:space:]]\{1,\}//p' "$DHCPCD_BASE" | tail -n1)
 	deny=$(sed -n 's/^denyinterfaces[[:space:]]\{1,\}//p' "$DHCPCD_BASE" | tail -n1)
 	extra=
-	for i in $dif $lans; do
+	for i in $dif $B_IF $lans; do
 		set -f; pat_match "$i" $allow || extra="$extra $i"; set +f
 	done
 	# a deny pattern wins over allow in dhcpcd: drop the ones that would hide
@@ -280,7 +393,7 @@ render_dhcpcd() {
 	for i in $deny; do
 		m=0
 		# shellcheck disable=SC2254 # $i is a pattern
-		for l in $dif $lans; do case "$l" in $i) m=1 ;; esac; done
+		for l in $dif $B_IF $lans; do case "$l" in $i) m=1 ;; esac; done
 		[ $m = 1 ] || w="$w $i"
 	done
 	set +f
@@ -308,6 +421,17 @@ render_dhcpcd() {
 			# interface); the gateway networks take theirs from pd6
 			[ -n "$lans" ] || pd="$pd -"
 			echo "$pd"
+		fi
+	fi
+	# the backup WAN: its routes never preferred (the failover moves the
+	# default to it with its own metric-1 route)
+	if [ -n "$B_IF" ]; then
+		echo "interface $B_IF"
+		echo "metric $B_METRIC"
+		if [ "$B_PROTO" = static ]; then
+			echo "static ip_address=$B_ADDR"
+			echo "static routers=$B_GW"
+			[ -n "$B_DNS" ] && echo "static domain_name_servers=$B_DNS"
 		fi
 	fi
 	# a delegated LAN gets its /64 from the WAN's lease and nothing else
@@ -458,7 +582,7 @@ mss_of() { local m; m=$(wan_mtu); [ -n "$m" ] || return 0; if [ "$1" = 6 ]; then
 # filter of the delegated LANs, and the box's own input from a WAN that is
 # not the default one (only replies, ICMP, DHCP client replies)
 render_nft() {
-	local i=$W_IF
+	local i=$W_IF l
 	echo "table inet $NFT_TABLE {}"
 	echo "delete table inet $NFT_TABLE"
 	echo "table inet $NFT_TABLE {"
@@ -491,7 +615,10 @@ render_nft() {
 		echo "		iifname \"$i\" meta nfproto ipv6 drop"
 	fi
 	echo "	}"
-	[ "$W_IF" != "$W_PORT" ] && render_input "$i"
+	l=
+	[ "$W_IF" != "$W_PORT" ] && l=$i
+	[ -n "$B_IF" ] && l="$l${l:+ }$B_IF"
+	[ -n "$l" ] && render_input "$l"
 	echo "}"
 }
 # the input chain of a WAN interface IF: the box answers it only with replies,
@@ -502,20 +629,23 @@ render_nft() {
 # reach router mode's igmpproxy; without them it never re-reports and the
 # upstream drops the group at its membership timeout)
 render_input() {
-	local i=$1 c v4= v6=
+	local l=$1 i c v4= v6=
 	shift
 	for c in "$@"; do
 		case "$c" in *:*) v6="$v6${v6:+, }$c" ;; *) v4="$v4${v4:+, }$c" ;; esac
 	done
 	echo "	chain input {"
 	echo "		type filter hook input priority filter; policy accept;"
-	echo "		iifname \"$i\" ct state established,related accept"
-	echo "		iifname \"$i\" meta l4proto { icmp, ipv6-icmp } accept"
-	echo "		iifname \"$i\" udp dport { 68, 546 } accept"
-	[ "${RENDER_IGMP:-0}" = 1 ] && echo "		iifname \"$i\" meta l4proto igmp accept"
-	[ -n "$v4" ] && echo "		iifname \"$i\" ip saddr { $v4 } accept"
-	[ -n "$v6" ] && echo "		iifname \"$i\" ip6 saddr { $v6 } accept"
-	echo "		iifname \"$i\" drop"
+	# one interface, or (a backup WAN) several: the same rules for each
+	for i in $l; do
+		echo "		iifname \"$i\" ct state established,related accept"
+		echo "		iifname \"$i\" meta l4proto { icmp, ipv6-icmp } accept"
+		echo "		iifname \"$i\" udp dport { 68, 546 } accept"
+		[ "${RENDER_IGMP:-0}" = 1 ] && echo "		iifname \"$i\" meta l4proto igmp accept"
+		[ -n "$v4" ] && echo "		iifname \"$i\" ip saddr { $v4 } accept"
+		[ -n "$v6" ] && echo "		iifname \"$i\" ip6 saddr { $v6 } accept"
+		echo "		iifname \"$i\" drop"
+	done
 	echo "	}"
 }
 cidr_ok() {
@@ -541,7 +671,7 @@ cmd_input_nft() {
 	render_input "$i" "$@"
 	echo "}"
 }
-need_nft() { [ "$W_PROTO" = pppoe ] || [ -n "$W_MTU$W_PD_LANS" ] || [ "$W_IF" != "$W_PORT" ]; }
+need_nft() { [ "$W_PROTO" = pppoe ] || [ -n "$W_MTU$W_PD_LANS$B_IF" ] || [ "$W_IF" != "$W_PORT" ]; }
 
 # ---- RA on the delegated LANs (dnsmasq, RA only: no DHCP, no DNS) -------------------
 render_ra() {
@@ -629,7 +759,8 @@ cmd_start() {
 		rm -f "$PPP_STATE"; ppp_put started "$(uptime_s)"
 		pppd file "$RUN/pppd.conf" </dev/null >/dev/null 2>&1 9>&- && put pppd 1 || { log "pppd did not start"; return 1; }
 	fi
-	log "WAN: $W_PROTO on $W_LOWER (netdev $W_IF)${W_PD_LANS:+, IPv6 prefix delegation to $W_PD_LANS}"
+	[ -n "$B_IF" ] && fo_start
+	log "WAN: $W_PROTO on $W_LOWER (netdev $W_IF)${W_PD_LANS:+, IPv6 prefix delegation to $W_PD_LANS}${B_IF:+, backup $B_PROTO on $B_IF}"
 	wan_check_text > "$RUN/conf.check" 2>/dev/null
 	return 0
 }
@@ -652,6 +783,7 @@ cmd_stop() {
 		cmd_hook ip-down "$PPP_IF" >/dev/null 2>&1
 	fi
 	[ -f "$APPLIED" ] || return 0
+	fo_stop
 	if [ "$(got ra)" = 1 ]; then
 		start-stop-daemon --stop --exec /usr/sbin/dnsmasq --pidfile "$RUN/dnsmasq-ra.pid" --retry TERM/5/KILL/2
 		rm -f "$RUN/dnsmasq-ra.pid"
@@ -676,6 +808,11 @@ gw_reroute() {
 	if grep -qs '^net ' "${GW_APPLIED:-/run/gt-be98-gw/applied}"; then
 		rc-service --ifstarted gt-be98-gw reroute >/dev/null 2>&1 &
 	fi
+}
+# the routed wired LAN (gt-be98-lan: its table, its NAT) follows the WAN
+lan_reroute() {
+	grep -qs '^\(nat\|natrefused\) ' "${LAN_APPLIED:-/run/gt-be98-lan.applied}" || return 0
+	rc-service gt-be98-lan reroute >/dev/null 2>&1 &
 }
 # the router (gt-be98-router) follows the WAN when it runs
 router_reroute() {
@@ -841,6 +978,213 @@ cmd_watch() {
 	done
 }
 
+# ---- dual-WAN failover ---------------------------------------------------------------
+# state $FO, key=value: active (primary | backup), per WAN (p_ / b_): up
+# (0/1, after the hysteresis), ok / fail (passed / failed samples in a row),
+# since (uptime of the last up/down change), addr (its last global IPv4
+# address: the conntrack flush still knows it after a lease is gone); then
+# switched (uptime), switches, hwflush (flow-cache flushes written), r4 / r6
+# (the metric-1 override routes through the backup are in place), b_if
+fo_get() { sed -n "s/^$1=//p" "$FO" 2>/dev/null | tail -n1; }
+fo_set() {
+	local k v
+	[ -f "$FO" ] || : > "$FO"
+	while [ $# -ge 2 ]; do
+		k=$1; v=$2; shift 2
+		{ grep -v "^$k=" "$FO"; echo "$k=$v"; } > "$FO.new" && mv -f "$FO.new" "$FO"
+	done
+}
+# start: the primary is taken as up (its route is the default anyway), the
+# backup as down until FAILOVER_UP samples pass
+fo_init() {
+	: > "$FO"
+	fo_set active primary p_up 1 p_ok 0 p_fail 0 p_since "$(uptime_s)" \
+		b_up 0 b_ok 0 b_fail 0 b_since "$(uptime_s)" switches 0 hwflush 0 r4 0 r6 0 \
+		b_if "$B_IF"
+}
+fo_start() {
+	if [ -e "$SYSNET/$B_PORT" ]; then
+		ip link set "$B_PORT" up
+		if [ -n "$B_VLAN" ]; then
+			if [ ! -e "$SYSNET/$B_LOWER" ]; then
+				ip link add link "$B_PORT" name "$B_LOWER" type vlan id "$B_VLAN" &&
+					put vlan2 "$B_LOWER"
+			fi
+			ip link set "$B_LOWER" up
+		fi
+	else
+		# a USB tether appears when it is plugged (dhcpcd takes it then)
+		log "backup WAN $B_PORT absent: monitored, down until it appears"
+	fi
+	fo_init
+	start-stop-daemon --start --background --make-pidfile --pidfile "$RUN/failover.pid" \
+		--exec "$SELF" -- monitor </dev/null >/dev/null 2>&1 9>&- && put monitor 1
+}
+fo_stop() {
+	local v
+	if [ "$(got monitor)" = 1 ]; then
+		start-stop-daemon --stop --pidfile "$RUN/failover.pid" --retry TERM/5/KILL/2 >/dev/null 2>&1
+		rm -f "$RUN/failover.pid"
+	fi
+	[ -f "$FO" ] && fo_routes_del
+	v=$(got vlan2); [ -n "$v" ] && ip link del "$v" 2>/dev/null
+	rm -f "$FO"
+}
+# the default route of DEV in family 4/6 not counting our override: "via X" | "dev" | ""
+fo_gw() {
+	ip -"$1" route show default dev "$2" 2>/dev/null | awk -v m="$FO_METRIC" '
+		{ mt = ""; via = ""
+		  for (i = 1; i < NF; i++) { if ($i == "metric") mt = $(i + 1); if ($i == "via") via = $(i + 1) }
+		  if (mt == m) next
+		  print (via != "" ? via : "dev"); exit }'
+}
+# the override: the default through the backup with metric FO_METRIC
+fo_route_backup() {
+	local f g r
+	for f in 4 6; do
+		g=$(fo_gw "$f" "$B_IF")
+		r=0
+		if [ "$g" = dev ]; then
+			ip -"$f" route replace default dev "$B_IF" metric $FO_METRIC && r=1
+		elif [ -n "$g" ]; then
+			ip -"$f" route replace default via "$g" dev "$B_IF" metric $FO_METRIC && r=1
+		elif [ "$(fo_get r$f)" = 1 ]; then
+			ip -"$f" route del default dev "$B_IF" metric $FO_METRIC 2>/dev/null
+		fi
+		fo_set r$f $r
+	done
+}
+# (from the state: stop runs without the config loaded)
+fo_routes_del() {
+	local f b
+	b=$(fo_get b_if)
+	for f in 4 6; do
+		[ "$(fo_get r$f)" = 1 ] && [ -n "$b" ] && ip -"$f" route del default dev "$b" metric $FO_METRIC 2>/dev/null
+		fo_set r$f 0
+	done
+	return 0
+}
+# one health sample of WAN w (p | b): 0 = passed
+fo_sample() {
+	local w=$1 dev lower t l
+	if [ "$w" = p ]; then dev=$W_IF; lower=$W_LOWER; else dev=$B_IF; lower=$B_LOWER; fi
+	[ -e "$SYSNET/$dev" ] || return 1
+	case "$(cat "$SYSNET/$lower/operstate" 2>/dev/null)" in down|lowerlayerdown|notpresent) return 1 ;; esac
+	# the lease / the static address / the PPPoE session's IPCP
+	ip -4 -o addr show dev "$dev" scope global 2>/dev/null | grep -q ' inet ' || return 1
+	l=$F_TARGETS
+	if [ -z "$l" ]; then
+		if [ "$w" = p ] && [ "$W_PROTO" = pppoe ]; then l=$(ppp_get peer)
+		else l=$(fo_gw 4 "$dev"); [ "$l" = dev ] && l=
+		fi
+	fi
+	[ -n "$l" ] || return 0
+	for t in $l; do
+		case "$t" in
+		*:*) ping -6 -n -q -c 1 -W "$PING_WAIT" -I "$dev" "$t" ;;
+		*) ping -4 -n -q -c 1 -W "$PING_WAIT" -I "$dev" "$t" ;;
+		esac >/dev/null 2>&1 && return 0
+	done
+	return 1
+}
+# the hysteresis of WAN w after a sample (1 passed, 0 failed) at uptime now
+fo_track() {
+	local w=$1 r=$2 now=$3 ok fail up a
+	ok=$(cnt "$(fo_get ${w}_ok)"); fail=$(cnt "$(fo_get ${w}_fail)"); up=$(fo_get ${w}_up)
+	if [ "$r" = 1 ]; then
+		ok=$((ok + 1)); fail=0
+		if [ "$up" != 1 ] && [ $ok -ge "$F_UP" ]; then up=1; fo_set ${w}_since "$now"; fi
+	else
+		fail=$((fail + 1)); ok=0
+		if [ "$up" = 1 ] && [ $fail -ge "$F_DOWN" ]; then up=0; fo_set ${w}_since "$now"; fi
+	fi
+	fo_set ${w}_ok $ok ${w}_fail $fail ${w}_up "${up:-0}"
+	if [ "$w" = p ]; then a=$W_IF; else a=$B_IF; fi
+	a=$(ip -4 -o addr show dev "$a" scope global 2>/dev/null | awk '{print $4; exit}')
+	[ -n "$a" ] && fo_set ${w}_addr "${a%/*}"
+	return 0
+}
+# the Runner flow cache: what used the old WAN netdev goes back to the CPU
+# path (open-ethernet sysfs flows_flush; absent on a driver without it)
+fo_hwflush() {
+	local f
+	for f in "$SYSNET"/*/device/flows_flush; do
+		[ -e "$f" ] || continue
+		echo "$1" > "$f" 2>/dev/null
+		fo_set hwflush $(( $(cnt "$(fo_get hwflush)") + 1 ))
+		return 0
+	done
+	return 0
+}
+# move the WAN to "primary" or "backup"
+fo_switch() {
+	local new=$1 old o a
+	old=$(fo_get active)
+	if [ "$new" = backup ]; then o=$W_IF; a=$(fo_get p_addr); fo_route_backup
+	else o=$B_IF; a=$(fo_get b_addr); fo_routes_del
+	fi
+	fo_set active "$new" switched "$(uptime_s)" switches $(( $(cnt "$(fo_get switches)") + 1 ))
+	# connections NATed to the old WAN's address cannot continue on the new
+	# one (masquerade drops them itself only when the address goes)
+	if [ -n "$a" ] && command -v conntrack >/dev/null 2>&1; then
+		conntrack -D -q "$a" >/dev/null 2>&1
+	fi
+	fo_hwflush "$o"
+	log "failover: WAN $old ($o) -> $new ($([ "$new" = backup ] && echo "$B_IF" || echo "$W_IF"))"
+	router_reroute
+	lan_reroute
+	leds_wan
+}
+# one monitor pass: sample both WANs, then decide
+fo_tick() {
+	local now w a p b
+	[ -n "$B_IF" ] || return 0
+	[ -f "$FO" ] || fo_init
+	now=$(uptime_s)
+	for w in p b; do
+		if fo_sample $w; then fo_track $w 1 "$now"; else fo_track $w 0 "$now"; fi
+	done
+	a=$(fo_get active); p=$(fo_get p_up); b=$(fo_get b_up)
+	if [ "$a" = backup ]; then
+		if [ "$p" = 1 ] && [ "$b" != 1 ]; then
+			fo_switch primary		# the backup died, the primary is back
+		elif [ "$p" = 1 ] && [ "$F_BACK" = 1 ] &&
+		     [ $((now - $(cnt "$(fo_get p_since)"))) -ge "$F_BACK_DELAY" ]; then
+			fo_switch primary		# failback
+		else
+			fo_route_backup		# its gateway may have changed
+		fi
+	elif [ "$p" != 1 ] && [ "$b" = 1 ]; then
+		fo_switch backup
+	fi
+	return 0
+}
+cmd_monitor() {
+	load_active
+	[ -n "$B_IF" ] || exit 0
+	while :; do
+		fo_tick
+		sleep "$F_INTERVAL"
+	done
+}
+# the WAN netdev in use: the backup's while the failover has moved to it
+active_if() {
+	if [ -n "$B_IF" ] && [ "$(fo_get active)" = backup ]; then echo "$B_IF"; else echo "$W_IF"; fi
+}
+cmd_failover_status() {
+	local now s
+	if [ -z "$B_IF" ]; then echo "failover=0"; return 0; fi
+	now=$(uptime_s); s=$(fo_get switched)
+	echo "failover=1"; echo "active=$(fo_get active)"; echo "active_ifname=$(active_if)"
+	echo "primary_ifname=$W_IF"; echo "backup_ifname=$B_IF"
+	echo "primary_up=$(cnt "$(fo_get p_up)")"; echo "backup_up=$(cnt "$(fo_get b_up)")"
+	echo "monitor=$([ -f "$RUN/failover.pid" ] && kill -0 "$(cat "$RUN/failover.pid" 2>/dev/null)" 2>/dev/null && echo 1 || echo 0)"
+	echo "switches=$(cnt "$(fo_get switches)")"
+	echo "last_switch_age=$([ -n "$s" ] && echo $((now - s)))"
+	echo "hwflush=$(cnt "$(fo_get hwflush)")"
+	echo "failback=$F_BACK"
+}
+
 # ---- status ---------------------------------------------------------------------------
 cmd_status() {
 	local r a
@@ -866,6 +1210,7 @@ cmd_status() {
 	if [ -n "$(mss_of 4)" ]; then echo "mss4=$(mss_of 4)"; echo "mss6=$(mss_of 6)"; fi
 	[ "$W_PROTO" = pppoe ] && ppp_status
 	echo "applied=$([ -f "$APPLIED" ] && echo 1 || echo 0)"
+	[ -z "$B_IF" ] || cmd_failover_status | sed 's/^/fo_/'
 }
 # the PPPoE session: ppp_state down (no pppd) | connecting (pppd runs, no
 # IPv4 on pppoe-wan yet) | up; while up its age, addresses, DNS and the
@@ -1076,7 +1421,7 @@ lock() {
 
 case "${1:-}" in
 check)		shift; cmd_check "$@" ;;
-ifname)		load_active; echo "$W_IF" ;;
+ifname)		load_active; active_if ;;
 dhcpcd-conf)	cmd_dhcpcd_conf ;;
 start)		lock; cmd_start ;;
 stop)		lock; cmd_stop ;;
@@ -1089,5 +1434,8 @@ watch)		mkdir -p "$RUN"; chmod 700 "$RUN"; cmd_watch ;;
 hook)		shift; cmd_hook "$@" ;;
 pd6)		cmd_pd6 ;;
 input-nft)	shift; cmd_input_nft "$@" ;;
-*)		sed -n '3,30s/^# \{0,1\}//p' "$0"; exit 2 ;;
+failover-status) load_active; cmd_failover_status ;;
+failover-tick)	load_active; mkdir -p "$RUN"; fo_tick ;;
+monitor)	mkdir -p "$RUN"; chmod 700 "$RUN"; cmd_monitor ;;
+*)		sed -n '3,39s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
