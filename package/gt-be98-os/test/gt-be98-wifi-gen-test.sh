@@ -880,11 +880,12 @@ check "-B with an unknown band: refused, said why, slots untouched" "1 yes same"
 	"$? $(grep -q -- '-B 7g: a band' "$T/err" && echo yes || echo no) $(cmp -s "$T/slots" "$T/slots.bp" && echo same || echo changed)"
 
 # ---- 10b7. 802.11k/v (network kv=1; open-wifi INV-T6, owner OD4 (a)):
-# prepared, disabled. KV=0 (the default): -F feature kv 0, kv=1 accepted and
+# on by default since the driver pin carries the frames. KV=0: -F feature kv 0, kv=1 accepted and
 # DROPPED with a warning; KV=1: rrm_neighbor_report=1 + rrm_beacon_report=1 +
 # bss_transition=1 on every BSS of the network, none elsewhere, and a plan
 # line "kv <id> <steer>" (gt-be98-wifi-steer); steer=1 only with kv=1 ----
-check "-F: feature kv 0 (the default)" "feature kv 0" "$($SH "$G" -F | grep '^feature kv ')"
+check "-F: feature kv 1 (the default)" "feature kv 1" "$($SH "$G" -F | grep '^feature kv ')"
+check "-F with KV=0: feature kv 0" "feature kv 0" "$(GT_BE98_KV=0 $SH "$G" -F | grep '^feature kv ')"
 check "-F with KV=1: feature kv 1" "feature kv 1" "$(GT_BE98_KV=1 $SH "$G" -F | grep '^feature kv ')"
 { net 1 a sae password1 "2g 5gl 6g" 1; printf 'kv=1\n'; net 2 b sae password2 "2g 5gl" 2; printf 'kv=0\n'; net 3 c psk2 password3 2g 3; } > "$T/kv"
 kvl() {	# the BSSes (net@ifname) whose section has all three 11k/v lines
@@ -893,7 +894,7 @@ kvl() {	# the BSSes (net@ifname) whose section has all three 11k/v lines
 			grep -qx 'bss_transition=1' "$T/o/sec-${x#*@}" && printf '%s ' "$x"; done | sed 's/ $//'
 }
 kvp() { awk '$1 == "kv" { printf "%s%s %s", s, $2, $3; s = "|" }' "$T/o/plan"; }	# the plan's kv lines
-rm -f "$T/slots"; gen "$T/kv"
+rm -f "$T/slots"; GT_BE98_KV=0 gen "$T/kv"
 check "KV=0: kv=1 accepted, nothing written, one warning naming network 1 and INV-T6" "0 0 1" \
 	"$? $(cat "$T"/o/sec-* | grep -cE '^(rrm_neighbor_report|rrm_beacon_report|bss_transition)=') $(grep -c 'warning: network 1: kv=1 ignored: .*INV-T6' "$T/err")"
 check "KV=0: no kv line in the plan (no steering daemon)" "" "$(kvp)"
@@ -924,16 +925,38 @@ rm -f "$T/slots"; GT_BE98_KV=1 gen "$T/kv" -S; check "KV=1 -S: the same" "0 1@bc
 { net 1 a sae password1 2g 1; printf 'kv=2\n'; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
 check "kv=2: refused, said why" "1 yes" "$? $(grep -q 'network 1: kv=2 refused' "$T/err" && echo yes || echo no)"
 check "KV=x: refused" "1" "$(GT_BE98_KV=x $SH "$G" -n "$T/kv" -o "$T/o" -s "$T/slots" -m "$M" > /dev/null 2>&1; echo $?)"
+# ---- 10b8. 802.11r (network ft=1, lane fastroam): FT-PSK beside WPA-PSK on
+# psk2 / psk2sae (not on the 6 GHz SAE BSS), mobility domain from the SSID,
+# over the air, local PMK-R1; refused on sae / Enterprise / MLO ----
+{ net 1 a psk2 password1 "2g 5gl" 1; printf 'ft=1\n'; net 2 b psk2sae password2 "2g 6g" 2; printf 'ft=1\n'; net 3 c psk2 password3 2g 3; } > "$T/ft"
+check "-F: feature ft 0 (the default) | 1 with FT=1" "feature ft 0|feature ft 1" \
+	"$($SH "$G" -F | grep '^feature ft ')|$(GT_BE98_FT=1 $SH "$G" -F | grep '^feature ft ')"
+rm -f "$T/slots"; gen "$T/ft"
+check "FT=0: ft=1 accepted, dropped, one warning per network, no FT line" "0 2 0" \
+	"$? $(grep -c 'ft=1 ignored: 802.11r' "$T/err") $(cat "$T"/o/sec-* | grep -cE '^(mobility_domain|ft_)')"
+rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/ft"; check "FT=1 ft=1: accepted" 0 $?
+check "ft=1 psk2: FT-PSK beside WPA-PSK, MDID, over the air, local, R0KH-ID = the interface" "yes yes yes yes yes" \
+	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK FT-PSK') $(grep -qE '^mobility_domain=[0-9a-f]{4}$' "$T/o/sec-bcawl3" && echo yes || echo no) $(has bcawl3 ft_over_ds=0) $(has bcawl3 ft_psk_generate_local=1) $(has bcawl3 nas_identifier=bcawl3)"
+check "ft=1: one mobility domain per network, on every radio of it" "1" \
+	"$(grep -h '^mobility_domain=' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0" | sort -u | wc -l | tr -d ' ')"
+check "ft=1 psk2sae: FT-PSK on 2.4 GHz, none on the 6 GHz SAE BSS" "yes no" \
+	"$(has bcawl3-1 'wpa_key_mgmt=WPA-PSK FT-PSK SAE') $(grep -q '^mobility_domain=' "$T/o/sec-bcawl2" && echo yes || echo no)"
+check "ft=0 (network 3): no FT line" "" "$(grep -hE '^(mobility_domain|ft_|nas_identifier)' "$T/o/sec-bcawl3-2")"
+check "ft=1: the MDID is the SSID's (networks a and b differ)" "2" "$(grep -h '^mobility_domain=' "$T"/o/sec-* | sort -u | wc -l | tr -d ' ')"
+conf_ok "ft"
+{ net 1 a sae password1 2g 1; printf 'ft=1\n'; } > "$T/fts"
+rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/fts"
+check "ft=1 on sae: refused, naming FT-PSK" "1" "$(grep -c 'network 1: ft=1 (802.11r) needs security=psk2 or psk2sae' "$T/err")"
 # steer=1 (gt-be98-wifi-steer): only with kv=1; the hostapd configs do not
 # change, only the plan's kv line
 check "-F: feature steer follows KV (0 | 1)" "feature steer 0|feature steer 1" \
-	"$($SH "$G" -F | grep '^feature steer ')|$(GT_BE98_KV=1 $SH "$G" -F | grep '^feature steer ')"
+	"$(GT_BE98_KV=0 $SH "$G" -F | grep '^feature steer ')|$($SH "$G" -F | grep '^feature steer ')"
 sed '/^kv=1$/a steer=1' "$T/kv" > "$T/kvs"
 rm -f "$T/slots"; GT_BE98_KV=1 gen "$T/kvs"
 check "KV=1 steer=1: plan line kv 1 1, the same three BSSes, no warning" "0 1 1 1@bcawl3 1@bcawl0 1@bcawl2 0" "$? $(kvp) $(kvl) $(grep -c 'steer' "$T/err")"
 check "KV=1 steer=1: every BSS line (and so every hostapd config) as with steer=0" \
 	"$(grep '^bss ' "$T/plan.kv0" | sed 's#/[^ ]*/##g')" "$(grep '^bss ' "$T/o/plan" | sed 's#/[^ ]*/##g')"
-rm -f "$T/slots"; gen "$T/kvs"
+rm -f "$T/slots"; GT_BE98_KV=0 gen "$T/kvs"
 check "KV=0 steer=1: dropped with kv=1, said in the same warning, no kv line" "0 1 " \
 	"$? $(grep -c 'network 1: kv=1 ignored: .*steer=1 (client steering) is ignored with it' "$T/err") $(kvp)"
 { net 1 a sae password1 "2g 5gl" 1; printf 'steer=1\n'; net 2 b sae password2 2g 2; printf 'kv=1\nsteer=0\n'; } > "$T/r"
