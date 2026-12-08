@@ -103,7 +103,7 @@ check "T9 run: one tick saved it, no .incoming left" "1 0" \
 # T10 the package installs the tool and the service, default runlevel
 M=$here/../gt-be98-os.mk
 check "T10 gt-be98-os.mk: tool, service, default runlevel" "1 1 1" \
-	"$(grep -c 'gt-be98-lan gt-be98-coredump; do' "$M") $(grep -c 'gt-be98-addr gt-be98-coredump \\' "$M") $(grep -c 'gt-be98-autosave gt-be98-coredump \\' "$M")"
+	"$(grep -c 'gt-be98-lan gt-be98-coredump; do' "$M") $(sed -n '/^GT_BE98_OS_SERVICES =/,/[^\\]$/p' "$M" | grep -cE '[[:space:]]gt-be98-coredump([[:space:]]|\\)') $(grep -c 'gt-be98-autosave gt-be98-coredump \\' "$M")"
 
 # T11 usage
 $SH "$S" bogus 2> /dev/null; check "T11 usage: exit 2" 2 "$?"
