@@ -2419,5 +2419,47 @@ rm -f "$T/slots"; gen "$T/r"; check "fallback= the backhaul= radio: refused" "1 
 { mlo_radios; stab 2g fallback=5gh; mlo_net 1 Home sae "5gh 6g"; } > "$T/r"
 mlo_refuse "$T/r" "refused with the station (Wi-Fi uplink) on radio 5gh (a fallback= band)"
 
+# ---- [QOS] qos_map= (hostapd qos_map_set, per network) and the EDCA keys wmm_<ac>= / txq_<ac>= (per radio) ----
+Q8325='10,0,12,0,14,0,16,0,18,3,20,3,22,3,24,4,26,4,28,4,30,4,44,6,46,6,48,7,0,7,8,15,16,23,24,31,32,39,40,47,48,55,56,63'
+{ net 1 a sae password1 "2g 5gl" 1; printf 'qos_map=rfc8325\n'; net 2 b sae password2 "2g" 2; } > "$T/q1"
+rm -f "$T/slots"; gen "$T/q1"; check "qos_map=rfc8325: accepted" 0 $?
+check "qos_map=rfc8325 -> qos_map_set on both BSSes of the network, none on the other" "yes yes no" \
+	"$(has bcawl3 "qos_map_set=$Q8325") $(has bcawl0 "qos_map_set=$Q8325") $(grep -l '^qos_map_set=' "$T"/o/sec-bcawl3-* 2>/dev/null | wc -l | sed 's/^0$/no/;s/^[1-9].*/yes/')"
+check "qos_map in the single-BSS config (ADD bss_config)" "1" "$(grep -c "^qos_map_set=$Q8325\$" "$T/o/bss-bcawl0.conf")"
+conf_ok "qos_map=rfc8325"
+# RFC 8325 as a map: the table it encodes, DSCP 0..63 by exceptions-then-ranges (= bca_dscp_up_rfc8325)
+check "the rfc8325 map is RFC 8325 (64 DSCPs)" \
+	"0000000011010101023232324343434344444444555565657666666677777777" \
+	"$(echo "$Q8325" | awk -F, '{ e = NF - 16; s = ""; for (d = 0; d < 64; d++) { u = -1
+		for (j = 1; j < e; j += 2) if ($j == d) { u = $(j + 1); break }
+		if (u < 0) for (k = 0; k < 8; k++) if (d >= $(e + 1 + 2 * k) && d <= $(e + 2 + 2 * k)) { u = k; break }
+		s = s u } print s }')"
+{ net 1 a sae password1 5gl 1; printf 'qos_map=46,6,0,7,8,15,16,23,24,31,32,39,40,47,48,55,255,255\n'; } > "$T/q2"
+rm -f "$T/slots"; gen "$T/q2"; check "qos_map=LIST (1 exception, UP 7 unused): accepted, written as given" "0 yes" \
+	"$? $(has bcawl0 'qos_map_set=46,6,0,7,8,15,16,23,24,31,32,39,40,47,48,55,255,255')"
+{ net 1 a sae password1 5gl 1; printf 'qos_map=rfc8325\nqos_map=off\n'; } > "$T/q3"
+rm -f "$T/slots"; gen "$T/q3"; check "qos_map=off after rfc8325: no line (the last one wins)" "0 no" "$? $(grep -q '^qos_map_set=' "$T/o/sec-bcawl0" && echo yes || echo no)"
+for bad in 'qos_map=1,2,3' 'qos_map=64,0,0,7,8,15,16,23,24,31,32,39,40,47,48,55,56,63' 'qos_map=46,8,0,7,8,15,16,23,24,31,32,39,40,47,48,55,56,63' \
+	'qos_map=0,7,15,8,16,23,24,31,32,39,40,47,48,55,56,63' 'qos_map=0,7,8,15,16,23,24,31,32,39,40,47,48,55,56,64' 'qos_map=0,7,8,15,16,23,24,31,32,39,40,47,48,55,56,63,1' 'qos_map=fast'; do
+	{ net 1 a sae password1 5gl 1; printf '%s\n' "$bad"; } > "$T/r"; refuse "$bad" "$T/r"
+done
+# 22 exceptions: one more than 802.11 allows (60 values)
+{ net 1 a sae password1 5gl 1; printf 'qos_map=%s0,7,8,15,16,23,24,31,32,39,40,47,48,55,56,63\n' "$(for d in $(seq 0 21); do printf '%s,0,' $d; done)"; } > "$T/r"; refuse "qos_map= with 22 exceptions" "$T/r"
+{ printf 'radio=5gl\nwmm_vo=2,2,3,47\nwmm_be=3,4,6,0\ntxq_vi=1,7,15,3.0\ntxq_bk=7,15,1023,0\n'; net 1 a sae password1 5gl 1; } > "$T/q4"
+rm -f "$T/slots"; gen "$T/q4"; check "wmm_<ac>= / txq_<ac>=: accepted" 0 $?
+check "wmm_be -> wmm_ac_be_* (aifs cwmin cwmax txop_limit)" "yes yes yes yes" \
+	"$(hdr_has bcawl0 wmm_ac_be_aifs=3) $(hdr_has bcawl0 wmm_ac_be_cwmin=4) $(hdr_has bcawl0 wmm_ac_be_cwmax=6) $(hdr_has bcawl0 wmm_ac_be_txop_limit=0)"
+check "wmm_vo -> wmm_ac_vo_*; no wmm_ac_vi/bk lines" "yes 0" "$(hdr_has bcawl0 wmm_ac_vo_txop_limit=47) $(grep -c '^wmm_ac_\(vi\|bk\)_' "$T/o/hdr-bcawl0")"
+check "txq_vi -> tx_queue_data1_*, txq_bk -> tx_queue_data3_*" "yes yes yes yes" \
+	"$(hdr_has bcawl0 tx_queue_data1_burst=3.0) $(hdr_has bcawl0 tx_queue_data1_cwmin=7) $(hdr_has bcawl0 tx_queue_data3_aifs=7) $(hdr_has bcawl0 tx_queue_data3_cwmax=1023)"
+check "EDCA lines are radio-wide: none in a BSS section, none on another radio" "0 0" \
+	"$(cat "$T"/o/sec-bcawl0* | grep -c '^\(wmm_ac\|tx_queue\)_') $(cat "$T"/o/hdr-bcawl3 2>/dev/null | grep -c '^\(wmm_ac\|tx_queue\)_')"
+conf_ok "wmm_<ac> / txq_<ac>"
+for bad in wmm_be=1,4,10,0 wmm_be=3,11,10,0 wmm_be=3,4,16,0 wmm_be=3,4,10,65536 wmm_be=3,4,10 wmm_xx=3,4,10,0 \
+	txq_be=0,15,63,0 txq_be=3,16,63,0 txq_be=3,63,15,0 txq_be=3,15,63,10.5 txq_be=3,15,63,1.25 txq_be=16,15,63,0; do
+	{ printf 'radio=5gl\n%s\n' "$bad"; net 1 a sae password1 5gl 1; } > "$T/r"; refuse "radio $bad" "$T/r"
+done
+check "-F: feature qos_map 1, feature wmm 1" "1 1" "$($SH "$G" -F | awk '$2 == "qos_map" { print $3 }') $($SH "$G" -F | awk '$2 == "wmm" { print $3 }')"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
