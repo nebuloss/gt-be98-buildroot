@@ -100,7 +100,11 @@
 #  build named from its bytes, data layout verified on 9 literal-pool anchors, a shifted build refused; ADDBA site by its
 #  signature; trap-scan window from the image). The RT-BE86U board tries brcm/bca/6726b0/rtecdc-rt-be86u.bin first
 #  (vendor-firmware option RT_BE86U_WIFI, local conf WIFI_BOARD_FW=1), else the shared build. Gates GREEN vs a64570bb.
-GT_BE98_OPEN_WIFI_VERSION = 232b1c1c18012fa150fe9c9af2ec1eb9a3dea02a
+# om-rtbe86u-2026-12-08 fb0f4b51 (the RT-BE86U Wi-Fi lanes combined): 232b1c1c + the board's single radio: PCIe cores
+#  0/2 and the NIC-mode BCM6711 (dom3) are BCA_ROLE_NONE and refused at probe, so one radio of ours (5 GHz, dom1); no MLO
+#  group on a board with fewer than two MLO members (single-link radio, own wiphy). The voltage step kept is bca_vstep.c,
+#  cross-checked instruction by instruction against the stock RT-BE86U dhd.ko. GT-BE98: unchanged. No param.
+GT_BE98_OPEN_WIFI_VERSION = fb0f4b51ff477028d68d379aa777269aa74be4c2
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
