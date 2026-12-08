@@ -1045,7 +1045,7 @@ mlo_nets() {
 	printf 'country=FR\nradio=6g\nchannel=%s\nwidth=160\nradio=5gh\nchannel=100\nwidth=80\n' "${1:-37}"
 	printf 'network=1\nssid=home\nsecurity=sae\npassphrase=password1\nbands=2g 5gl 5gh 6g\nvlan=10\nmld_ap=%s\n' "${2:-1}"
 }
-hap_down_all() { hap_daemon_stop > /dev/null 2>&1; rm -rf "$T/run/gt-be98-wifi/applied" "$T/run/gt-be98-wifi/mld" "$T/run/gt-be98-wifi/mld.applied" "$T/net/mld0" "$T"/state-*; : > "$T/daemon"; }
+hap_down_all() { hap_daemon_stop > /dev/null 2>&1; rm -rf "$T/run/gt-be98-wifi/applied" "$T/run/gt-be98-wifi/mld" "$T/run/gt-be98-wifi/mld.applied" "$T/net/mld0" "$T/net/mld1" "$T"/state-*; : > "$T/daemon"; }
 hap_down_all; rm -f "$T/slots"; : > "$T/seq"; : > "$T/iwlog"
 mlo_nets > "$T/nets"; apply
 check "MLO start: rc" 0 $rc
@@ -1081,6 +1081,41 @@ check "MLO off: full restart, mld0 deleted, no MLD state" "stop|start dev mld0 d
 	"$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep mld0 "$T/iwlog" | tr '\n' ' ' | sed 's/ $//') $([ -e "$T/net/mld0" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no)"
 : > "$T/daemon"; apply
 check "MLO off, unchanged: no restart" "" "$(cat "$T/daemon")"
+# several AP MLDs (gt-be98-wifi-gen: up to MLDMAX mld_ap=1 networks, mld0 mld1 ... in network id order):
+# EVERY MLD made before the first radio (the driver provisions the MLD addresses in the radios' core-down
+# window: an MLD made later is refused), each with its 6 GHz link address; a change of the MLD SET = the
+# full restart (MLD-RADIO-RESTART), every recorded MLD deleted, the planned ones made again
+mlo2_nets() { mlo_nets "$@"; printf 'network=2\nssid=two\nsecurity=sae\npassphrase=password2\nbands=5gh 6g\nvlan=20\nmld_ap=1\n'; }
+hap_down_all; rm -f "$T/slots" "$T/run/gt-be98-wifi/mld.load"; : > "$T/seq"; : > "$T/iwlog"; : > "$T/daemon"
+mlo2_nets > "$T/nets"; apply
+check "2 MLDs start: rc 0 (network 2, bands 5gh 6g only: its bridge listed, net line)" "0 net 2 brwifi2 20 0" "$rc $(grep '^net 2 ' "$G/plan")"
+A0=$(awk '$1 == "mld" && $2 == "mld0" { print $3 }' "$G/plan"); A1=$(awk '$1 == "mld" && $2 == "mld1" { print $3 }' "$G/plan")
+check "2 MLDs start: two plan lines, distinct addresses, each = its 6 GHz link BSSID" "2 yes $A0 $A1" \
+	"$(grep -c '^mld ' "$G/plan") $([ -n "$A0" ] && [ "$A0" != "$A1" ] && echo yes || echo no) $(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "mld0" { print $7 }' "$G/plan") $(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "mld1" { print $7 }' "$G/plan")"
+check "2 MLDs start: mld0 then mld1 made, each with its own address and the radio mask of 6g + 5gh" \
+	"phy phy9 interface add mld0 type __ap addr $A0 radios 0x6|phy phy9 interface add mld1 type __ap addr $A1 radios 0x6|" "$(grep 'interface add mld' "$T/iwlog" | tr '\n' '|')"
+check "2 MLDs start: both made before the first radio is added" "iw add mld0|iw add mld1|hapd ADD bss_config=bcawl2:$G/hostapd-bcawl2.conf|" \
+	"$(grep -m3 -E '^(iw add mld|hapd ADD)' "$T/seq" | tr '\n' '|')"
+check "2 MLDs start: both recorded (mld, mld.applied, the load's addresses)" "mld0 mld1 |yes|$A0 $A1 " \
+	"$(cut -d' ' -f1 "$T/run/gt-be98-wifi/mld" | tr '\n' ' ')|$([ -f "$T/run/gt-be98-wifi/mld.applied" ] && echo yes || echo no)|$(tr '\n' ' ' < "$T/run/gt-be98-wifi/mld.load")"
+check "2 MLDs: each link radio config carries bss=mld0 then bss=mld1" "bss=mld0 bss=mld1 |bss=mld0 bss=mld1 " \
+	"$(grep '^bss=mld' "$G/hostapd-bcawl2.conf" | tr '\n' ' ')|$(grep '^bss=mld' "$G/hostapd-bcawl1.conf" | tr '\n' ' ')"
+: > "$T/daemon"; apply
+check "2 MLDs unchanged: no restart" "0 " "$rc $(cat "$T/daemon")"
+# a lost MLD interface (mld1 only): the full restart, both made again
+rm -rf "$T/net/mld1"; : > "$T/daemon"; : > "$T/iwlog"; apply
+check "2 MLDs, mld1 lost: full restart, both made again" "stop|start 2" \
+	"$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep -c 'interface add mld' "$T/iwlog")"
+# the MLD set 2 -> 1: full restart, BOTH deleted, mld0 made again; mld1 gone with no state
+: > "$T/daemon"; : > "$T/iwlog"; mlo_nets > "$T/nets"; apply
+check "MLD set 2 -> 1: full restart, mld0 and mld1 deleted, mld0 made again, mld1 gone" \
+	"0 stop|start dev mld0 del|dev mld1 del|phy phy9 interface add mld0 type __ap addr $A0 radios 0x6| no mld0" \
+	"$rc $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep mld "$T/iwlog" | tr '\n' '|') $([ -e "$T/net/mld1" ] && echo yes || echo no) $(cut -d' ' -f1 "$T/run/gt-be98-wifi/mld" | tr '\n' ' ' | sed 's/ $//')"
+# the MLD set 1 -> 2: full restart, both made
+: > "$T/daemon"; : > "$T/iwlog"; mlo2_nets > "$T/nets"; apply
+check "MLD set 1 -> 2: full restart, mld0 and mld1 made" "0 stop|start 2" \
+	"$rc $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep -c 'interface add mld' "$T/iwlog")"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 # MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
 # it unloaded, then start), once; any other MLO change keeps the reload. Module fakes: $T/loaded, $T/modlog
 wifi_loaded() { [ -f "$T/loaded" ]; }

@@ -2119,7 +2119,78 @@ check "MLO, the station (Wi-Fi uplink) on radio 2g: accepted (not a member), the
 { mlo_radios; mlo_net 1 Home sae "5gh 6g"; } > "$T/m8"; rm -f "$T/slots"; gen "$T/m8" -c -M 1
 check "MLO, no network on 2.4 GHz: accepted (a plain radio), no BSS on 2g" "0 0" \
 	"$? $(awk '$1 == "bss" && $2 == "bcawl3"' "$T/o/plan" | wc -l | tr -d ' ')"
-{ mlo_radios; mlo_net 1 Home sae "2g 5gh 6g"; mlo_net 2 Two sae "5gh 6g"; } > "$T/m9"; mlo_refuse "$T/m9" "one multi-link device"
+# an MLO network on 5gh + 6g only (no plain BSS): still its net line (its bridge; the service lists bridges from it)
+check "MLO, bands 5gh 6g only: the network's net line (its bridge)" "net 1 brwifi1 921 0" "$(grep '^net ' "$T/o/plan")"
+# ---- several AP MLDs (header mld_ap=: up to MLDMAX = 3, the firmware's MLD address table; mld<k> = the k-th
+# MLO network in ascending network id order, link ids 100001 100004 100005; one placeholder per RADIO) ----
+mlo_netv() { printf 'network=%s\nssid=%s\nsecurity=%s\npassphrase=password%s\nbands=%s\nvlan=%s\nmld_ap=1\n' "$1" "$2" "$3" "$1" "$4" "$5"; [ -n "${6:-}" ] && printf '%s\n' "$6"; return 0; }
+check "-F: feature mld_max 3 (MLDMAX)" "feature mld_max 3" "$($SH "$G" -M 1 -F | grep '^feature mld_max')"
+check "MLDMAX: one constant" "1" "$(grep -c '^MLDMAX=' "$G")"
+# two MLDs, listed 2 then 1: mld0 = network 1 (id order), mld1 = network 2
+{ mlo_radios; mlo_netv 2 Two sae "5gh 6g" 922; mlo_netv 1 Home sae "2g 5gh 6g" 921; } > "$T/mm2"; rm -f "$T/slots"; gen "$T/mm2" -c -M 1
+check "2 MLDs: accepted" 0 $?
+check "2 MLDs: golden mld lines (id order, each address = its 6 GHz link BSSID, the per-index 6 GHz rule)" \
+	"mld mld0 00:00:5e:00:53:ad bcawl2 bcawl1 1|mld mld1 00:00:5e:00:53:ae bcawl2 bcawl1 2" "$(grep '^mld ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "2 MLDs: golden link-radio BSSes (one placeholder per radio, links slots 1 2, ids 100001 100004)" \
+	"bcawl1 0 100003 0 00:00:5e:00:53:a8 brwifi1|mld0 1 100001 1 7a:00:5e:00:53:a9 brwifi1|mld1 2 100004 2 7a:00:5e:00:53:aa brwifi2|bcawl2 0 100002 0 00:00:5e:00:53:ac brwifi1|mld0 1 100001 1 00:00:5e:00:53:ad brwifi1|mld1 2 100004 2 00:00:5e:00:53:ae brwifi2" \
+	"$(awk '$1 == "bss" && ($2 == "bcawl1" || $2 == "bcawl2") { print $3, $4, $5, $6, $7, $8 }' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "2 MLDs: each link its own mld_addr, SSID and bridge, SAE H2E" \
+	"bridge=brwifi1 mld_addr=00:00:5e:00:53:ad mld_ap=1 sae_pwe=1 ssid=Home|bridge=brwifi2 mld_addr=00:00:5e:00:53:ae mld_ap=1 sae_pwe=1 ssid=Two|bridge=brwifi1 mld_addr=00:00:5e:00:53:ad mld_ap=1 sae_pwe=1 ssid=Home|bridge=brwifi2 mld_addr=00:00:5e:00:53:ae mld_ap=1 sae_pwe=1 ssid=Two" \
+	"$(for x in bcawl2-mld0 bcawl2-mld1 bcawl1-mld0 bcawl1-mld1; do grep -E '^(mld_ap|mld_addr|ssid|bridge|sae_pwe)=' "$T/o/sec-$x" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; printf '|'; done | sed 's/|$//')"
+check "2 MLDs: radio configs: the placeholder first, then bss=mld0, bss=mld1 (MAP config and AAP config)" \
+	"interface=bcawl2 bss=mld0 bss=mld1|interface=bcawl1 bss=mld0 bss=mld1" \
+	"$(grep -E '^(interface|bss)=' "$T/o/hostapd-bcawl2.conf" | tr '\n' ' ' | sed 's/ $//')|$(grep -E '^(interface|bss)=' "$T/o/hostapd-bcawl1.conf" | tr '\n' ' ' | sed 's/ $//')"
+check "2 MLDs: no plain BSS of an MLO network on 6g/5gh; both net lines (network 2: 5gh 6g only)" "0|net 2 brwifi2 922 0|net 1 brwifi1 921 0" \
+	"$(awk '$1 == "bss" && ($2 == "bcawl2" || $2 == "bcawl1") && ($5 == 1 || $5 == 2)' "$T/o/plan" | wc -l | tr -d ' ')|$(grep '^net ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+conf_ok "2 MLDs"
+P1=$(plan_bss); gen "$T/mm2" -c -M 1
+check "2 MLDs: a second run keeps every slot and BSSID (sticky)" "$P1" "$(plan_bss)"
+# three MLDs, listed 7 3 1: golden plan of the link radios and the mld lines
+{ mlo_radios; mlo_netv 7 Seven sae "5gh 6g" 927; mlo_netv 3 Three sae "5gh 6g 2g" 923; mlo_netv 1 Home sae "2g 5gl 5gh 6g" 921; } > "$T/mm3"; rm -f "$T/slots"; gen "$T/mm3" -c -M 1
+check "3 MLDs: accepted" 0 $?
+check "3 MLDs: golden mld lines (mld0 = network 1, mld1 = 3, mld2 = 7)" \
+	"mld mld0 00:00:5e:00:53:ad bcawl2 bcawl1 1|mld mld1 00:00:5e:00:53:ae bcawl2 bcawl1 3|mld mld2 00:00:5e:00:53:af bcawl2 bcawl1 7" "$(grep '^mld ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "3 MLDs: golden 6 GHz BSSes (anchor + index: ad ae af)" \
+	"bcawl2 0 100002 0 00:00:5e:00:53:ac brwifi1|mld0 1 100001 1 00:00:5e:00:53:ad brwifi1|mld1 2 100004 2 00:00:5e:00:53:ae brwifi3|mld2 3 100005 3 00:00:5e:00:53:af brwifi7" \
+	"$(awk '$1 == "bss" && $2 == "bcawl2" { print $3, $4, $5, $6, $7, $8 }' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "3 MLDs: golden 5 GHz-high BSSes" \
+	"bcawl1 0 100003 0 00:00:5e:00:53:a8 brwifi1|mld0 1 100001 1 7a:00:5e:00:53:a9 brwifi1|mld1 2 100004 2 7a:00:5e:00:53:aa brwifi3|mld2 3 100005 3 7a:00:5e:00:53:ab brwifi7" \
+	"$(awk '$1 == "bss" && $2 == "bcawl1" { print $3, $4, $5, $6, $7, $8 }' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+check "3 MLDs: the mld2 link sections (mld_addr = its 6 GHz link BSSID)" "yes yes yes yes" \
+	"$(has bcawl2-mld2 mld_addr=00:00:5e:00:53:af) $(has bcawl1-mld2 mld_addr=00:00:5e:00:53:af) $(has bcawl2-mld2 ssid=Seven) $(has bcawl1-mld2 bridge=brwifi7)"
+check "3 MLDs: the plain BSSes (2g: networks 3 and 1, list order; 5gl: network 1)" "bcawl3 0 3|bcawl3-1 1 1|bcawl0 0 1" \
+	"$(awk '$1 == "bss" && ($2 == "bcawl3" || $2 == "bcawl0") { print $3, $4, $5 }' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
+conf_ok "3 MLDs"
+# beyond MLDMAX: refused, the error names the limit and the networks that are the MLDs; -S does not skip it
+{ mlo_radios; mlo_netv 9 Nine sae "5gh 6g" 929; mlo_netv 7 Seven sae "5gh 6g" 927; mlo_netv 3 Three sae "5gh 6g" 923; mlo_netv 1 Home sae "5gh 6g" 921; } > "$T/mm4"
+mlo_refuse "$T/mm4" "network 9: mld_ap=1: at most 3 MLO networks per list (multi-link devices mld0..mld2: the MLD address table of the firmware holds 3), networks 1, 3, 7 already are"
+rm -f "$T/slots"; gen "$T/mm4" -c -M 1 -S
+check "4 MLO networks with -S: still refused (a list error), only network 9 named" "1 1 0" \
+	"$? $(grep -c 'at most 3 MLO networks' "$T/err") $(grep -c 'network [137]: mld_ap=1: at most' "$T/err")"
+# the per-radio BSS limit counts each MLD link (one BSS on 6g and one on 5gh each)
+{ mlo_radios; mlo_netv 1 Home sae "5gh 6g" 921; mlo_netv 2 Two sae "5gh 6g" 922; mlo_netv 3 Three sae "5gh 6g" 923; net 4 Plain sae password4 "6g" 924; net 5 Plain2 sae password5 "6g" 925; } > "$T/mm5"
+mlo_refuse "$T/mm5" "radio 6g: 5 networks, at most 4 per radio"
+rm -f "$T/slots"; gen "$T/mm5" -c -M 1 -C 8
+check "3 MLDs + 2 plain 6 GHz networks, -C 8: accepted, 5 BSSes on 6g (no placeholder), 4 on 5gh (one placeholder)" "0 5 0 4 1" \
+	"$? $(awk '$1 == "bss" && $2 == "bcawl2"' "$T/o/plan" | wc -l | tr -d ' ') $(grep -c ' 100002 ' "$T/o/plan") $(awk '$1 == "bss" && $2 == "bcawl1"' "$T/o/plan" | wc -l | tr -d ' ') $(grep -c ' 100003 ' "$T/o/plan")"
+# the per-network rules hold for EACH MLO network (the second one named)
+{ mlo_radios; mlo_netv 1 Home sae "5gh 6g" 921; mlo_netv 2 Two psk2sae "5gh 6g" 922; } > "$T/mm6"; mlo_refuse "$T/mm6" "network 2: mld_ap=1 needs security=sae"
+{ mlo_radios; mlo_netv 1 Home sae "5gh 6g" 921; mlo_netv 2 Two sae "5gh 6g" 922 "hidden=1"; } > "$T/mm7"; mlo_refuse "$T/mm7" "network 2: mld_ap=1 refused with hidden=1"
+{ mlo_radios; mlo_netv 1 Home sae "5gh 6g" 921; mlo_netv 2 Two sae "5gh 6g" 922 "wds=1"; } > "$T/mm8"; mlo_refuse "$T/mm8" "network 2: mld_ap=1 refused with wds=1"
+{ mlo_radios; mlo_netv 1 Home sae "5gh 6g" 921; mlo_netv 2 Two sae "5gh 6g" 922 "schedule=daily@08:00-20:00"; } > "$T/mm9"; mlo_refuse "$T/mm9" "network 2: mld_ap=1 refused with a schedule"
+rm -f "$T/slots"; gen "$T/mm6" -c -M 1 -S
+check "2 MLO networks, the second refused, -S: it is skipped, one MLD (mld0 = network 1)" "0 1 mld0 1" \
+	"$? $(grep -c '^skipped 2$' "$T/o/plan") $(awk '$1 == "mld" { print $2, $6 }' "$T/o/plan")"
+# -Z with several MLD addresses: each MLD keeps its own; a plain BSS takes none of them
+rm -f "$T/slots"; gen "$T/mm2" -c -M 1
+Z0=$(awk '$1 == "mld" && $2 == "mld0" { print $3 }' "$T/o/plan"); Z1=$(awk '$1 == "mld" && $2 == "mld1" { print $3 }' "$T/o/plan")
+gen "$T/mm2" -c -M 1 -Z "$Z0 $Z1"; cp "$T/slots" "$T/slots.mm2"
+check "-Z, 2 MLDs, their own addresses: kept, no warning" "0 $Z0 $Z1 0" "$? $(awk '$1 == "mld" { print $3 }' "$T/o/plan" | tr '\n' ' ')$(grep -c 'MLO-STALE-MLD-DELETE-TRAP' "$T/err")"
+{ mlo_radios; mlo_netv 1 Home sae "5gh 6g" 921; net 5 Five sae password5 "6g" 925; net 6 Six sae password6 "6g" 926; } > "$T/mm10"; gen "$T/mm10" -c -M 1 -Z "$Z0 $Z1"
+check "-Z, mld1 deleted: mld0 keeps its address, no plain BSS takes the old mld1 address" "0 $Z0 no" \
+	"$? $(awk '$1 == "mld" { print $3 }' "$T/o/plan") $(awk -v a="$Z1" '$1 == "bss" && $7 == a' "$T/o/plan" | grep -q . && echo yes || echo no)"
+cp "$T/slots.mm2" "$T/slots"; gen "$T/mm10" -c -M 1
+check "-Z control: without -Z a plain 6 GHz BSS takes the old mld1 address" "yes" "$(awk -v a="$Z1" '$1 == "bss" && $7 == a' "$T/o/plan" | grep -q . && echo yes || echo no)"
 { mlo_radios 120 20; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m10"; mlo_refuse "$T/m10" "weather-radar"
 { mlo_radios 100 160; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m11"; mlo_refuse "$T/m11" "weather-radar"
 { mlo_radios 132 40; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m12"; rm -f "$T/slots"; gen "$T/m12" -c -M 1

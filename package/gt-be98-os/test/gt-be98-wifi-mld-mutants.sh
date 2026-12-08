@@ -31,12 +31,18 @@ mutant "mld0 kept when the MLD goes away" 's/	if \[ -e "$SYSNET\/$ifn" \]; then 
 mutant "no member netdev up (MLO-PROD2 20)" 's/^	members_up$/	:/'
 mutant "a member up only when configured" 's/	for d in bcawl2 bcawl1; do$/	for d in; do/'
 mutant "2.4 GHz a member again (bcawl3 set up, MLO-TWO-MEMBERS)" 's/	for d in bcawl2 bcawl1; do$/	for d in bcawl2 bcawl1 bcawl3; do/'
+# several AP MLDs (mld0 mld1 ...): every one made up front, removed, noticed missing, accepted in a config
+mutant "only the first planned MLD (mld_want reads one line)" "s/^mld_want() { awk '\$1 == \"mld\" { print \$2, \$3, \$4, \$5, \$6 }'/mld_want() { awk '\$1 == \"mld\" { print \$2, \$3, \$4, \$5, \$6; exit }'/"
+mutant "mld_down removes mld0 only" 's/^		case "$ifn" in mld\[0-9\]) ;; \*) continue ;; esac$/		case "$ifn" in mld0) ;; *) continue ;; esac/'
+mutant "a lost mld1 not noticed (mld0 only)" 's/	mld_want | { while read -r ifn rest; do \[ -e "$SYSNET\/$ifn" \] || exit 0; done; exit 1; }/	mld_want | { while read -r ifn rest; do [ -e "$SYSNET\/mld0" ] || exit 0; done; exit 1; }/'
+mutant "a config with bss=mld1 refused (mld0 only)" 's/		bss:mld\[0-9\]) ;;/		bss:mld0) ;;/'
+mutant "the MLD record keeps the last MLD only" 's/^		made="$made$ifn $a $d6 $d5 $nid$/		made="$ifn $a $d6 $d5 $nid/'
 # MLO-STALE-MLD-DELETE-TRAP: the last MLD of a load gone -> the module reloaded, once; the address record
 mutant "no module reload when the last MLD goes (reload)" 's/^	if mld_stale; then$/	if false; then/'
 mutant "the module kept loaded at start (stale MLD)" 's/^	if wifi_loaded \&\& mld_stale; then$/	if false; then/'
 mutant "a module reload on every MLO reload" 's/^	\[ -z "\$(mld_want)" \]$/	:/'
 mutant "the record never cleared at a fresh load (every reload restarts)" 's/^		rm -f "\$STATE\/mld.load"$/		:/'
-mutant "the MLD address never recorded" 's/^	grep -qx "\$a" "\$STATE\/mld.load" 2>\/dev\/null || echo "\$a" >> "\$STATE\/mld.load"$/	:/'
+mutant "the MLD address never recorded" 's/^		grep -qx "\$a" "\$STATE\/mld.load" 2>\/dev\/null || echo "\$a" >> "\$STATE\/mld.load"$/		:/'
 mutant "the recorded addresses not passed to the generator (-Z)" 's/ \${mz:+-Z "\$mz"} ||/ ||/'
 mutant "the reload path keeps the module (stop without unload)" 's/^		WIFI_UNLOAD_ON_STOP=yes stop$/		stop/'
 # RESTORE-LAST-GOOD (RC17): the previous settings put back once, not retried, said; never across an MLD change
