@@ -190,6 +190,13 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AIRTIME_POLICY),y)
 HOSTAPD_CONFIG_ENABLE += CONFIG_AIRTIME_POLICY
 endif
 
+# hostapd: CONFIG_AFC (the AFC client of 6 GHz standard power; pulls in
+# hostapd's JSON code, needs CONFIG_IEEE80211AX which the package enables),
+# same mechanism as MBO. #CONFIG_AFC=y is the only line with the prefix.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AFC),y)
+HOSTAPD_CONFIG_ENABLE += CONFIG_AFC
+endif
+
 # hostapd WPS: Buildroot enables CONFIG_WPS with a prefix-matching sed, which
 # also uncomments #CONFIG_WPS_UPNP=y and #CONFIG_WPS_NFC=y. Only the WPS
 # element / push-button is wanted: comment those two back out (the DISABLE
