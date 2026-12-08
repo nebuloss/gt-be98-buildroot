@@ -15,7 +15,7 @@ Upstream-Status: Inappropriate [gt-be98 device-SME specific]
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -598,6 +598,20 @@
+@@ -613,6 +613,20 @@
  
  	mbo_ap_check_sta_assoc(hapd, sta, &elems);
  

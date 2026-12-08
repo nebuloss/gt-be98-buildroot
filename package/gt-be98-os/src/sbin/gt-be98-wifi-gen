@@ -770,7 +770,7 @@
 #                                   and non-preferred channels are read
 #                                   (association request, WNM notification);
 #                                   hostapd_cli set mbo_assoc_disallow N
-#                                   advertises AND enforces (hostapd 0014).
+#                                   advertises AND enforces (hostapd 0015).
 #                                   WPA2 networks get PMF optional
 #                                   (ieee80211w=1), which MBO requires. The
 #                                   firmware MBO module stays off (open-wifi
