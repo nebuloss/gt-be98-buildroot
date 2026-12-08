@@ -100,7 +100,9 @@
 # dev-int 2026-12-08 (imgdev3): om-dev-int-2026-12-08 ebfdc2fa = imgdev1 e4973120 + mcopt, wfd-flush, coredump,
 #  wpa3r3 (OCV), twt-sr, steer, wps-sta, stastats, qos + mscs, zwdfs-wide, atf, afc, sta-roam, monitor, gate
 #  declarations (tools/om/declared/dev-int3-2026-12-08.txt) and the param census of the merged make bench (395+4).
-GT_BE98_OPEN_WIFI_VERSION = ebfdc2fac15e8c2967311d571dc94f636e0cb8ad
+# om-dev-k74-2026-12-08 a8adda11 (Linux 7.4 on the dev line: om-dev-int 6dc9b7f2 + om-k74 (K74-RADIO-MASK: .get_radio_mask
+#  on the multi-radio wiphy, which 7.4's monitor-channel check asks, replacing kernel patch 1200; the 7.4 key-op type))
+GT_BE98_OPEN_WIFI_VERSION = a8adda1158b8b43bae1d2128094c135bd1d6916c
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

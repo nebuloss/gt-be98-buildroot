@@ -20,7 +20,7 @@ trial-booted once from the stock slot.
 |---|---|---|
 | Buildroot | 2026.08 (latest release, 4 Sep 2026, signature checked) | buildroot.org |
 | toolchain | Buildroot internal: GCC 15.3, glibc 2.44, binutils (BR default), headers = the kernel | built |
-| kernel | Linux 7.2.9 + the open-ethernet `kernel-patches/mainline` series files listed in `GT_BE98_OPEN_ETHERNET_SERIES` (README order; the build log prints the count) | kernel.org + package `gt-be98-open-ethernet` |
+| kernel | Linux 7.4-rc6 (branch br-kernel74-2026-12-08; 7.2.9 before it) + the open-ethernet `kernel-patches/mainline` series files listed in `GT_BE98_OPEN_ETHERNET_SERIES` (README order; the build log prints the count) | kernel.org + package `gt-be98-open-ethernet` |
 | init | OpenRC 0.56 (`openrc-init` as PID 1 after the initramfs) | |
 | Ethernet | `bcm4916-runner.ko` (open-ethernet `driver/runner`) | package `gt-be98-open-ethernet` |
 | Wi-Fi | `bca_pcie_ipc.ko` (open-wifi `driver/`, bench parameters, `bca_barpeek.ko` never installed) | package `gt-be98-open-wifi` |

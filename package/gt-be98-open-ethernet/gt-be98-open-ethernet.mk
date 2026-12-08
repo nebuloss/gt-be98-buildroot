@@ -85,7 +85,11 @@
 #  ~/be98/lab-tools/orch/coord/oe-dev-int-2026-12-08.md). Test image; not oe-rnr-txq / oe-rnr-rl.
 # dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
 #  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
-GT_BE98_OPEN_ETHERNET_VERSION = 7337cdef53f88c19ca3d49d54d1196a1bbc30538
+# oe-dev-k74-2026-12-08 41cecf2 (Linux 7.4 on the dev line: oe-dev-int 7337cde + oe-k74 0ac07f4 (the kernel series
+#  refreshed for v7.4-rc6: 0511, 0603, 0901, 0904, 0907; 1200 and 0601 dropped; the Runner's ARP table through
+#  arp_table(net)). 0704 (XPHY EEE/downshift) applies to 7.4 unchanged. The kernel series changed: an existing output
+#  tree needs linux-dirclean.)
+GT_BE98_OPEN_ETHERNET_VERSION = 41cecf281af455a4ca82e0180bd61be1e97b6d2c
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
