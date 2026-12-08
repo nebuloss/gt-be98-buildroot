@@ -23,6 +23,7 @@
 #ifdef IEEE8021X_EAPOL
 #include "eap_common/eap_defs.h"
 #include "eap_peer/eap.h"
+#include "eap_peer/eap_methods.h"
 #endif
 
 int main(int argc, char *argv[])
@@ -30,6 +31,14 @@ int main(int argc, char *argv[])
 	int i, bad = 0;
 
 	wpa_debug_level = MSG_ERROR;
+#ifdef IEEE8021X_EAPOL
+	/* the EAP methods are registered at run time (wpa_supplicant main.c); the
+	 * parser refuses an eap= it does not know */
+	if (eap_register_methods()) {
+		printf("FAIL eap_register_methods\n");
+		return 1;
+	}
+#endif
 	for (i = 1; i < argc; i++) {
 		struct wpa_config *conf = wpa_config_read(argv[i], NULL, false, false);
 		struct wpa_ssid *s;
