@@ -145,11 +145,11 @@ GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
 #    (DHCP) until an address is set on the bridge.
 ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
 define GT_BE98_OS_BOARD_FINALIZE
-	$(INSTALL) -D -m 0644 $(@D)/board/rt-be86u/gt-be98-leds $(TARGET_DIR)/etc/conf.d/gt-be98-leds
+	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-leds $(TARGET_DIR)/etc/conf.d/gt-be98-leds
 	sed -i 's/^WIFI_RADIO_DEVS=$$/WIFI_RADIO_DEVS="5gl=bcawl1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	grep -qx 'WIFI_RADIO_DEVS="5gl=bcawl1"' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
-	$(INSTALL) -D -m 0600 $(@D)/board/rt-be86u/networks.conf $(TARGET_DIR)/etc/hostapd/networks.conf
-	$(INSTALL) -D -m 0644 $(@D)/board/rt-be86u/gt-be98-networks.conf $(TARGET_DIR)/etc/gt-be98-networks.conf
+	$(INSTALL) -D -m 0600 $(GT_BE98_OS_DIR)/board/rt-be86u/networks.conf $(TARGET_DIR)/etc/hostapd/networks.conf
+	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-networks.conf $(TARGET_DIR)/etc/gt-be98-networks.conf
 	sed -i 's#^WIFI_NETWORKS=$$#WIFI_NETWORKS=/etc/hostapd/networks.conf#' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	grep -qx 'WIFI_NETWORKS=/etc/hostapd/networks.conf' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	sed -i 's/^LAN_PORT_rnr3=""$$/LAN_PORT_rnr3="native=10 tagged=none enabled=1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
