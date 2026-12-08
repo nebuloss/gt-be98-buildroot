@@ -87,7 +87,9 @@
 # oe-rtbe86u-2026-12-08 5217041 (lane be86u-eth): b398269 + oe-bcm4916-dp-2026-12-08 a7ca286 (driver/runner: jacks 3..1 =
 #  vports 8..10 on XLMAC1 p1..p3, DS_TM core 7) + port@8..a in both RT-BE86U trees; series.rtbe86u renumbered
 #  1400/1401 (1300-1302 = series.leds).
-GT_BE98_OPEN_ETHERNET_VERSION = 5217041398dec99f7327b928071890ba5a85f1b5
+# oe-rtbe86u-bridge-2026-12-08 1bdf2a8: 5217041 + the RT-BE86U's LEDs (gpio-leds) and buttons (gpio-keys-polled) in
+#  rt-be86u-mlboot.dts and patch 1402 (series.rtbe86u): the RT-BE86U kernel series changed, linux-dirclean there.
+GT_BE98_OPEN_ETHERNET_VERSION = 1bdf2a86c3da5522607013aa15846d818fbc2dbd
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
