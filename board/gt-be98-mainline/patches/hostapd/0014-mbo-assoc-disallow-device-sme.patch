@@ -1,0 +1,38 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP: enforce mbo_assoc_disallow with a device AP SME
+
+hostapd checks mbo_assoc_disallow only in handle_assoc(), its own SME.
+On gt-be98 the firmware runs the AP SME: it answers the association
+request itself and hostapd learns of the station in hostapd_notif_assoc().
+The MBO Association Disallowed attribute was therefore advertised in the
+beacon (hostapd_cli set mbo_assoc_disallow N) and never enforced: a
+non-MBO station, or one that ignores the attribute, still associated.
+
+Refuse it in hostapd_notif_assoc() too: the station is disassociated
+(reason 5, AP busy) right after the firmware's association response.
+
+Upstream-Status: Inappropriate [gt-be98 device-SME specific]
+---
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -598,6 +598,20 @@
+ 
+ 	mbo_ap_check_sta_assoc(hapd, sta, &elems);
+ 
++#ifdef CONFIG_MBO
++	/* The driver (device AP SME) has accepted this association: refuse it
++	 * here as handle_assoc() does with the hostapd SME, so that
++	 * mbo_assoc_disallow is enforced, not only advertised. */
++	if (hapd->conf->mbo_enabled && hapd->mbo_assoc_disallow) {
++		wpa_printf(MSG_INFO,
++			   "MBO: AP configured to disallow associations - reject "
++			   MACSTR, MAC2STR(addr));
++		status = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
++		reason = WLAN_REASON_DISASSOC_AP_BUSY;
++		goto fail;
++	}
++#endif /* CONFIG_MBO */
++
+ 	ap_copy_sta_supp_op_classes(sta, elems.supp_op_classes,
+ 				    elems.supp_op_classes_len);
+ 

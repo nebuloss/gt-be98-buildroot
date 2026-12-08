@@ -2823,5 +2823,30 @@ for bad in mscs=2 mscs=yes mscs=; do
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
 
+# ---- [MBO] network mbo=, mbo_cell_pref= (hostapd mbo=1; PMF optional on WPA2) ----
+check "-F: feature mbo 1" "1" "$($SH "$G" -F | awk '$2 == "mbo" { print $3 }')"
+{ net 1 w psk2 password1 "2g 5gl" 10; printf 'mbo=1\nmbo_cell_pref=255\n'; net 2 x psk2sae password2 5gl 20; printf 'mbo=1\n'; } > "$T/mb"
+rm -f "$T/slots"; gen "$T/mb"; check "mbo=1 on psk2 and psk2sae: accepted" 0 $?
+check "mbo: psk2 gets mbo=1, the cell preference and ieee80211w=1 on both BSSes" "yes yes yes yes yes yes" \
+	"$(has bcawl3 mbo=1) $(has bcawl0 mbo=1) $(has bcawl3 mbo_cell_data_conn_pref=255) $(has bcawl0 mbo_cell_data_conn_pref=255) $(has bcawl3 ieee80211w=1) $(has bcawl0 ieee80211w=1)"
+check "mbo: psk2sae keeps its one ieee80211w line, no cell preference" "yes 1 0" \
+	"$(has bcawl0-1 mbo=1) $(grep -c '^ieee80211w=' "$T/o/sec-bcawl0-1") $(grep -c '^mbo_cell' "$T/o/sec-bcawl0-1")"
+conf_ok "mbo=1"
+printf '%s\n' network=1 ssid=e security=wpa2-eap radius_server=192.0.2.1 radius_secret=s bands=5gl vlan=1 mbo=1 > "$T/mb2"
+rm -f "$T/slots"; gen "$T/mb2"; check "mbo=1 on wpa2-eap: ieee80211w=1" "0 yes yes" "$? $(has bcawl0 mbo=1) $(has bcawl0 ieee80211w=1)"
+conf_ok "mbo=1 wpa2-eap"
+net 1 w psk2 password1 2g 10 > "$T/mb0"
+rm -f "$T/slots"; gen "$T/mb0"; check "control: no mbo= key = no mbo line, psk2 without ieee80211w" "0 0 0" \
+	"$? $(cat "$T"/o/sec-* | grep -c '^mbo') $(grep -c '^ieee80211w' "$T/o/sec-bcawl3")"
+mbref() {	# name expected-message list-lines
+	mn=$1 mm=$2; shift 2
+	printf '%s\n' "$@" > "$T/mr"
+	rm -f "$T/slots"; gen "$T/mr"
+	check "mbo refused: $mn" "1 yes" "$? $(grep -qF "$mm" "$T/err" && echo yes || echo no)"
+}
+mbref "mbo=2" "network 1: mbo=2 refused" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 mbo=2
+mbref "cell pref 2" "network 1: mbo_cell_pref=2 refused" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 mbo=1 mbo_cell_pref=2
+mbref "cell pref without mbo" "mbo_cell_pref= needs mbo=1" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 mbo_cell_pref=1
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
