@@ -1,2 +1,6 @@
 # From https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc
 sha256  b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba  linux-7.2.9.tar.xz
+# 7.4-rc6: Buildroot fetches -rc kernels from https://git.kernel.org/torvalds/t (a cgit snapshot,
+# no signed sums). Locally computed 2026-12-08 on router-build; the tarball's tree was compared
+# file by file with tag v7.4-rc6 (292ac9b693fa) of the kernel.org git clone: identical.
+sha256  82992140f2ad30987797e29b35a68e84dcbd6a51d4e66815ebb26952429eb825  linux-7.4-rc6.tar.gz

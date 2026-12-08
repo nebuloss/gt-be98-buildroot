@@ -97,7 +97,9 @@
 #  MLO link loss (C6U, wait-abort), MLO security modes (+ 3-link 2.4 GHz, Suite-B-192), Wi-Fi 7 (a, b),
 #  cfgpass, fast roaming, STA lane (5c597142), multi-MLD 77628887, gate declarations. Feature integration for the test
 #  phase, not a release pin.
-GT_BE98_OPEN_WIFI_VERSION = e4973120b14be7053494c21951e0bbc6208fab1a
+# om-k74-2026-12-08 f9ebf672 (Linux 7.4: dev-int e4973120 + K74-RADIO-MASK (.get_radio_mask on the multi-radio
+#  wiphy, which 7.4's monitor-channel check asks; replaces kernel patch 1200) + the 7.4 key-op type (bca_compat.h))
+GT_BE98_OPEN_WIFI_VERSION = f9ebf672ec6de8ed29aa82cc81fa1608b84ae55c
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
