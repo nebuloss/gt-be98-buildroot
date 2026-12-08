@@ -90,7 +90,11 @@
 #  map as data, picked from the device tree's compatible; "asus,rt-be86u" = RT-BE86U.nvm, the 5 GHz radio on domain 1 =
 #  block 1, the whole 5 GHz band, bcawl1; any other tree = the GT-BE98 values as before). No module parameter, no
 #  mutable global; gates vs main: G1-G3, G8, G9 PASS, G4/G7 declared (tools/om/declared/board-rtbe86u.txt).
-GT_BE98_OPEN_WIFI_VERSION = bf8b35abad20a84a83d933250b991e9848fd8f14
+# om-67263-vstep-2026-12-08 239384ce (lane be86u-eth): bf8b35ab + the "67263" 5 GHz voltage step (bca_vstep.c, from the
+#  vendor GPL siutils.c si_cnfrm_voltage_and_reset_otp_ctrl): board quirk BCA_QUIRK_67263_VSTEP on the RT-BE86U's
+#  domain 1 only (WLC_GET_REVINFO, then the AVS DAC step to 850 mV + the OTP control reset); a 67263 on a firmware
+#  without the vendor's "disable AVS for 67263" is refused (radio down). GT-BE98: no extra ioctl, no change. No param.
+GT_BE98_OPEN_WIFI_VERSION = 239384cef59537c05f55e52d8182dfa916309466
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

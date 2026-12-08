@@ -28,8 +28,13 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
 # RT-BE86U_2666.nvm is byte-identical; RT-BE86U_67263.nvm (HwId=B) differs
 # only in bl_version and HwId. No BCM84891L (no 10G copper PHY on SerDes 1)
 # and no 6717a0 radio on this board.
+# kauai_a0_firmware.bin: the BCM54904EL ("Kauai") quad 2.5G PHY of LAN jacks 1-4, stock
+# /rom/etc/fw/ of the same image; byte-identical in GT-BE98 39274 and in the GPL tree
+# gnuton/asuswrt-merlin.ng@ad42d5e8 bcmdrivers/opensource/phy/firmware/. Loaded by the
+# kernel's bcm84881 driver (open-ethernet patch 1300, series.rtbe86u) at the first attach.
 GT_BE98_VENDOR_FIRMWARE_FILES += \
-	WIFI:nvram/RT-BE86U.nvm:brcm/bca/RT-BE86U.nvm:d579e4a5b8923501b290bc8c66f010c8589e84707f4f752375fe3d7abf860a68
+	WIFI:nvram/RT-BE86U.nvm:brcm/bca/RT-BE86U.nvm:d579e4a5b8923501b290bc8c66f010c8589e84707f4f752375fe3d7abf860a68 \
+	PHY:kauai_a0_firmware.bin:brcm/bcm54904el-kauai-a0.bin:0e394670990f49779c5af25aaf6754c21abce2c09e5fac648320abfc4b4d5848
 else
 GT_BE98_VENDOR_FIRMWARE_FILES += \
 	PHY:blackfin_b0_firmware.bin:brcm/bcm84891l-b0.bin:c63351f36034ceeeb77ad25679039b25df4d2c476667c7ed8e381194a7996fce \

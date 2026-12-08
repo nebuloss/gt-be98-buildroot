@@ -80,7 +80,11 @@
 # oe-rtbe86u-2026-12-07 ba37ea5 (lane rtbe86u): 65712bd + tools/mainline-boot only: mkbootfs.py --board (default
 #  GT-BE98: the same .its, checked) and rt-be86u-mlboot.dts (the RT-BE86U board dts, from its official 39444 fdt). The
 #  kernel series is unchanged: no linux-dirclean needed.
-GT_BE98_OPEN_ETHERNET_VERSION = ba37ea58ad443e85e2d5fbbfadeb8b0e40d85b2f
+# oe-rtbe86u-2026-12-08 b398269 (lane be86u-eth): ba37ea5 + kernel patch 1300 (bcm84881: the BCM54904EL "Kauai" quad
+#  2.5G PHY, firmware brcm/bcm54904el-kauai-a0.bin, 10G-QXGMII host side) and 1301 (bcm4916-asus-rt-be86u.dts) in
+#  series.rtbe86u (RT-BE86U board only, below) + driver/runner: the serdes 1 10G-QXGMII bring-up and LAN jack 4 (vport 7)
+#  on XLMAC1 port 0. The GT-BE98 kernel series is unchanged; the RT-BE86U one changed: linux-dirclean there.
+GT_BE98_OPEN_ETHERNET_VERSION = b3982695def63c5c4cb8946168d869bd9430f7b0
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
@@ -92,6 +96,10 @@ GT_BE98_OPEN_ETHERNET_PATCH_DIR = $(GT_BE98_OPEN_ETHERNET_DIR)/kernel-patches/ma
 GT_BE98_OPEN_ETHERNET_SERIES = series.pmb series series.phy series.phylink \
 	series.postcode series.usb series.mdio series.mdio-debug series.rxfcs \
 	series.mpm series.pcie series.wifi
+# the RT-BE86U board's own patches (the Kauai PHY in bcm84881, its device tree), last
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
+GT_BE98_OPEN_ETHERNET_SERIES += series.rtbe86u
+endif
 
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS =
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER),y)
