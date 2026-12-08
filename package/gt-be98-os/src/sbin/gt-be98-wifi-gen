@@ -470,7 +470,7 @@
 #                                   Refused (with -S: the network skipped)
 #                                   without the MLO build (-M), unless
 #                                   security=sae (WPA3-Personal: PMF required),
-#                                   without bands 6g and 5gh, with wds=1,
+#                                   without bands 6g and 5gh, with
 #                                   hidden=1, a schedule, repeated=/routed=, a
 #                                   second MLO network; and while radio 6g
 #                                   or 5gh (the firmware MLO group's
@@ -1252,7 +1252,8 @@ function mldcheck(i, tag,    b, li, n, j, ch, w) {
 	if (!mlocap) { nerrf(i, tag ": mld_ap=1 needs the MLO build of the Wi-Fi driver (one multi-radio wiphy: the 5 GHz-high and 6 GHz radios on one wiphy); this image runs the single-radio build"); return }
 	if (sec[i] != "sae") { nerrf(i, tag ": mld_ap=1 needs security=sae (WPA3-Personal: PMF required, H2E); Wi-Fi 7 multi-link is offered on WPA3 only"); return }
 	if (!((i, "6g") in hasb) || !((i, "5gh") in hasb)) { nerrf(i, tag ": mld_ap=1 needs bands 6g and 5gh (the multi-link device: the 6 GHz link and the 5 GHz-high link)"); return }
-	if (wds[i]) { nerrf(i, tag ": mld_ap=1 refused with wds=1 (4-address clients on a multi-link device are not offered)"); return }
+	# wds=1 (4-address / Multi-AP backhaul clients) is ACCEPTED on the MLD (open-wifi om-mlo-4addr-2026-12-08:
+	# the AP_VLAN of an MLD station is bound to the MAP link and dwds_config is armed there; q525 M6)
 	if (rep[i] || rtd[i] != "") { nerrf(i, tag ": mld_ap=1 needs a vlan= network (not repeated or routed)"); return }
 	if (hid[i]) { nerrf(i, tag ": mld_ap=1 refused with hidden=1 (the links announce each other: a hidden MLD is not offered)"); return }
 	if (nsch[i] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule (each change of the multi-link device restarts every Wi-Fi radio)"); return }
@@ -1668,6 +1669,7 @@ END {
 		}
 		newnet(MLDID); mlk[ci] = 1; mlkof = mldi; sec[ci] = "sae"; pass[ci] = pass[mldi]; ssid[ci] = ssid[mldi]
 		vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; iso[ci] = iso[mldi]; maxc[ci] = maxc[mldi]
+		wds[ci] = wds[mldi]	# [mlo-4addr] 4-address clients on the MLD too (header wds=)
 		nb[ci] = 2; hasb[ci, "6g"] = 1; hasb[ci, "5gh"] = 1; mldk = ci
 	}
 	# WPS: one network per list (header: one hostapd, one push-button session)
