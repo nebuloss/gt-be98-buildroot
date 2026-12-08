@@ -279,7 +279,7 @@ if [ $PY = 1 ]; then
 	check "T6 candidates: exactly the two complete 80 MHz blocks (100 is in NOP, 149 disabled)" "[36, 52]" "$(jget "$O" "[c['ch'] for c in j['candidates']]")"
 	check "T6 our own block's busy leaves out our own tx + bss_rx; its score beats nobody" "True" \
 		"$(jget "$O" "[c for c in j['candidates'] if c['ours']][0]['score'] > [c for c in j['candidates'] if not c['ours']][0]['score']")"
-	check "T6 chan_switch arguments for hostapd" "5 5260 center_freq1=5290 bandwidth=80" "$(jget "$O" "j['recommendation']['chan_switch']")"
+	check "T6 chan_switch arguments for hostapd: the 80 MHz switch carries sec_channel_offset (hostapd refuses it without)" "5 5260 center_freq1=5290 bandwidth=80 sec_channel_offset=1" "$(jget "$O" "j['recommendation']['chan_switch']")"
 fi
 
 # ---- T7 a scan the driver refuses (-EBUSY: a CAC, a CSA): state named, the cache kept ----
@@ -383,6 +383,115 @@ if [ $PY = 1 ]; then
 	check "T14 the ch 3 neighbour weighs most on ch 1, less on 6 (15 MHz away: the masks overlap in part), not on 11" "True True 0.0" \
 		"$(jget "$O" "(lambda k: (k[1] > k[6] > 0, k[1] > 0.5, k[11]))({c['ch']: c['nbr'] for c in j['candidates']})")"
 fi
+
+# ---- T16 RE-ACS: the daemon moves a channel=auto radio off a congested channel ----
+# hostapd_cli is a fake: logs its words to $T/hap, `status` answers state=$(cat $T/hapstate),
+# chan_switch answers OK (FAIL with $T/hapfail)
+cat > "$T/bin/hostapd_cli" <<'X'
+#!/bin/sh
+echo "$*" >> "$FAKE/hap"
+case " $* " in
+*" status "*) echo "state=$(cat "$FAKE/hapstate" 2>/dev/null)" ;;
+*" chan_switch "*) [ -f "$FAKE/hapfail" ] && echo FAIL || echo OK ;;
+esac
+X
+chmod +x "$T/bin/hostapd_cli"
+export GT_BE98_HOSTAPD_CLI="$T/bin/hostapd_cli"
+echo ENABLED > "$T/hapstate"
+mkdir -p "$T/conf"
+cat > "$T/run/gt-be98-wifi/gen/plan" <<X
+radio 5gl bcawl0 $T/conf/hostapd-bcawl0.conf bcawl0
+bss bcawl0 bcawl0 0 1 0 02:00:00:00:53:a4
+bss bcawl0 bcawl0-1 1 2 1 02:00:00:00:53:a5
+X
+conf5gl() {	# conf5gl <channel> [chanlist]
+	printf 'interface=bcawl0\nchannel=%s\nieee80211n=1\nieee80211ac=1\nieee80211ax=1\nchanlist=%s\nctrl_interface=/run/hostapd\n' "$1" "${2:-36-64}" > "$T/conf/hostapd-bcawl0.conf"
+}
+dfs52() {	# the DFS state of 52-64
+	awk -v s="$1" '/DFS state:/ && seen { sub(/DFS state: [a-z]+/, "DFS state: " s) } /\[52\]/ { seen = 1 } /\[100\]/ { seen = 0 } { print }' "$T/iw/phy0.channels" > "$T/phy0.n"
+	mv "$T/phy0.n" "$T/iw/phy0.channels"
+}
+# survey round k: ours (5180) 30 s per round, 70 % busy, our tx 10 % + our BSS 3.3 %: OTHERS 56.7 %;
+# 5200-5240 busy too; 52-64 quiet (5280: 8 of 110 ms)
+sround() {	# sround <k> [others share x1000 of 30000]
+	local k=$1 o=${2:-17000}
+	{ echo "Survey data from bcawl0"; sv 5180 1 -92 $((30000 * k)) $(((o + 4000) * k)) $(((o + 1000) * k)) $((3000 * k))
+	  sv 5200 0 -95 $((40 * k)) $((30 * k)) $((30 * k)) 0; sv 5220 0 -94 $((40 * k)) $((32 * k)) $((30 * k)) 0; sv 5240 0 -94 $((40 * k)) $((28 * k)) $((25 * k)) 0
+	  sv 5260 0 -96 $((110 * k)) $((5 * k)) $((5 * k)) 0; sv 5280 0 -96 $((110 * k)) $((8 * k)) $((8 * k)) 0; sv 5300 0 -96 $((110 * k)) $((3 * k)) $((3 * k)) 0; sv 5320 0 -96 $((110 * k)) $((4 * k)) $((4 * k)) 0; } > "$T/iw/survey.bcawl0"
+	if [ -f "$T/nosplit" ]; then rm -f "$NODE"; else
+	{ echo "surv channels=8"; nd 5180 -92 $((30000 * k)) $(((o + 4000) * k)) $(((o + 1000) * k)) $((3000 * k)) $((1000 * k)) $((o * k)) 0
+	  nd 5260 -96 $((110 * k)) $((5 * k)) $((5 * k)) 0 0 3 2; nd 5280 -96 $((110 * k)) $((8 * k)) $((8 * k)) 0 0 5 3; nd 5300 -96 $((110 * k)) $((3 * k)) $((3 * k)) 0 0 1 2; nd 5320 -96 $((110 * k)) $((4 * k)) $((4 * k)) 0 0 2 2; } > "$NODE"; fi
+}
+RK=0 RT=20000
+rtick() {	# one daemon tick, 30 s after the previous one (or $1 s)
+	RK=$((RK + 1)); RT=$((RT + ${1:-30})); tick $RT; sround $RK "${2:-17000}"
+	GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
+}
+reset5gl() { rm -rf "$T/run/gt-be98-rfscan/5gl" "$T/hap"; : > "$T/iw/scan.bcawl0"; RK=0; }
+meta() { sed -n "s/^$1=//p" "$T/run/gt-be98-rfscan/5gl/meta" | tail -n1; }
+sw() { cat "$T/hap" 2>/dev/null | grep -c chan_switch; }
+dfs52 available
+printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
+
+# T16a a FIXED channel is never moved, however congested: hostapd is not even asked
+reset5gl; conf5gl 36
+rtick; rtick; rtick; rtick 960
+check "T16a fixed channel (channel=36): no hostapd_cli at all, reacs off" "0 off: a fixed channel" "$(cat "$T/hap" 2>/dev/null | wc -l | tr -d ' ') $(meta reacs)"
+
+# T16b channel=auto, congested, but inside the 900 s dwell: no move
+reset5gl; conf5gl acs_survey
+rtick; rtick; rtick
+check "T16b congested 2 windows, 60 s on the channel: dwell holds, no chan_switch" "0 congested: dwell 60/900 s" "$(sw) $(meta reacs)"
+# T16c the dwell elapsed, 52-64 still need a CAC (usable): NO move (never a CAC skipped, never dark)
+dfs52 usable
+rtick 900
+check "T16c dwell elapsed, the only quieter block needs a CAC: no chan_switch" "0 congested: no CAC-free allowed channel measured" "$(sw) $(meta reacs)"
+[ $PY = 1 ] && check "T16c the page still recommends it, flagged cac_needed" "move 52 True" \
+	"$(jget "$T/run/gt-be98-rfscan/5gl/json" "j['recommendation']['action'], j['recommendation']['ch'], j['recommendation']['cac_needed']")"
+# T16d 52-64 available (CAC passed: the zero-wait chain, an earlier occupancy): ONE chan_switch, exact words
+dfs52 available
+rtick
+check "T16d CAC-free quieter block: chan_switch to 52/80 with offset and the radio's modes" \
+	"-p /run/hostapd -i bcawl0 chan_switch 5 5260 center_freq1=5290 bandwidth=80 sec_channel_offset=1 ht vht he" "$(grep chan_switch "$T/hap")"
+check "T16d status asked first, then the switch; moved, logged" "status|chan_switch moved to 52 1" \
+	"$(sed 's/^-p [^ ]* -i bcawl0 \([a-z_]*\).*/\1/' "$T/hap" | tr '\n' '|' | sed 's/|$//') $(meta reacs) $(grep -c 'REACS band=5gl.*OK' "$T/log")"
+# T16e the dwell restarts at the move: the next ticks (still congested) do not switch again
+rtick; rtick; rtick
+check "T16e after a move: no second switch inside the dwell" "1" "$(sw)"
+
+# T16f hostapd busy (a CAC / ACS under way: state DFS): no switch
+reset5gl; echo DFS > "$T/hapstate"
+rtick; rtick; rtick; rtick 960
+check "T16f hostapd state DFS: asked, not switched" "0 congested: hostapd DFS" "$(sw) $(meta reacs)"
+echo ENABLED > "$T/hapstate"
+
+# T16g quiet: others 20 % (< 40 %) — a quieter block exists but the channel is not congested
+reset5gl
+rtick 30 6000; rtick 30 6000; rtick 30 6000; rtick 960 6000
+check "T16g others 20 %: watching, no switch" "0 watching: others 20.0 % (0/2)" "$(sw) $(meta reacs)"
+# T16h one congested window then a quiet one: the count restarts (a burst does not move the radio)
+reset5gl
+rtick 30 6000; rtick 30; rtick 960 6000; rtick
+check "T16h congested, quiet, congested: never 2 in a row, no switch" "0 1" "$(sw) $(meta reacs_hot)"
+
+# T16i no receive split (no driver node): our clients' uplink would read as interference: no switch
+reset5gl; touch "$T/nosplit"
+rtick; rtick; rtick; rtick 960
+check "T16i no split: watching, no switch" "0 watching: no split window of our channel" "$(sw) $(meta reacs)"
+rm -f "$T/nosplit"
+
+# T16j the config's chanlist leaves 52-64 out: no switch there
+reset5gl; conf5gl acs_survey 36-48
+rtick; rtick; rtick; rtick 960
+check "T16j chanlist 36-48: no switch to 52-64" "0" "$(sw)"
+
+# T16k a refused switch backs off a whole dwell (no retry storm)
+reset5gl; conf5gl acs_survey; touch "$T/hapfail"
+rtick; rtick; rtick; rtick 960
+check "T16k a refused switch: named" "1 refused: FAIL" "$(sw) $(meta reacs)"
+rtick; rtick
+check "T16k ... then the dwell: no retry" "1 congested: dwell 60/900 s" "$(sw) $(meta reacs)"
+rm -f "$T/hapfail"
 
 # ---- T15 usage ----
 $SH "$S" scan 7g > "$O"; rc=$?

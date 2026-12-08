@@ -72,7 +72,44 @@
 # best block beats ours by >= MARGIN_PCT % (relative) and >= 0.05 (absolute):
 # stock acsd2's hysteresis shape. A radar block is flagged (a move there
 # costs a CAC: cac_s), as a channel switch is one CSA for every BSS of the
-# radio (open-wifi F-CSA-MBSS). The page asks; this program never switches.
+# radio (open-wifi F-CSA-MBSS). The page asks; outside channel=auto this
+# program never switches. chan_switch carries sec_channel_offset and the
+# radio's ht/vht/he/eht (hostapd 2.12 ctrl_iface_ap.c refuses a 40/80/160
+# MHz switch without the offset, and a switch without the mode words drops
+# the radio to legacy).
+#
+# RE-ACS (the daemon, a radio whose config says channel=auto only: hostapd
+# conf channel=acs_survey; a fixed channel is never moved). hostapd picks the
+# channel once at start (ACS); the daemon re-optimises it when our channel
+# gets congested. Defaults are stock acsd2's (RT-BE98 x39274 rootfs,
+# /usr/sbin/acsd2, read out of the binary, docs in open-wifi
+# docs/re/RE-2026-12-08-ACS-REOPT.md):
+#  - REACS_OTHERS_PCT 40: act when OTHERS' airtime on our primary (busy
+#    minus our own tx and our BSSes' rx) is >= 40 %. acsd2 holds its
+#    channel-interference scan while tx_score + free + 10 > acs_chanim_tx_avail
+#    (compiled default 70, not set in stock nvram): i.e. it acts at others >= 40 %.
+#  - REACS_HOT 2 consecutive fresh windows (one per tick, 2 x TICK s) above
+#    it: a burst does not move the radio (ours, not acsd2's).
+#  - REACS_DWELL 900 s on a channel before any automatic move, restarted by
+#    every change of channel (ACS's pick, a radar move, our own move):
+#    acsd2's acs_chan_dwell_time has a 900 s FLOOR (stock nvram says 70; the
+#    binary raises anything below 900 to 900).
+#  - the move: the recommendation's best CAC-FREE block (every radar piece in
+#    DFS state "available": a CAC already passed, e.g. the zero-wait DFS
+#    background chain's or an earlier occupancy), inside the config's
+#    chanlist (every piece) and freqlist (the primary; 5gh ACS leaves the
+#    weather blocks out there), primary measured within REACS_MAX_AGE s, and
+#    beating ours by the same hysteresis as the page (MARGIN_PCT relative and
+#    0.05 absolute; acsd2's acs_switch_score_thresh role).
+#  - ⛔NEVER A CAC SKIPPED, NEVER A DARK RADIO: a block that still needs a CAC
+#    is not a candidate at all (the radio would go dark for the CAC; the move
+#    is left to the page). hostapd 2.12 enforces the same on its side:
+#    chan_switch to a block with a radar channel that is not "available"
+#    goes through a CAC (hostapd_is_dfs_overlap), never around it.
+#  - nothing while hostapd is not ENABLED (an ACS, a CAC, a CSA under way),
+#    and nothing without the driver's receive split (bss_rx: without it our
+#    own clients' uplink would read as interference).
+# After a move (or a refused one) the dwell clock restarts.
 #
 # STATE: $RUNDIR/gt-be98-rfscan/<band>/ (tmpfs). One lock per band: a scan
 # and the daemon's step never overlap.
@@ -84,6 +121,10 @@ BG_MAX_SKIP=10
 NBR_TTL=3600
 MARGIN_PCT=20
 SCAN_TIMEOUT=90
+REACS_OTHERS_PCT=40
+REACS_HOT=2
+REACS_DWELL=900
+REACS_MAX_AGE=900
 # (the offline test only: run exits after this many ticks; 0 = forever)
 TICKS=${GT_BE98_TICKS:-0}
 
@@ -96,6 +137,7 @@ UPTIME=${GT_BE98_UPTIME:-/proc/uptime}
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 DEBUGFS=${GT_BE98_DEBUGFS:-/sys/kernel/debug}
 TIMEOUT=${GT_BE98_TIMEOUT:-timeout}
+HAPCLI=${GT_BE98_HOSTAPD_CLI:-hostapd_cli}
 PLAN=$RUNDIR/gt-be98-wifi/gen/plan
 ST=$RUNDIR/gt-be98-rfscan
 
@@ -115,6 +157,21 @@ band_dev() {
 		case "$1" in 2g) d=bcawl3 ;; 5gl) d=bcawl0 ;; 5gh) d=bcawl1 ;; 6g) d=bcawl2 ;; esac
 	fi
 	echo "$d"
+}
+
+# the plan's radio line of band $1: its hostapd config ($4) and first BSS ($NF)
+band_conf() { awk -v b="$1" '$1 == "radio" && $2 == b { print $4; exit }' "$PLAN" 2>/dev/null; }
+band_bss0() { awk -v b="$1" '$1 == "radio" && $2 == b && $NF ~ /^[A-Za-z0-9_.-]+$/ { print $NF; exit }' "$PLAN" 2>/dev/null; }
+# the last <key>= of hostapd config $1
+conf_get() { [ -n "$1" ] && sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n1; }
+# the radio's mode words for chan_switch (" ht vht he eht"), from its config
+conf_modes() {
+	local m=''
+	[ "$(conf_get "$1" ieee80211n)" = 1 ] && m="$m ht"
+	[ "$(conf_get "$1" ieee80211ac)" = 1 ] && m="$m vht"
+	[ "$(conf_get "$1" ieee80211ax)" = 1 ] && m="$m he"
+	[ "$(conf_get "$1" ieee80211be)" = 1 ] && m="$m eht"
+	echo "$m"
 }
 
 # the plan's BSS lines of radio $1: "<ifname> <bssid>" (all radios with -)
@@ -363,12 +420,15 @@ do_scan() {	# <band> <dev> <freq list> <kind: scan|step>
 
 # ---- the view ----
 render() {	# <band> <dev>
-	local b=$1 d=$2 sd=$ST/$1 op serving=0
+	local b=$1 d=$2 sd=$ST/$1 op serving=0 conf
 	op=$(op_read "$d")
 	[ -n "$op" ] && serving=1
+	conf=$(band_conf "$b")
 	phy_channels "$d" > "$sd/phych"
 	touch "$sd/cum" "$sd/win" "$sd/nbr" "$sd/meta"
-	awk -v band="$b" -v dev="$d" -v now="$(now)" -v op="$op" -v serving="$serving" -v margin="$MARGIN_PCT" '
+	awk -v band="$b" -v dev="$d" -v now="$(now)" -v op="$op" -v serving="$serving" -v margin="$MARGIN_PCT" \
+		-v chl="$(conf_get "$conf" chanlist)" -v fql="$(conf_get "$conf" freqlist)" -v modes="$(conf_modes "$conf")" \
+		-v maxage="$REACS_MAX_AGE" -v pol="$sd/reacs.n" '
 		function clamp(v) { return v < 0 ? 0 : (v > 1 ? 1 : v) }
 		# a JSON string, escaped one character at a time (gsub replacement backslashes are not
 		# portable: busybox awk and gawk/mawk disagree); control characters are dropped
@@ -484,7 +544,7 @@ render() {	# <band> <dev>
 					ch = C[i]; f = F[i]
 					if (!(ch == 1 || ch == 6 || ch == 11 || ch == 13) || DIS[f]) continue
 					if (w >= 40) { g = (ch + 4 <= 13 && (ch + 4) in IDX && !DIS[IDX[ch + 4]]) ? f + 20 : f - 20; if (!(chn(g) in IDX) || DIS[g]) continue; c = (f + g) / 2 } else c = f
-					K++; KP[K] = f; KC[K] = c; KW[K] = (w >= 40) ? 40 : 20; KD[K] = 0; KCAC[K] = 0
+					K++; KP[K] = f; KC[K] = c; KW[K] = (w >= 40) ? 40 : 20; KD[K] = 0; KCAC[K] = 0; KNA[K] = 0
 				}
 				return
 			}
@@ -493,45 +553,135 @@ render() {	# <band> <dev>
 				ch = C[i]; f = F[i]
 				if (band == "6g") base = 1; else base = (ch >= 149) ? 149 : 36
 				if ((ch - base) % (4 * per) != 0) continue
-				ok = 1; rd = 0; cac = 0; pp = ""
+				ok = 1; rd = 0; cac = 0; pp = ""; na = 0
 				for (j = 0; j < per; j++) {
 					g = f + 20 * j
 					if (!(chn(g) in IDX) || IDX[chn(g)] != g || DIS[g] || DS[g] == "unavailable") { ok = 0; break }
-					if (RAD[g]) { rd++; if (CAC[g] > cac) cac = CAC[g] }
+					if (RAD[g]) { rd++; if (CAC[g] > cac) cac = CAC[g]; if (DS[g] != "available") na++ }
 					if (pp == "" && band == "6g" && (chn(g) - 5) % 16 == 0) pp = g
 				}
 				if (!ok) continue
-				K++; KP[K] = (pp != "") ? pp : f; KC[K] = f + 10 * (per - 1); KW[K] = w; KD[K] = rd; KCAC[K] = cac
+				K++; KP[K] = (pp != "") ? pp : f; KC[K] = f + 10 * (per - 1); KW[K] = w; KD[K] = rd; KCAC[K] = cac; KNA[K] = na
 			}
 		}
-		function recommend(   k, s, best, bs, cur, cs, cb, cn, cnb, gain) {
-			if (!serving) { printf ",\"recommendation\":{\"action\":\"none\",\"reason\":\"the radio is not serving\"}"; return }
+		# the sec_channel_offset for chan_switch of candidate k ("" at 20 MHz): +1 when the primary is
+		# the lower 20 of its 40 (hostapd ctrl_iface_ap.c refuses 40/80/160 without it)
+		function secoff(k,   ch, base) {
+			if (KW[k] <= 20) return ""
+			if (band == "2g") return (KC[k] > KP[k]) ? " sec_channel_offset=1" : " sec_channel_offset=-1"
+			ch = chn(KP[k]); base = (band == "6g") ? 1 : (ch >= 149) ? 149 : 36
+			return (int((ch - base) / 4) % 2 == 0) ? " sec_channel_offset=1" : " sec_channel_offset=-1"
+		}
+		function csargs(k) { return sprintf("%d center_freq1=%d bandwidth=%d%s%s", KP[k], KC[k], KW[k], secoff(k), modes) }
+		# a channel list of the config: chanlist "36-64 100 ..." (channels, space/comma), freqlist
+		# "5500-5560,5660-5720" (MHz); empty = no restriction
+		function inlist(v, l,   t, i, r, n) {
+			if (l == "") return 1
+			n = split(l, t, /[ ,]+/)
+			for (i = 1; i <= n; i++) {
+				if (t[i] == "") continue
+				if (split(t[i], r, "-") == 2) { if (v >= r[1] + 0 && v <= r[2] + 0) return 1 }
+				else if (v == t[i] + 0) return 1
+			}
+			return 0
+		}
+		function allowed(k,   f) {
+			if (!inlist(KP[k], fql)) return 0
+			for (f = KC[k] - KW[k] / 2 + 10; f < KC[k] + KW[k] / 2; f += 20) if (!inlist(chn(f), chl)) return 0
+			return 1
+		}
+		# the re-ACS inputs of the daemon (file pol): the airtime of others on a fresh, split window, and the
+		# best CAC-free allowed block beating ours by the margin (action move), else stay / none
+		function policy(act, why, k, cs, bs) {
+			printf "" > pol
+			oth = "-"
+			if (serving && (of in WT) && WT[of] > 0 && WBASIS[of] == "delta" && WB[of] != "-" && WX[of] != "-" && WS[of] != "-")
+				oth = sprintf("%.1f", 100 * clamp((WB[of] - WX[of] - WS[of]) / WT[of]))
+			print "others=" oth > pol
+			print "win_at=" ((of in WAT) ? WAT[of] : "-") > pol
+			print "action=" act > pol
+			print "why=" why > pol
+			if (act == "move") {
+				print "ch=" chn(KP[k]) > pol; print "args=" csargs(k) > pol
+				printf "score_ours=%.3f\nscore_best=%.3f\n", cs, bs > pol
+			}
+			close(pol)
+		}
+		function recommend(   k, s, best, bs, cur, cs, cb, cn, cnb, gain, ab, sa) {
+			if (!serving) { policy("none", "not serving"); printf ",\"recommendation\":{\"action\":\"none\",\"reason\":\"the radio is not serving\"}"; return }
 			cs = score(of, oc, ow, 1); cb = SB; cn = SN; cnb = SNB
-			if (cs == "") { printf ",\"recommendation\":{\"action\":\"none\",\"reason\":\"our channel has no measurement yet\"}"; return }
-			candidates(ow); best = 0; bs = 0
+			if (cs == "") { policy("none", "our channel unmeasured"); printf ",\"recommendation\":{\"action\":\"none\",\"reason\":\"our channel has no measurement yet\"}"; return }
+			candidates(ow); best = 0; bs = 0; ab = 0; sa = 0
 			printf ",\"candidates\":["
 			for (k = 1; k <= K; k++) {
 				mine = in_block(of, KC[k], KW[k])
 				s = mine ? cs : score(KP[k], KC[k], KW[k], 0)
-				printf "%s{\"ch\":%d,\"freq\":%d,\"width\":%d,\"center_freq\":%d,\"dfs\":%s,\"cac_s\":%d,\"ours\":%s,\"score\":%s", (k > 1 ? "," : ""), chn(KP[k]), KP[k], KW[k], KC[k], KD[k] ? "true" : "false", KCAC[k] / 1000, mine ? "true" : "false", (s == "" ? "null" : sprintf("%.3f", s))
+				printf "%s{\"ch\":%d,\"freq\":%d,\"width\":%d,\"center_freq\":%d,\"dfs\":%s,\"cac_s\":%d,\"cac_needed\":%s,\"ours\":%s,\"score\":%s", (k > 1 ? "," : ""), chn(KP[k]), KP[k], KW[k], KC[k], KD[k] ? "true" : "false", KCAC[k] / 1000, KNA[k] ? "true" : "false", mine ? "true" : "false", (s == "" ? "null" : sprintf("%.3f", s))
 				if (s != "") printf ",\"busy\":%.3f,\"noise\":%.3f,\"nbr\":%.3f}", mine ? cb : SB, mine ? cn : SN, mine ? cnb : SNB; else printf "}"
 				if (s == "" || mine) continue
 				if (!best || s < bs) { best = k; bs = s }
+				# re-ACS: no CAC to pay, inside the lists of the config, a primary measured recently
+				if (!KNA[k] && allowed(k) && now - WAT[KP[k]] <= maxage && (!ab || s < sa)) { ab = k; sa = s }
 			}
 			printf "]"
+			if (!ab) policy("stay", "no CAC-free allowed channel measured")
+			else if (sa >= cs || (cs > 0 ? (cs - sa) / cs : 0) * 100 < margin || cs - sa < 0.05) policy("stay", "within the margin")
+			else policy("move", "", ab, cs, sa)
 			if (!best) { printf ",\"recommendation\":{\"action\":\"stay\",\"reason\":\"no other channel is measured yet: scan first\"}"; return }
 			gain = (cs > 0) ? (cs - bs) / cs : 0
 			if (bs >= cs || gain * 100 < margin || cs - bs < 0.05) {
 				printf ",\"recommendation\":{\"action\":\"stay\",\"reason\":%s,\"best_ch\":%d,\"score_ours\":%.3f,\"score_best\":%.3f}", js(sprintf("channel %d is the quietest measured channel or within %d%% of it", chn(of), margin)), chn(KP[best]), cs, bs
 				return
 			}
-			printf ",\"recommendation\":{\"action\":\"move\",\"ch\":%d,\"freq\":%d,\"width\":%d,\"center_freq\":%d,\"dfs\":%s,\"cac_s\":%d,\"score_ours\":%.3f,\"score_best\":%.3f,\"gain_pct\":%d", chn(KP[best]), KP[best], KW[best], KC[best], KD[best] ? "true" : "false", KCAC[best] / 1000, cs, bs, int(100 * gain + 0.5)
-			printf ",\"reason\":%s", js(sprintf("channel %d is quieter than channel %d (score %.2f vs %.2f)%s: move?", chn(KP[best]), chn(of), bs, cs, KD[best] ? sprintf("; a radar channel: %d s of radar check (CAC) before it serves", KCAC[best] / 1000) : ""))
-			printf ",\"chan_switch\":%s}", js(sprintf("5 %d center_freq1=%d bandwidth=%d", KP[best], KC[best], KW[best]))
+			printf ",\"recommendation\":{\"action\":\"move\",\"ch\":%d,\"freq\":%d,\"width\":%d,\"center_freq\":%d,\"dfs\":%s,\"cac_s\":%d,\"cac_needed\":%s,\"score_ours\":%.3f,\"score_best\":%.3f,\"gain_pct\":%d", chn(KP[best]), KP[best], KW[best], KC[best], KD[best] ? "true" : "false", KCAC[best] / 1000, KNA[best] ? "true" : "false", cs, bs, int(100 * gain + 0.5)
+			printf ",\"reason\":%s", js(sprintf("channel %d is quieter than channel %d (score %.2f vs %.2f)%s: move?", chn(KP[best]), chn(of), bs, cs, KNA[best] ? sprintf("; a radar channel: %d s of radar check (CAC) before it serves", KCAC[best] / 1000) : ""))
+			printf ",\"chan_switch\":%s}", js("5 " csargs(best))
 		}
 	' "$sd/phych" "$sd/cum" "$sd/win" "$sd/nbr" "$sd/meta" > "$sd/json.n"
 	mv "$sd/json.n" "$sd/json"
+	[ -f "$sd/reacs.n" ] && mv "$sd/reacs.n" "$sd/reacs"
 	cat "$sd/json"
+}
+
+# ---- re-ACS: the automatic move of a channel=auto radio (header) ----
+pol_get() { sed -n "s/^$2=//p" "$ST/$1/reacs" 2>/dev/null | tail -n1; }
+reacs() {	# <band> <dev>, after this tick's survey refresh and render
+	local b=$1 d=$2 conf op t since hot oth wat bss0 ctrl st args r
+	conf=$(band_conf "$b")
+	if [ "$(conf_get "$conf" channel)" != acs_survey ]; then meta_set "$b" reacs "off: a fixed channel"; return 0; fi
+	t=$(now); op=$(op_read "$d")
+	# the dwell clock restarts at every change of our channel (ACS's pick, a radar move, ours)
+	if [ "$(meta_get "$b" reacs_op)" != "$op" ]; then
+		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
+	fi
+	since=$(meta_get "$b" reacs_since); since=${since:-$t}
+	oth=$(pol_get "$b" others); wat=$(pol_get "$b" win_at)
+	hot=$(meta_get "$b" reacs_hot); hot=${hot:-0}
+	# only this tick's fresh window of our channel counts (a stale one neither adds nor clears)
+	if [ "$wat" = "$t" ]; then
+		if [ "${oth:--}" != - ] && [ "${oth%.*}" -ge "$REACS_OTHERS_PCT" ]; then hot=$((hot + 1)); else hot=0; fi
+		meta_set "$b" reacs_hot "$hot"
+	fi
+	if [ "${oth:--}" = - ]; then meta_set "$b" reacs "watching: no split window of our channel"; return 0; fi
+	if [ "$hot" -lt "$REACS_HOT" ]; then meta_set "$b" reacs "watching: others ${oth} % ($hot/$REACS_HOT)"; return 0; fi
+	if [ $((t - since)) -lt "$REACS_DWELL" ]; then meta_set "$b" reacs "congested: dwell $((t - since))/$REACS_DWELL s"; return 0; fi
+	if [ "$(pol_get "$b" action)" != move ]; then meta_set "$b" reacs "congested: $(pol_get "$b" why)"; return 0; fi
+	bss0=$(band_bss0 "$b"); ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
+	[ -n "$bss0" ] || return 0
+	st=$($HAPCLI -p "$ctrl" -i "$bss0" status 2>/dev/null | sed -n 's/^state=//p')
+	if [ "$st" != ENABLED ]; then meta_set "$b" reacs "congested: hostapd ${st:-unreachable}"; return 0; fi
+	args=$(pol_get "$b" args)
+	# shellcheck disable=SC2086 # the chan_switch words
+	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $args 2>&1)
+	# a refused switch backs off a whole dwell too (no retry storm)
+	meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
+	if [ "$r" = OK ]; then
+		meta_set "$b" reacs "moved to $(pol_get "$b" ch)"; meta_set "$b" reacs_moves "$(($(meta_get "$b" reacs_moves) + 1))"
+		log "REACS band=$b dev=$d others=${oth}% score $(pol_get "$b" score_ours) -> $(pol_get "$b" score_best): chan_switch 5 $args OK"
+	else
+		meta_set "$b" reacs "refused: $(echo "$r" | head -n1 | tr -d '\n' | tr -c 'A-Za-z0-9 ._-' '_' | cut -c1-60)"
+		log "REACS band=$b dev=$d chan_switch 5 $args refused: $(echo "$r" | head -n1)"
+	fi
 }
 
 # ---- the daemon's traffic gate ----
@@ -579,6 +729,7 @@ tick() {	# one daemon pass over every serving radio
 		# and the stepped channel's fresh one in the same refresh
 		survey_refresh "$b" "$d"
 		render "$b" "$d" > /dev/null
+		reacs "$b" "$d"
 		unlock_band "$b"
 	done
 }
