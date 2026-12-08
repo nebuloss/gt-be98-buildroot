@@ -12,6 +12,12 @@
 #                                   scan list, then a survey refresh, then show
 #   gt-be98-rfscan step <band>      one channel of the round-robin (the
 #                                   background refresh's unit), then show
+#   gt-be98-rfscan health <band>    the operating channel's history (no radio
+#                                   I/O), JSON: one sample per daemon tick,
+#                                   busy / ours / other Wi-Fi / non-Wi-Fi %,
+#                                   noise floor, the firmware's glitch and
+#                                   bad-PLCP rates and interference verdict
+#                                   (driver node bca/domN/chanim), 6 h kept
 #   gt-be98-rfscan run              the daemon: every TICK s, each serving
 #                                   radio: one step, then a survey refresh
 #                                   (gt-be98-wifi starts and stops it)
@@ -116,6 +122,7 @@
 set -u
 
 TICK=30
+HEALTH_MAX=720
 BG_MAX_KBPS=10000
 BG_MAX_SKIP=10
 NBR_TTL=3600
@@ -728,16 +735,96 @@ tick() {	# one daemon pass over every serving radio
 		# one survey dump per tick, after the step: the home channel's live record
 		# and the stepped channel's fresh one in the same refresh
 		survey_refresh "$b" "$d"
+		health_sample "$b" "$d"
 		render "$b" "$d" > /dev/null
 		reacs "$b" "$d"
 		unlock_band "$b"
 	done
 }
 
+# ---- channel health (lane chanim): the operating channel over time ----
+# One sample per daemon tick, after the survey refresh: the operating
+# channel's window (win: busy / ours / other Wi-Fi / non-Wi-Fi over the last
+# tick, in %), its noise floor, and the driver's bca/domN/chanim node (the
+# firmware's per-second glitch and bad-PLCP counts, OFDM and CCK, its own
+# "interfered" verdict, the PHY noise estimate). $ST/<band>/health, one line:
+#  <t> <freq> <busy> <ours> <other> <nonwifi> <noise> <glitch> <badplcp>
+#  <bphy_glitch> <bphy_badplcp> <interfered> <phy_noise>
+# "-" = not measured. HEALTH_MAX lines kept (6 h at TICK=30).
+health_sample() {	# <band> <dev>
+	local b=$1 d=$2 sd=$ST/$1 op f dom node t
+	op=$(op_read "$d")
+	[ -n "$op" ] || return 0
+	f=${op%% *}
+	t=$(now)
+	: > "$sd/chanim.raw"
+	dom=$(dev_dom "$d") && node=$DEBUGFS/bca/dom$dom/chanim && [ -r "$node" ] &&
+		cat "$node" > "$sd/chanim.raw" 2>/dev/null
+	touch "$sd/win" "$sd/cum" "$sd/health"
+	awk -v f="$f" -v t="$t" '
+		function kv(s,   i, n, a, p) { delete K; n = split(s, a, " "); for (i = 2; i <= n; i++) { split(a[i], p, "="); K[p[1]] = p[2] } }
+		function pc(x, w) { return (x == "-" || x == "" || w + 0 <= 0) ? "-" : sprintf("%.1f", 100 * x / w) }
+		FILENAME ~ /\/win$/ && $1 == f { W = $3; B = $4; X = $5; S = $6; O = $7; N = $8; got = 1; next }
+		FILENAME ~ /\/cum$/ && $1 == f { noise = $3; next }
+		FILENAME ~ /chanim\.raw$/ {
+			kv($0)
+			if (K["ret"] != "0") next
+			if ($1 == "v4") { g = K["glitch"]; bp = K["badplcp"]; cg = K["bphy_glitch"]; cb = K["bphy_badplcp"]; if (noise == "" || noise == "?") bg = K["bgnoise"] }
+			else if ($1 == "state") st = K["interfered"]
+			else if ($1 == "phy_noise") pn = K["value"]
+			next
+		}
+		END {
+			if (got) {
+				busy = pc(B, W)
+				ours = (X == "-" || S == "-") ? "-" : pc(X + S, W)
+				other = pc(O, W); nw = pc(N, W)
+			} else { busy = ours = other = nw = "-" }
+			if (noise == "" || noise == "?") noise = (bg != "" ? bg : "-")
+			if (g == "") g = "-"; if (bp == "") bp = "-"; if (cg == "") cg = "-"; if (cb == "") cb = "-"
+			if (st == "") st = "-"; if (pn == "") pn = "-"
+			print t, f, busy, ours, other, nw, noise, g, bp, cg, cb, st, pn
+		}' "$sd/win" "$sd/cum" "$sd/chanim.raw" >> "$sd/health"
+	tail -n "$HEALTH_MAX" "$sd/health" > "$sd/health.n" && mv "$sd/health.n" "$sd/health"
+}
+
+# the history of <band>, JSON (no radio I/O): the samples oldest first, each
+# an array in the order of "fields"; age_s = now - t
+health_show() {	# <band> <dev>
+	local b=$1 d=$2 sd=$ST/$1 op
+	op=$(op_read "$d")
+	touch "$sd/health"
+	awk -v band="$b" -v dev="$d" -v now="$(now)" -v op="$op" -v tick="$TICK" '
+		function num(v) { return (v == "-" || v == "?" || v == "") ? "null" : v }
+		{ n++; L[n] = $0 }
+		END {
+			split(op, o, " ")
+			printf "{\"band\":\"%s\",\"dev\":\"%s\",\"serving\":%s,", band, dev, (op != "" ? "true" : "false")
+			if (op != "") printf "\"ours\":{\"freq\":%d,\"width\":%d,\"center_freq\":%d},", o[1], o[2], o[3]
+			else printf "\"ours\":null,"
+			printf "\"interval_s\":%d,\"fields\":[\"age_s\",\"freq\",\"busy_pct\",\"ours_pct\",\"other_wifi_pct\",\"nonwifi_pct\",\"noise_dbm\",\"glitch_ps\",\"badplcp_ps\",\"cck_glitch_ps\",\"cck_badplcp_ps\",\"interfered\",\"phy_noise_dbm\"],\"samples\":[", tick
+			for (i = 1; i <= n; i++) {
+				k = split(L[i], a, " ")
+				if (k < 13) continue
+				printf "%s[%d", (c++ ? "," : ""), now - a[1]
+				for (j = 2; j <= 13; j++) printf ",%s", num(a[j])
+				printf "]"
+			}
+			printf "]}\n"
+		}' "$sd/health"
+}
+
 usage_err() { printf '{"error":"%s"}\n' "$1"; exit 2; }
 
 cmd=${1:-}
 case "$cmd" in
+health)
+	b=${2:-}
+	valid_band "$b" || usage_err "usage: gt-be98-rfscan health 2g|5gl|5gh|6g"
+	d=$(band_dev "$b")
+	mkdir -p "$ST/$b"
+	health_show "$b" "$d"
+	;;
 show | survey | scan | step)
 	b=${2:-}
 	valid_band "$b" || usage_err "usage: gt-be98-rfscan show|survey|scan|step 2g|5gl|5gh|6g"
@@ -777,5 +864,5 @@ run)
 		$SLEEP "$TICK"
 	done
 	;;
-*) usage_err "usage: gt-be98-rfscan show|survey|scan|step <band> | run" ;;
+*) usage_err "usage: gt-be98-rfscan show|survey|scan|step|health <band> | run" ;;
 esac

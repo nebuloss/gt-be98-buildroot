@@ -493,6 +493,41 @@ rtick; rtick
 check "T16k ... then the dwell: no retry" "1 congested: dwell 60/900 s" "$(sw) $(meta reacs)"
 rm -f "$T/hapfail"
 
+# ---- T17 channel health (lane chanim): one sample per tick, the operating channel's window + the chanim node ----
+R2=$T/run2; mkdir -p "$R2/gt-be98-wifi/gen"; cp "$T/run/gt-be98-wifi/gen/plan" "$R2/gt-be98-wifi/gen/plan"
+printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
+rm -f "$T/iw/info.bcawl3" "$T/iw/info.bcawl2"
+{ echo "Survey data from bcawl0"; sv 5180 1 -91 100000 50000 30000 10000; } > "$T/iw/survey.bcawl0"
+{ echo "FSCAN state=RUNNING"; nd 5180 -91 100000 50000 30000 10000 5000 15000 10000; } > "$NODE"
+CN=$T/dbg/bca/dom0/chanim
+rm -f "$CN"
+tick 20000; GT_BE98_RUN=$R2 GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
+check "T17 tick without a chanim node: one sample, the node's fields '-' (an older driver)" "1 - - -" \
+	"$(wc -l < "$R2/gt-be98-rfscan/5gl/health" | tr -d ' ') $(awk '{print $8, $12, $13}' "$R2/gt-be98-rfscan/5gl/health")"
+{ echo "# bca/domN/chanim"; echo "chanspec ret=0 value=0xe02a freq=5180"
+  echo "v4 ret=0 chanspec=0xe02a glitch=812 badplcp=40 bphy_glitch=0 bphy_badplcp=0 bgnoise=-90 chan_idle=100 utilization=120 timestamp=5 cca=1,2,3,4,5,6,7,8,9"
+  echo "us ret=0 chanspec=0xe02a total=1 busy=1 txdur=0 inbss=0 obss=0 noctg=0 nopkt=0 doze=0 txop=0 goodtx=0 badtx=0"
+  echo "state ret=0 interfered=1"; echo "mode ret=0 value=1 name=detect"; echo "phy_noise ret=0 value=-93"; echo "interference ret=-23"; } > "$CN"
+{ echo "Survey data from bcawl0"; sv 5180 1 -91 130000 65000 39000 13000; } > "$T/iw/survey.bcawl0"
+{ echo "FSCAN state=RUNNING"; nd 5180 -91 130000 65000 39000 13000 6500 21000 13000; } > "$NODE"
+tick 20030; GT_BE98_RUN=$R2 GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
+check "T17b the delta window: busy 50 %, ours (tx + bss_rx) 15 %, other Wi-Fi 20 %, non-Wi-Fi 10 %, noise -91; glitch 812/s, badplcp 40/s, interfered 1, phy noise -93" \
+	"20030 5180 50.0 15.0 20.0 10.0 -91 812 40 0 0 1 -93" "$(tail -n 1 "$R2/gt-be98-rfscan/5gl/health")"
+tick 20090
+GT_BE98_RUN=$R2 $SH "$S" health 5gl > "$O"; rc=$?
+check "T17c health: exit 0, no radio I/O beyond iw info" "0" "$rc"
+if [ $PY = 1 ]; then
+	check "T17c health JSON: valid, 2 samples, ages 90 and 60, the last one's fields" "valid 2 [90, 60] 50.0 812 1 None" \
+		"$(jvalid "$O") $(jget "$O" "len(j['samples']), [s[0] for s in j['samples']], j['samples'][1][2], j['samples'][1][7], j['samples'][1][11], j['samples'][0][7]")"
+	check "T17c fields named, ours 5180/80, interval 30" "13 interfered True 5180 30" \
+		"$(jget "$O" "len(j['fields']), j['fields'][11], j['serving'], j['ours']['freq'], j['interval_s']")"
+fi
+i=0; while [ $i -lt 730 ]; do echo "$i 5180 - - - - - - - - - - -"; i=$((i + 1)); done > "$R2/gt-be98-rfscan/5gl/health"
+tick 20120; GT_BE98_RUN=$R2 GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
+check "T17d the history is bounded: 720 lines, the newest kept" "720 20120" "$(wc -l < "$R2/gt-be98-rfscan/5gl/health" | tr -d ' ') $(tail -n 1 "$R2/gt-be98-rfscan/5gl/health" | cut -d' ' -f1)"
+GT_BE98_RUN=$R2 $SH "$S" health 7g > "$O"; rc=$?
+check "T17e health of a bad band: exit 2" "2" "$rc"
+
 # ---- T15 usage ----
 $SH "$S" scan 7g > "$O"; rc=$?
 check "T15 a bad band: exit 2, a JSON error, no I/O" "2 error" "$rc $(sed -n 's/^{"\(error\)".*/\1/p' "$O")"
