@@ -2298,5 +2298,40 @@ rm -f "$T/slots"; gen "$T/l3h" -c -M 1 -G 3
 check "control: mld_2g absent on a 3-member load = 2 links, Home plain on 2.4" "0 0 1" \
 	"$? $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
 
+# [WIFI7-PUNCT] punct=0xHHHH -> punct_bitmap on an EHT radio at >= 80 MHz;
+# dropped with a warning on the primary 20, the primary 80 of 320, 2.4 GHz,
+# a too-narrow width or bits above the width
+{ printf 'country=US\nradio=6g\nchannel=37\nwidth=320\npunct=0x0003\nradio=5gl\nchannel=36\nwidth=160\npunct=0x0080\n'; net 1 a sae password1 "5gl 6g" 1; } > "$T/p1"
+rm -f "$T/slots"; gen "$T/p1" -c
+check "punct: 6g 320 ch37 0x0003 and 5gl 160 ch36 0x0080 written, no warning" "0 yes yes 0" \
+	"$? $(hdr_has bcawl2 punct_bitmap=0x0003) $(hdr_has bcawl0 punct_bitmap=0x0080) $(grep -c 'punct' "$T/err")"
+conf_ok "punct"
+for pv in "6g 37 320 0x0400 primary 80" "6g 37 320 0x0100 bits above" "5gl 36 160 0x0001 primary 20" "5gl 36 40 0x0002 80 MHz or wider" "5gl 36 80 0x0010 bits above"; do
+	set -- $pv
+	w=$3; [ "$5 $6" = "bits above" ] && [ "$1" = 6g ] && w=160
+	{ printf 'country=US\nradio=%s\nchannel=%s\nwidth=%s\npunct=%s\n' "$1" "$2" "$w" "$4"; net 1 a sae password1 "$1" 1; } > "$T/p2"
+	rm -f "$T/slots"; gen "$T/p2" -c
+	check "punct: $1 ch$2 ${w} MHz $4 dropped ($5 $6), radio still renders" "0 0 1" \
+		"$? $(cat "$T"/o/hdr-* | grep -c '^punct_bitmap') $(grep -c "radio $1: punct=$4 ignored: .*$5 $6" "$T/err")"
+done
+{ printf 'radio=2g\npunct=0x0002\n'; net 1 a sae password1 "2g" 1; } > "$T/p3"
+rm -f "$T/slots"; gen "$T/p3"; check "punct: 2g dropped" "0 1" "$? $(grep -c 'radio 2g: punct=0x0002 ignored: no puncturing on 2.4 GHz' "$T/err")"
+{ printf 'radio=6g\npunct=zz\n'; net 1 a sae password1 "6g" 1; } > "$T/p4"
+rm -f "$T/slots"; gen "$T/p4"; check "punct: malformed refused" 1 $?
+# [WIFI7-MBSSID] mbssid=1 on 6g with 2+ BSSs, indices = ranks -> mbssid=1
+{ printf 'country=US\nradio=6g\nmbssid=1\n'; net 1 a sae password1 "6g" 1; net 2 b sae password2 "6g" 2; net 3 c sae password3 "6g" 3; } > "$T/m1"
+rm -f "$T/slots"; gen "$T/m1" -c
+check "mbssid: 6g 3 BSSs -> mbssid=1, no warning" "0 yes 0" "$? $(hdr_has bcawl2 mbssid=1) $(grep -c mbssid "$T/err")"
+conf_ok "mbssid"
+{ printf 'radio=6g\nmbssid=1\n'; net 1 a sae password1 "6g" 1; } > "$T/m2"
+rm -f "$T/slots"; gen "$T/m2"; check "mbssid: one BSS -> nothing written, no warning" "0 no 0" "$? $(hdr_has bcawl2 mbssid=1) $(grep -c mbssid "$T/err")"
+{ printf 'radio=6g\nmbssid=0\n'; net 1 a sae password1 "6g" 1; net 2 b sae password2 "6g" 2; } > "$T/m3"
+rm -f "$T/slots"; gen "$T/m3"; check "mbssid=0 (and the default): not written" "0 no" "$? $(hdr_has bcawl2 mbssid=1)"
+{ printf 'radio=5gl\nmbssid=1\n'; net 1 a sae password1 "5gl" 1; net 2 b sae password2 "5gl" 2; } > "$T/m4"
+rm -f "$T/slots"; gen "$T/m4"; check "mbssid: 5gl dropped (6 GHz only)" "0 no 1" "$? $(hdr_has bcawl0 mbssid=1) $(grep -c 'radio 5gl: mbssid=1 ignored: 6 GHz only' "$T/err")"
+{ printf 'radio=6g\nmbssid=1\n'; net 1 a sae password1 "6g" 1; net 2 b sae password2 "6g" 2; printf 'mac.6g=3\n'; } > "$T/m5"
+rm -f "$T/slots"; gen "$T/m5"; check "mbssid: a BSSID index that is not the rank -> dropped" "0 no 1" "$? $(hdr_has bcawl2 mbssid=1) $(grep -c 'radio 6g: mbssid=1 ignored: network 2 has BSSID index 3, not its rank 1' "$T/err")"
+check "features: punct and mbssid offered" "2" "$($SH "$G" -F | grep -c '^feature \(punct\|mbssid\) 1$')"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
