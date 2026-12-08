@@ -49,7 +49,7 @@ mutant "3-link: mld_2g without mld_ap accepted" 's/		else if (ml2\[i\]) nerrf(i,
 mutant "2.4 GHz a member again (monitor refusal)" 's/(b == "6g" || b == "5gh")) err("radio " b ": monitor=1 refused/(b == "6g" || b == "5gh" || b == "2g")) err("radio " b ": monitor=1 refused/'
 mutant "no member-enabled rule" 's/		if (renab\[b\] == "0") { nerrf(i, tag ": mld_ap=1 needs radio /		if (0) { nerrf(i, tag ": mld_ap=1 needs radio /'
 mutant "no member-schedule rule" 's/		if (rsch\[b\] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /		if (0) { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /'
-mutant "no member-station rule" 's/		if (nsta \&\& stenab \&\& stab == b) { nerrf/		if (0) { nerrf/'
+mutant "no member-station rule" 's/		if (nsta \&\& stenab \&\& (b in storder)) { nerrf/		if (0) { nerrf/'
 # MLO-MAP-NO-UPR: no unsolicited probe responses / FILS discovery on the 6 GHz radio of the AP MLD; kept otherwise (both builds)
 mutant "unsol probe responses under MLO (MLO-MAP-NO-UPR)" 's/			if (b == "6g" \&\& !bh\[i\] \&\& !mlor) {/			if (b == "6g" \&\& !bh[i]) {/'
 mutant "the MLO-radio flag never set" 's/	for (k = 0; k < cap; k++) if (used\[b, k\] != "" \&\& mlk\[used\[b, k\]\]) mlor = 1/	mlor = 0/'

@@ -33,7 +33,7 @@ mutant "a member up only when configured" 's/	for d in bcawl2 bcawl1; do$/	for d
 mutant "2.4 GHz a member again (bcawl3 set up, MLO-TWO-MEMBERS)" 's/	for d in bcawl2 bcawl1; do$/	for d in bcawl2 bcawl1 bcawl3; do/'
 # MLO-STALE-MLD-DELETE-TRAP: the last MLD of a load gone -> the module reloaded, once; the address record
 mutant "no module reload when the last MLD goes (reload)" 's/^	if mld_stale; then$/	if false; then/'
-mutant "the module kept loaded at start (stale MLD)" 's/^	if wifi_loaded \&\& mld_stale; then$/	if false; then/'
+mutant "the module kept loaded at start (stale MLD)" 's/^	elif wifi_loaded \&\& mld_stale; then$/	elif false; then/'
 mutant "a module reload on every MLO reload" 's/^	\[ -z "\$(mld_want)" \]$/	:/'
 mutant "the record never cleared at a fresh load (every reload restarts)" 's/^		rm -f "\$STATE\/mld.load"$/		:/'
 mutant "the MLD address never recorded" 's/^	grep -qx "\$a" "\$STATE\/mld.load" 2>\/dev\/null || echo "\$a" >> "\$STATE\/mld.load"$/	:/'
