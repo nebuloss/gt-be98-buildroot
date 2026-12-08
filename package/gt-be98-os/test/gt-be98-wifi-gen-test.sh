@@ -1871,7 +1871,7 @@ check "repeated: a repeated line (no VLAN, no address), the VLAN network unchang
 check "repeater: plan line (dev mode bridge)" "repeater bcawl1 multiap brwifi60" "$(grep '^repeater ' "$T/o/plan")"
 check "repeated: its BSSes in its bridge (2g anchor, 5gh slot 1)" "bcawl3-1 brwifi60|bcawl1-1 brwifi60|" \
 	"$(awk '$1 == "bss" && $5 == 60 { print $3, $8 }' "$T/o/plan" | tr '\n' '|')"
-check "repeater multiap: multi_ap_backhaul_sta=1 in the network block" "	multi_ap_backhaul_sta=1" "$(grep 'multi_ap' "$T/o/sta-bcawl1.conf")"
+check "repeater multiap: multi_ap_backhaul_sta=1 and multi_ap_profile=2 (multiap 12-08) in the network block" "	multi_ap_backhaul_sta=1|	multi_ap_profile=2" "$(grep 'multi_ap' "$T/o/sta-bcawl1.conf" | tr '\n' '|' | sed 's/|$//')"
 conf_ok "repeater"
 sta_ok "repeater multiap" "ctrl=/run/wpa_supplicant networks=1 up-link key_mgmt=0x400 pmf=2 sae_pwe=2 psk=- sae_password=12 bssid=- scan_ssid=1"
 # control: 4addr mode = the same plan, no Multi-AP line (the driver's 4addr comes from the service)
@@ -1946,6 +1946,33 @@ stref "backhaul unknown key (no value echoed)" "backhaul 5gl: unknown key vlan" 
 stref "backhaul on the station radio" "the radio of the station=" station=5gl ssid=up security=sae passphrase=saepassword1 $(nl "$N1") backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=02:00:00:00:00:01
 { stab 5gl ssid=up security=sae passphrase=saepassword1 enabled=0; nl 'network=1|ssid=a|security=sae|passphrase=password1|bands=2g|vlan=1'; nl "$BH"; } > "$T/bh8"
 gen "$T/bh8"; check "control: the station of that radio disabled: the backhaul accepted" 0 $?
+# [multiap 12-08] the profile-2 primary VLAN: primary_vid= -> multi_ap_vlanid, one of the bridged networks' vlan=
+rm -f "$T/slots"
+{ net 1 a sae password1 "2g 5gl" 10; nl "$BH|primary_vid=10"; } > "$T/mp1"
+gen "$T/mp1"; check "primary_vid=10 (network 1's vlan=): accepted, multi_ap_vlanid=10, not 0" "0 yes no" \
+	"$? $(has bcawl0-1 multi_ap_vlanid=10) $(has bcawl0-1 multi_ap_vlanid=0)"
+conf_ok "primary_vid"
+stref "primary_vid not a network VLAN" "backhaul 5gl: primary_vid=30 is not the vlan= of a network" $(nl "$N1") $(nl "$BH") primary_vid=30
+stref "primary_vid out of range" "backhaul 5gl: primary_vid=4095 refused (a VLAN id 1..4094)" $(nl "$N1") $(nl "$BH") primary_vid=4095
+# [multiap 12-08] onboarding: a wps=1 network hands a Multi-AP backhaul STA the backhaul credentials
+BHP='backhaul=5gl|ssid=mesh-bh|security=psk2sae|passphrase=SECRETpass1|leaf=02:00:00:00:00:0A'
+rm -f "$T/slots"
+{ nl 'network=1|ssid=a|security=psk2sae|passphrase=password1|bands=2g 5gl|vlan=1|wps=1|onboard=1'; nl "$BHP"; } > "$T/ob1"
+gen "$T/ob1"; check "onboard=1: accepted" 0 $?
+check "onboard=1: the 2g and 5gl fronthaul BSSes: multi_ap=2, the backhaul SSID (hex) and passphrase" "yes yes yes yes yes yes" \
+	"$(has bcawl3 multi_ap=2) $(has bcawl3 multi_ap_backhaul_ssid=6d6573682d6268) $(has bcawl3 multi_ap_backhaul_wpa_passphrase=SECRETpass1) $(has bcawl0 multi_ap=2) $(has bcawl0 multi_ap_backhaul_ssid=6d6573682d6268) $(has bcawl0 multi_ap_backhaul_wpa_passphrase=SECRETpass1)"
+check "onboard=1: the backhaul BSS itself stays multi_ap=1, no backhaul credentials" "yes no" \
+	"$(has bcawl0-1 multi_ap=1) $(grep -c multi_ap_backhaul "$T/o/sec-bcawl0-1" | sed 's/^0$/no/')"
+conf_ok "onboard"
+sed 's/^vlan=1$/vlan=1\nwds=1/' "$T/ob1" > "$T/ob2"
+gen "$T/ob2"; check "onboard=1 + wds=1: multi_ap=3 once, no multi_ap=2" "0 1 no" \
+	"$? $(grep -c '^multi_ap=' "$T/o/sec-bcawl3") $(has bcawl3 multi_ap=2)"
+{ nl 'network=1|ssid=a|security=psk2sae|passphrase=password1|bands=2g 5gl|vlan=1|wps=1'; nl "$BHP"; } > "$T/ob3"
+gen "$T/ob3"; check "control: wps=1 without onboard=: no multi_ap, no backhaul credentials" "0 0" "$? $(cat "$T"/o/sec-bcawl3 "$T"/o/sec-bcawl0 | grep -c multi_ap)"
+stref "onboard without wps" "network 1: onboard=1 needs wps=1" network=1 ssid=a security=psk2sae passphrase=password1 bands=2g vlan=1 onboard=1 $(nl "$BHP")
+stref "onboard without backhaul" "network 1: onboard=1 needs an enabled backhaul= block" network=1 ssid=a security=psk2sae passphrase=password1 bands=2g vlan=1 wps=1 onboard=1
+stref "onboard with an SAE-only backhaul" "network 1: onboard=1 needs the backhaul= block on security=psk2sae" network=1 ssid=a security=psk2sae passphrase=password1 bands=2g vlan=1 wps=1 onboard=1 $(nl "$BH")
+stref "onboard bad value" "network 1: onboard=2 refused" network=1 ssid=a security=psk2sae passphrase=password1 bands=2g vlan=1 onboard=2
 # -S: a bad backhaul is skipped, the networks run
 { net 1 a sae password1 "5gl" 1; nl 'backhaul=5gl|ssid=x|passphrase=short|leaf=02:00:00:00:00:01'; } > "$T/bh7"
 rm -f "$T/slots"; gen "$T/bh7" -S; check "-S: a bad backhaul is skipped (warned, plan 'skipped backhaul'), network 1 runs" "0 yes skipped backhaul 1" \
@@ -1958,7 +1985,7 @@ check "leaf: plan lines repeater <dev> multiap - and bhtrunk <dev> <vids>" "repe
 	"$(grep -E '^(repeater|bhtrunk) ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
 check "leaf: the networks stay VLAN networks (the trunk carries vlan=)" "net 1 brwifi1 10 0|net 2 brwifi2 20 0" \
 	"$(grep '^net ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
-check "leaf: multi_ap_backhaul_sta=1, scan_ssid=1 (the backhaul is hidden)" "	multi_ap_backhaul_sta=1|	scan_ssid=1" "$(grep -E 'multi_ap|scan_ssid' "$T/o/sta-bcawl1.conf" | sort | tr '\n' '|' | sed 's/|$//')"
+check "leaf: multi_ap_backhaul_sta=1, multi_ap_profile=2, scan_ssid=1 (the backhaul is hidden)" "	multi_ap_backhaul_sta=1|	multi_ap_profile=2|	scan_ssid=1" "$(grep -E 'multi_ap|scan_ssid' "$T/o/sta-bcawl1.conf" | sort | tr '\n' '|' | sed 's/|$//')"
 sta_ok "leaf trunk" "ctrl=/run/wpa_supplicant networks=1 mesh-bh key_mgmt=0x400 pmf=2 sae_pwe=2 psk=- sae_password=12 bssid=- scan_ssid=1"
 { stab 5gh ssid=mesh-bh security=sae passphrase=saepassword1 repeater=multiap trunk=1; } > "$T/lf3"
 gen "$T/lf3"; check "leaf with no network: bhtrunk <dev> -" "0 bhtrunk bcawl1 -" "$? $(grep '^bhtrunk ' "$T/o/plan")"

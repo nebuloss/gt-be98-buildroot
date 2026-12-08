@@ -181,6 +181,29 @@ cat > "$D/gt-be98-os.dts" <<'EOF'
 };
 #endif
 
+/*
+ * The WPS push button: SoC GPIO 12, active low (stock nvram btn_wps_gpio=4108
+ * = the 0x1000 active-low flag + pin 12; the reset button, btn_rst_gpio=4109
+ * = GPIO 13, is not declared: nothing here acts on it). Polled: the
+ * bcm6345-gpio banks have no interrupt. The stock device tree muxes neither
+ * pin, so the boot default is taken to be the GPIO function (unmeasured;
+ * TEST-BACKLOG WPS-BTN). gt-be98-buttons runs gt-be98-wps pbc on a press.
+ */
+#include <dt-bindings/input/input.h>
+/ {
+	gpio-keys-polled {
+		compatible = "gpio-keys-polled";
+		poll-interval = <50>;
+
+		button-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
+			debounce-interval = <50>;
+		};
+	};
+};
+
 /* build id of this image (gt-be98-nandcheck --sha-list: tells a flash of a
  * new mainline image from an unexplained change of bootfs1) */
 #ifdef ML_BUILD_ID
@@ -264,6 +287,7 @@ fi
 dumpimage -l "$B/ml-bootfs.itb" > "$B/ml-bootfs.layout"
 dtc -q -I dtb -O dts "$B/gt-be98-os.dtb" > "$D/gt-be98-os.dtb.dts"
 grep -q 'brcm,bcm6345-wdt' "$D/gt-be98-os.dtb.dts" || die "DTB has no watchdog node"
+grep -q 'gpio-keys-polled' "$D/gt-be98-os.dtb.dts" || die "DTB has no WPS button node"
 grep -q "gt-be98,build-id = \"$BUILD_ID\"" "$D/gt-be98-os.dtb.dts" || die "DTB has no build id"
 if [ "$NAND" != off ]; then
 	# NAND=ro: every partition read-only; NAND=rw-jffs: only "image" (UBI)

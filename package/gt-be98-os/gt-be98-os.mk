@@ -14,18 +14,19 @@ GT_BE98_OS_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
 
 GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
-	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr gt-be98-coredump \
+	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr gt-be98-coredump gt-be98-buttons \
 	sshd dhcpcd chronyd \
 	syslogd dnsmasq
 
 define GT_BE98_OS_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) CC="$(TARGET_CC)" \
-		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" devmem nandtool
+		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" devmem nandtool buttons
 endef
 
 define GT_BE98_OS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/devmem $(TARGET_DIR)/usr/sbin/devmem
 	$(INSTALL) -D -m 0755 $(@D)/nandtool $(TARGET_DIR)/usr/sbin/gt-be98-nandtool
+	$(INSTALL) -D -m 0755 $(@D)/buttons $(TARGET_DIR)/usr/sbin/gt-be98-buttons
 	for f in gt-be98-postcode gt-be98-health gt-be98-wdtd gt-be98-status \
 		gt-be98-macaddr gt-be98-netguard gt-be98-save gt-be98-nandcheck \
 		gt-be98-nandpage gt-be98-autosave gt-be98-wifi-gen gt-be98-wifi-sched \
@@ -109,8 +110,11 @@ define GT_BE98_OS_FINALIZE
 	# gt-be98-addr does nothing until /etc/gt-be98-addresses.conf lists an
 	# address: the image's management (DHCP on rnr0, no filter) stays
 	# gt-be98-coredump writes nothing until a device crashed (devcoredump)
+	# gt-be98-buttons only runs gt-be98-wps pbc on a press of the WPS
+	# button, which the helper refuses unless a network sets wps=1
 	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave gt-be98-coredump \
-		gt-be98-boot-done gt-be98-leds gt-be98-wan gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
+		gt-be98-boot-done gt-be98-leds gt-be98-wan gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr \
+		gt-be98-buttons; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
 	GT_BE98_LOCAL_CONF="$(GT_BE98_OS_LOCAL_CONF)" TARGET_DIR="$(TARGET_DIR)" \
 		GT_BE98_RELEASE="$(BR2_PACKAGE_GT_BE98_OS_RELEASE)" \

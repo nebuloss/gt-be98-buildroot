@@ -567,6 +567,23 @@
 #                                   share one push-button session, one UUID
 #                                   (a dual-band client sees one device, no
 #                                   false overlap) and one overlap check
+#     onboard=0|1                   Multi-AP onboarding (lane multiap
+#                                   12-08), default 0. 1: this wps=1
+#                                   network is also a Multi-AP FRONTHAUL
+#                                   BSS (multi_ap=2, or 3 with wds=1) whose
+#                                   WPS registrar gives a Multi-AP backhaul
+#                                   STA (an EasyMesh agent: wpa_supplicant
+#                                   wps_pbc multi_ap=1) the backhaul=
+#                                   block's SSID and passphrase instead of
+#                                   this network's (multi_ap_backhaul_ssid,
+#                                   multi_ap_backhaul_wpa_passphrase); an
+#                                   ordinary WPS client still gets this
+#                                   network. Needs wps=1 and an enabled
+#                                   backhaul= block with security=psk2sae
+#                                   (hostapd 2.12 hands that passphrase out
+#                                   as a WPA2-PSK credential). The agent is
+#                                   still admitted to the backhaul BSS only
+#                                   as its leaf= address
 #     steer=0|1                     client steering by 802.11v BSS
 #                                   transition requests (gt-be98-wifi-steer:
 #                                   2.4 GHz -> 5/6 GHz band upgrade of
@@ -824,7 +841,7 @@
 #                                   the join (an uplink with hostapd
 #                                   wds_sta=1, or a Broadcom DWDS AP);
 #                                   multiap: Multi-AP backhaul STA
-#                                   (wpa_supplicant multi_ap_backhaul_sta=1,
+#                                   (wpa_supplicant multi_ap_backhaul_sta=1 and multi_ap_profile=2,
 #                                   an EasyMesh/Multi-AP backhaul BSS; the
 #                                   join is refused by an AP without it).
 #                                   Either one is bridged into the repeated=
@@ -904,10 +921,9 @@
 #                                   bridge= (the AP_VLAN is gt-be98-l2's
 #                                   trunk: gt-be98-mesh attaches it on
 #                                   hostapd's WDS-STA-INTERFACE-ADDED),
-#                                   multi_ap_profile=2, multi_ap_vlanid=0
-#                                   (Linux tags; a non-zero VID makes the
-#                                   firmware tag the backhaul's EAPOL: design
-#                                   §8.1 G2), ONE leaf (design §8.2, MESH-N1:
+#                                   multi_ap_profile=2, multi_ap_vlanid=
+#                                   primary_vid= (below, default 0; Linux
+#                                   tags every carried VLAN), ONE leaf (design §8.2, MESH-N1:
 #                                   with two leaves on one backhaul BSS a
 #                                   leaf gets its own broadcasts back):
 #                                   max_num_sta=1, macaddr_acl=1 and
@@ -925,6 +941,18 @@
 #                                   address (the only station admitted;
 #                                   gt-be98-mesh and netguard give no trunk
 #                                   to any other)
+#     primary_vid=1..4094           the EasyMesh profile-2 PRIMARY VLAN (lane
+#                                   multiap 12-08): hostapd multi_ap_vlanid,
+#                                   advertised in the Multi-AP element. One
+#                                   of the vlan= of the list's bridged
+#                                   networks (the trunk carries it tagged,
+#                                   like every other). A Broadcom leaf's
+#                                   firmware then sends its EAPOL tagged
+#                                   with it; the open-wifi driver removes
+#                                   that tag for hostapd (open-wifi docs/
+#                                   MESH-BACKHAUL-DRIVER.md §2b: before it
+#                                   the 4-way stalled, hence the old fixed
+#                                   0). Default none (multi_ap_vlanid=0)
 #
 # Schedules (radio= and network= blocks): WINDOWS is 1-32 windows
 # separated by blanks or commas, each DAYS@HH:MM-HH:MM in local time; DAYS
@@ -1778,7 +1806,7 @@ function newnet(v) {
 	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
-	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
+	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
 }
@@ -1794,7 +1822,7 @@ k == "network" {
 k == "backhaul" {
 	if (!validband(v) || v == "5gh") { err("line " FNR ": backhaul 2g|5gl|6g (5gh: every channel is DFS)"); cur = "x"; next }
 	if (bhi) { err("backhaul " v ": one backhaul= block only (backhaul " bhband " is listed)"); cur = "x"; next }
-	newnet(BHID); cur = "b"; bhi = ci; bhband = v; bhen = 1; nbhleaf = 0
+	newnet(BHID); cur = "b"; bhi = ci; bhband = v; bhen = 1; nbhleaf = 0; bhpvid = ""
 	bh[ci] = 1; hid[ci] = 1; sec[ci] = "sae"; nb[ci] = 1; hasb[ci, v] = 1
 	next
 }
@@ -1859,6 +1887,9 @@ cur == "b" {
 		else { bhleafseen[v] = 1; bhleaf[++nbhleaf] = v }
 	}
 	else if (k == "leaf") nerrf(bhi, "backhaul " bhband ": leaf=" v ": a unicast MAC address")
+	# [multiap 12-08] the profile-2 primary VLAN (header primary_vid=)
+	else if (k == "primary_vid" && isnum(v) && v + 0 >= 1 && v + 0 <= 4094) bhpvid = v + 0
+	else if (k == "primary_vid") nerrf(bhi, "backhaul " bhband ": primary_vid=" v " refused (a VLAN id 1..4094)")
 	else nerrf(bhi, "backhaul " bhband ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -1933,6 +1964,8 @@ cur == "n" {
 	else if (k == "sae_h2e_only" && (v == "0" || v == "1")) h2e[ci] = v + 0
 	else if (k == "transition_disable" && (v == "0" || v == "1")) tdis[ci] = v + 0
 	else if (k == "beacon_prot" && (v == "0" || v == "1")) bprot[ci] = v + 0
+	# [multiap 12-08] Multi-AP onboarding: WPS hands a backhaul STA the backhaul= credentials (header onboard=)
+	else if (k == "onboard" && (v == "0" || v == "1")) onb[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
 	else if (k == "schedule" && (v == "" || schedok(v))) nsch[ci] = v
@@ -1947,7 +1980,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2014,6 +2047,11 @@ END {
 			if (nsta && sttrunk) nerrf(i, tag ": a backhaul= block and a station trunk=1 exclude each other (the box is the mesh root or a leaf: a chain of leaves is not offered)")
 			else if (nsta && stenab && (bhband in storder)) nerrf(i, tag ": the radio of the station= " (bhband == stprim ? "" : "fallback= band ") "(the backhaul BSS needs a radio of its own)")
 			if (nbhleaf != 1) nerrf(i, tag ": leaf=<the leaf station address> is required (one leaf per backhaul BSS)")
+			# primary_vid: a VLAN the trunk carries, i.e. the vlan= of a bridged network of the list
+			if (bhpvid != "") {
+				for (j = 1; j <= nnet; j++) if (!bh[j] && !rep[j] && rtd[j] == "" && isnum(vlan[j]) && vlan[j] + 0 == bhpvid + 0) break
+				if (j > nnet) nerrf(i, tag ": primary_vid=" bhpvid " is not the vlan= of a network of the list (the backhaul trunk carries those VLANs, tagged)")
+			}
 			continue
 		}
 		s = sec[i]
@@ -2088,6 +2126,12 @@ END {
 		if (h2e[i] && !(issae(s) || s == "psk2sae")) nerrf(i, tag ": sae_h2e_only=1 refused with security " s " (no SAE)")
 		if (tdis[i] && !ispmf(s)) nerrf(i, tag ": transition_disable=1 refused with security " s " (nothing to disable: no WPA3 or OWE method)")
 		if (bprot[i] && !ispmf(s)) nerrf(i, tag ": beacon_prot=1 refused with security " s " (beacon protection needs PMF)")
+		# Multi-AP onboarding (onboard=1, header): the WPS network hands out the backhaul= BSS
+		if (onb[i]) {
+			if (!wps[i]) nerrf(i, tag ": onboard=1 needs wps=1 (the backhaul credentials travel in a WPS exchange)")
+			if (!bhi || !bhen) nerrf(i, tag ": onboard=1 needs an enabled backhaul= block (the BSS whose credentials it hands out)")
+			else if (sec[bhi] != "psk2sae") nerrf(i, tag ": onboard=1 needs the backhaul= block on security=psk2sae (hostapd 2.12 hands the backhaul passphrase out as a WPA2-PSK credential, which an SAE-only backhaul refuses)")
+		}
 		# 4-address clients: on a VLAN network only (header wds=)
 		if (wds[i] && (rep[i] || rtd[i] != "" || bh[i])) nerrf(i, tag ": wds=1 only on a vlan= network (its clients bridge into its bridge)")
 		if (rep[i]) {
@@ -2853,7 +2897,12 @@ END {
 			# backhaul BSS, one 4-address AP_VLAN per leaf, 8 leaves
 			if (bh[i]) {
 				print "multi_ap=1" > f; print "wds_sta=1" > f
-				print "multi_ap_profile=2" > f; print "multi_ap_vlanid=0" > f
+				print "multi_ap_profile=2" > f
+				# the profile-2 primary VLAN (header primary_vid=; 0 = none):
+				# hostapd advertises it, the firmware of the leaf then tags its own
+				# EAPOL with it and the driver of the root removes that tag
+				# (open-wifi MESH-BACKHAUL-DRIVER.md §2b); data is tagged by Linux
+				print "multi_ap_vlanid=" (bhpvid != "" ? bhpvid : 0) > f
 				# one leaf (header): the only station admitted
 				print "max_num_sta=1" > f; print "macaddr_acl=1" > f
 				af = out "/accept-" ifn
@@ -2985,6 +3034,15 @@ END {
 				# the firmware answers probe requests itself: hostapd gets the
 				# WPS ones (open-wifi WPS-PREQ) for its PBC overlap check only
 				print "send_probe_response=0" > f
+				# Multi-AP onboarding (onboard=1, header): a fronthaul BSS whose
+				# WPS registrar gives a Multi-AP backhaul STA (wpa_supplicant
+				# wps_pbc multi_ap=1) the SSID and passphrase of the backhaul BSS
+				# instead of those of this network; wds=1 already wrote multi_ap=3
+				if (onb[i] && bhi && bhen) {
+					if (!wds[i]) print "multi_ap=2" > f
+					print "multi_ap_backhaul_ssid=" hexs(ssid[bhi]) > f
+					print "multi_ap_backhaul_wpa_passphrase=" pass[bhi] > f
+				}
 			}
 			close(f)
 			print "bss " d " " ifn " " k " " id " " mi[b, id] " " a " " br " " out "/bss-" (mlk[i] ? d "-" : "") ifn ".conf" > plan
@@ -3029,6 +3087,10 @@ END {
 			# a Multi-AP backhaul STA: wpa_supplicant asks for the backhaul BSS
 			# and turns nl80211 4addr on from the association response of the AP
 			if (strep == "multiap") print "\tmulti_ap_backhaul_sta=1" > f
+			# [multiap 12-08] and says it is profile 2: the primary VLAN of the root
+			# (its multi_ap_vlanid) then applies to the link (open-wifi
+			# MESH-BACKHAUL-DRIVER.md §2b)
+			if (strep == "multiap") print "\tmulti_ap_profile=2" > f
 			# roaming between the BSSes of the SSID on this band (header fallback=):
 			# a scan every 30 s below -70 dBm, every 3600 s above
 			if (stbssid == "") print "\tbgscan=\"simple:30:-70:3600\"" > f

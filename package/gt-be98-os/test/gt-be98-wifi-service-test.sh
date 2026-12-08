@@ -137,6 +137,7 @@ cat > "$T/bin/gt-be98-wifi-sta" <<'X'
 #!/bin/sh
 case "$1" in
 freq) [ -f "$FAKE/freq-$2" ] && cat "$FAKE/freq-$2" && exit 0; exit 1 ;;
+joins) [ -f "$FAKE/joins-$2" ] && exit 0; exit 1 ;;
 up) [ -f "$FAKE/assoc-$2" ] && cp "$FAKE/assoc-$2" "$FAKE/freq-$2"; echo "$*" >> "$FAKE/stalog"; echo "sta up $2${5:+ $5}" >> "$FAKE/seq" ;;
 down) rm -f "$FAKE/freq-$2"; echo "$*" >> "$FAKE/stalog"; echo "sta down $2" >> "$FAKE/seq" ;;
 route|unroute) echo "$1 $(cat "$FAKE/run/gt-be98-wifi/routed" 2>/dev/null | tr '\n' ',')" >> "$FAKE/stalog" ;;
@@ -447,6 +448,19 @@ check "station added: the station config is 0600, its passphrase quoted" "-rw---
 	"$(ls -l "$G/sta-bcawl0.conf" | cut -c1-10) $(grep -c '^	psk="uplinkpass1"$' "$G/sta-bcawl0.conf")"
 : > "$T/seq"; apply
 check "station unchanged: no hostapd command, the station kept (up, same config)" "0 - sta up bcawl0" "$rc -$cmds $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+# [lane wps-sta 12-08] a 4-address station about to (re)join while its radio's APs beacon: hostapd leaves
+# the radio first (the core-down window), the AP phase brings it back after the join
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'repeater=4addr\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+apply; : > "$T/seq"; : > "$T/joins-bcawl0"; apply
+check "4addr station rejoins, radio APs running: REMOVE before the station's up, ADD after" \
+	"0 hapd REMOVE bcawl0-1|sta up bcawl0|hapd ADD bss_config=phy0:$G/hostapd-bcawl0.conf" \
+	"$rc $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+rm -f "$T/joins-bcawl0"; : > "$T/seq"; apply
+check "control: the same station not rejoining: the APs untouched" "0 sta up bcawl0" "$rc $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+: > "$T/joins-bcawl0"; : > "$T/seq"; apply
+check "control: a 3-address station rejoining: the APs untouched" "0 sta up bcawl0" "$rc $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+rm -f "$T/joins-bcawl0"; : > "$T/seq"
 # the uplink moved the radio: the APs follow (radio restart on channel 36)
 rm -f "$T/assoc-bcawl0"; echo 5180 > "$T/freq-bcawl0"; : > "$T/seq"; apply
 check "uplink on 5180 MHz: the radio restarts on channel 36" \
