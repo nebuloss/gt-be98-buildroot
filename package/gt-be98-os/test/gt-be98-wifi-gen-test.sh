@@ -439,6 +439,16 @@ check "a refused list never echoes a RADIUS secret" "1 no" \
 	"$? $(grep -qE 'Very-Secret-X|Acct-Secret-Y' "$T/err" && echo yes || echo no)"
 eap 1 a wpa3-eap 2g 5 192.0.2.10 'Very-Secret-X' > "$T/r"; gen "$T/r"
 check "an accepted list never prints a RADIUS secret" "0 " "$? $(cat "$T/err")"
+cp "$T/slots" "$T/slots.e192"
+# [MLO-SEC Enterprise] WPA3-Enterprise 192-bit: Suite-B-192, GCMP-256, BIP-GMAC-256, PMF required
+{ eap 53 corp192 wpa3-eap-192 "2g 6g" 53 192.0.2.10 rad-secret-53; } > "$T/e192"
+rm -f "$T/slots"; gen "$T/e192"
+check "wpa3-eap-192: accepted on 2.4 and 6 GHz; WPA-EAP-SUITE-B-192, GCMP-256, BIP-GMAC-256, PMF required, 802.1X" "0 yes yes yes yes yes yes yes yes yes" \
+	"$? $(has bcawl3 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl2 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl3 rsn_pairwise=GCMP-256) $(has bcawl2 rsn_pairwise=GCMP-256) $(has bcawl3 group_mgmt_cipher=BIP-GMAC-256) $(has bcawl3 ieee80211w=2) $(has bcawl2 ieee80211w=2) $(has bcawl3 ieee8021x=1) $(has bcawl2 auth_server_addr=192.0.2.10)"
+conf_ok "wpa3-eap-192"
+{ eap 1 a wpa3-eap-192 2g 5 192.0.2.10 secret1 passphrase=password1; } > "$T/e192p"; rm -f "$T/slots"; gen "$T/e192p"
+check "wpa3-eap-192 with a passphrase: refused" "1 yes" "$? $(grep -qF 'takes no passphrase' "$T/err" && echo yes || echo no)"
+cp "$T/slots.e192" "$T/slots"
 
 # ---- 10. max_clients, both ways (the awk string-truth trap: a key cut out
 # of a line is a string, "0" is true; every numeric key is stored as v + 0) ----
@@ -1148,7 +1158,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
 check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
-check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap" \
+check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192" \
 	"$(sed -n 's/^security //p' "$T/feat")"
 # the manifest both ways: every band x width the generator accepts on the
 # band's default channel is listed by -F, and nothing else
@@ -2099,7 +2109,9 @@ check "single-radio build (-M 0), 6g 1: fils_discovery_max_interval=20 on 6 GHz 
 # the refusals (each names the setting)
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m2"; rm -f "$T/slots"; gen "$T/m2" -c
 check "MLO refuse: the single-radio build (no -M, no shared wiphy)" "1 yes" "$? $(grep -qF 'needs the MLO build' "$T/err" && echo yes || echo no)"
-{ mlo_radios; mlo_net 1 Home psk2sae "2g 5gl 5gh 6g"; } > "$T/m3"; mlo_refuse "$T/m3" "needs security=sae"
+# [MLO-SEC] WPA2-only, open and Enterprise are refused; sae, sae-ext, sae-ext-only, psk2sae and owe are not (below)
+{ mlo_radios; mlo_net 1 Home psk2 "2g 5gl 5gh 6g"; } > "$T/m3"; mlo_refuse "$T/m3" "needs security=sae, sae-ext, sae-ext-only, psk2sae, owe or wpa3-eap-192"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=open\nbands=2g 5gl 5gh\nvlan=921\nmld_ap=1\n'; } > "$T/m3o"; mlo_refuse "$T/m3o" "needs security=sae, sae-ext"
 { mlo_radios; mlo_net 1 Home sae "2g 5gl 6g"; } > "$T/m4"; mlo_refuse "$T/m4" "needs bands 6g and 5gh"
 { printf 'country=FR\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=auto\nwidth=80\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m5"; mlo_refuse "$T/m5" "radio 5gh channel=auto"
 { printf 'country=US\nradio=6g\nchannel=37\nwidth=160\nradio=5gh\nchannel=100\nwidth=80\nzwdfs=1\n'; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/m6"; mlo_refuse "$T/m6" "radio 5gh zwdfs=1"
@@ -2152,13 +2164,52 @@ check "MLO build: monitor=1 on 2g (not a member, MLO-TWO-MEMBERS) accepted" 0 $?
 { printf 'country=FR\nradio=6g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/k5"; rm -f "$T/slots"; gen "$T/k5" -c -M 0
 check "single-radio build (-M 0): monitor=1 on 6g accepted" 0 $?
 # -S (the service): a refused MLO network is skipped, every other network and radio still rendered
-{ mlo_radios; mlo_net 1 Home psk2sae "2g 5gh 6g"; printf 'network=2\nssid=Guest\nsecurity=sae\npassphrase=password2\nbands=2g 5gh 6g\nvlan=922\n'; } > "$T/m17"
+{ mlo_radios; mlo_net 1 Home psk2 "2g 5gh 6g"; printf 'network=2\nssid=Guest\nsecurity=sae\npassphrase=password2\nbands=2g 5gh 6g\nvlan=922\n'; } > "$T/m17"
 rm -f "$T/slots"; gen "$T/m17" -c -M 1 -S
 check "MLO -S: the refused MLO network skipped, the others rendered, no MLD" "0 yes 1 0" \
 	"$? $(grep -q 'network 1 skipped' "$T/err" && echo yes || echo no) $(grep -c '^skipped 1$' "$T/o/plan") $(grep -c 'mld' "$T/o/plan")"
+# [MLO-SEC] the security modes of an MLO network: every MLD link (and placeholder) carries the network's
+{ mlo_radios; mlo_net 1 Home sae-ext "2g 5gl 5gh 6g"; } > "$T/ms1"; rm -f "$T/slots"; gen "$T/ms1" -c -M 1
+check "MLO-SEC sae-ext: accepted, an MLD" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+check "MLO-SEC sae-ext: both links SAE + SAE-EXT-KEY, CCMP + GCMP-256, PMF required, H2E, groups 19 20" "yes yes yes yes yes yes yes yes yes yes" \
+	"$(has bcawl2-mld0 'wpa_key_mgmt=SAE SAE-EXT-KEY') $(has bcawl1-mld0 'wpa_key_mgmt=SAE SAE-EXT-KEY') $(has bcawl2-mld0 'rsn_pairwise=CCMP GCMP-256') $(has bcawl1-mld0 'rsn_pairwise=CCMP GCMP-256') $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 ieee80211w=2) $(has bcawl2-mld0 sae_pwe=1) $(has bcawl1-mld0 sae_pwe=1) $(has bcawl2-mld0 'sae_groups=19 20') $(has bcawl1-mld0 'sae_groups=19 20')"
+check "MLO-SEC sae-ext: the plain 2.4/5 GHz-low BSSes carry the same mode" "yes yes" "$(has bcawl3 'wpa_key_mgmt=SAE SAE-EXT-KEY') $(has bcawl0 'wpa_key_mgmt=SAE SAE-EXT-KEY')"
+conf_ok "MLO-SEC sae-ext configs"
+{ mlo_radios; mlo_net 1 Home sae-ext-only "5gh 6g"; } > "$T/ms2"; rm -f "$T/slots"; gen "$T/ms2" -c -M 1
+check "MLO-SEC sae-ext-only: accepted; links SAE-EXT-KEY alone, GCMP-256, BIP-GMAC-256" "0 yes yes yes yes yes yes" \
+	"$? $(has bcawl2-mld0 wpa_key_mgmt=SAE-EXT-KEY) $(has bcawl1-mld0 wpa_key_mgmt=SAE-EXT-KEY) $(has bcawl2-mld0 rsn_pairwise=GCMP-256) $(has bcawl1-mld0 rsn_pairwise=GCMP-256) $(has bcawl2-mld0 group_mgmt_cipher=BIP-GMAC-256) $(has bcawl1-mld0 group_mgmt_cipher=BIP-GMAC-256)"
+conf_ok "MLO-SEC sae-ext-only configs"
+{ mlo_radios; mlo_net 1 Home psk2sae "2g 5gh 6g"; } > "$T/ms3"; rm -f "$T/slots"; gen "$T/ms3" -c -M 1
+check "MLO-SEC psk2sae: accepted, an MLD" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
+check "MLO-SEC psk2sae: the 6 GHz link SAE, PMF required; the 5 GHz-high link WPA-PSK SAE, PMF optional, H2E" "yes yes yes yes yes" \
+	"$(has bcawl2-mld0 wpa_key_mgmt=SAE) $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 'wpa_key_mgmt=WPA-PSK SAE') $(has bcawl1-mld0 ieee80211w=1) $(has bcawl1-mld0 sae_pwe=1)"
+check "MLO-SEC psk2sae: the plain 2.4 GHz BSS keeps sae_pwe=2" "yes" "$(has bcawl3 sae_pwe=2)"
+conf_ok "MLO-SEC psk2sae configs"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=owe\nbands=2g 5gh 6g\nvlan=921\nmld_ap=1\n'; } > "$T/ms4"; rm -f "$T/slots"; gen "$T/ms4" -c -M 1
+check "MLO-SEC owe: accepted, an MLD; links OWE, PMF required, no PMKSA caching, no passphrase" "0 1 yes yes yes yes yes yes 0" \
+	"$? $(grep -c '^mld mld0 ' "$T/o/plan") $(has bcawl2-mld0 wpa_key_mgmt=OWE) $(has bcawl1-mld0 wpa_key_mgmt=OWE) $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 ieee80211w=2) $(has bcawl2-mld0 disable_pmksa_caching=1) $(has bcawl1-mld0 disable_pmksa_caching=1) $(cat "$T/o/sec-bcawl2-mld0" "$T/o/sec-bcawl1-mld0" | grep -c -E '^wpa_(passphrase|psk)=')"
+check "MLO-SEC owe: the hidden placeholders are OWE" "yes yes" "$(has bcawl2 wpa_key_mgmt=OWE) $(has bcawl1 wpa_key_mgmt=OWE)"
+conf_ok "MLO-SEC owe configs"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=sae-ext\npassphrase=short\nbands=5gh 6g\nvlan=921\nmld_ap=1\n'; } > "$T/ms5"; mlo_refuse "$T/ms5" "passphrase must be 8-63"
+# [MLO-SEC Enterprise] wpa3-eap-192 (AKM 12, inside the firmware AP MLD gate) is an MLD; wpa3-eap
+# (802.1X-SHA256, bit 12, outside it) and the WPA2 Enterprise modes are refused
+mlo_eap() { printf 'network=%s\nssid=Corp\nsecurity=%s\nbands=%s\nvlan=921\nmld_ap=1\nradius_server=192.0.2.10\nradius_secret=rad-secret-ml\n' "$1" "$2" "$3"; }
+{ mlo_radios; mlo_eap 1 wpa3-eap-192 "2g 5gh 6g"; } > "$T/ms6"; rm -f "$T/slots"; gen "$T/ms6" -c -M 1
+check "MLO-SEC wpa3-eap-192: accepted, an MLD; both links Suite-B-192, GCMP-256, BIP-GMAC-256, PMF required, the RADIUS server" "0 1 yes yes yes yes yes yes yes yes yes yes" \
+	"$? $(grep -c '^mld mld0 ' "$T/o/plan") $(has bcawl2-mld0 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl1-mld0 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl2-mld0 rsn_pairwise=GCMP-256) $(has bcawl1-mld0 rsn_pairwise=GCMP-256) $(has bcawl2-mld0 group_mgmt_cipher=BIP-GMAC-256) $(has bcawl1-mld0 ieee80211w=2) $(has bcawl2-mld0 ieee8021x=1) $(has bcawl1-mld0 auth_server_addr=192.0.2.10) $(has bcawl2-mld0 auth_server_shared_secret=rad-secret-ml) $(has bcawl3 wpa_key_mgmt=WPA-EAP-SUITE-B-192)"
+check "MLO-SEC wpa3-eap-192: the hidden placeholders carry the same mode and RADIUS server" "yes yes yes yes" \
+	"$(has bcawl2 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl1 wpa_key_mgmt=WPA-EAP-SUITE-B-192) $(has bcawl2 auth_server_addr=192.0.2.10) $(has bcawl1 auth_server_shared_secret=rad-secret-ml)"
+check "MLO-SEC wpa3-eap-192: RADIUS secrets only in 0600 files" "" \
+	"$(for f in "$T"/o/*; do grep -q rad-secret-ml "$f" && [ "$(stat -c %a "$f")" != 600 ] && echo "${f##*/}"; done)"
+conf_ok "MLO-SEC wpa3-eap-192 configs"
+{ mlo_radios; mlo_eap 1 wpa3-eap "5gh 6g"; } > "$T/ms7"; mlo_refuse "$T/ms7" "security=wpa3-eap is not"
+{ mlo_radios; mlo_eap 1 wpa2-wpa3-eap "5gh 6g"; } > "$T/ms8"; mlo_refuse "$T/ms8" "security=wpa2-wpa3-eap is not"
+check "MLO-SEC -F: the MLO security list" "mlo_security sae sae-ext sae-ext-only psk2sae owe wpa3-eap-192" "$($SH "$G" -F | grep '^mlo_security ')"
 # -F: the feature follows the driver build
 check "MLO -F: feature mlo 0 without the MLO build, 1 with -M 1" "feature mlo 0|feature mlo 1" \
-	"$($SH "$G" -F | grep '^feature mlo')|$($SH "$G" -M 1 -F | grep '^feature mlo')"
+	"$($SH "$G" -F | grep '^feature mlo ')|$($SH "$G" -M 1 -F | grep '^feature mlo ')"
+check "MLO -F: feature mlo_2g 0 without the MLO build, 1 with -M 1 (MLO-3LINK-2G4)" "feature mlo_2g 0|feature mlo_2g 1" \
+	"$($SH "$G" -F | grep '^feature mlo_2g')|$($SH "$G" -M 1 -F | grep '^feature mlo_2g')"
 # another network of the list on the link radios: it is their primary, no placeholder
 { mlo_radios; printf 'network=2\nssid=Guest\nsecurity=sae\npassphrase=password2\nbands=2g 5gh 6g\nvlan=922\n'; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m18"
 rm -f "$T/slots"; gen "$T/m18" -c -M 1
@@ -2205,6 +2256,47 @@ check "-Z: a sticky index on the old MLD address reallocated, warned" "0 no 1" \
 	"$? $(awk -v a="$ZM" '$7 == a' "$T/o/plan" | grep -q . && echo yes || echo no) $(grep -c 'warning: network .*an AP MLD address since the Wi-Fi module loaded (MLO-STALE-MLD-DELETE-TRAP): reallocated' "$T/err")"
 check "-Z: the other BSSIDs unique" "" "$(awk '$1 == "bss" { print $7 }' "$T/o/plan" | sort | uniq -d)"
 rm -f "$T/slots"; gen "$T/z2" -c -M 1 -Z "nonsense"; check "-Z malformed: refused" 1 $?
+
+# ---- [MLO-3LINK-2G4] mld_2g=1: the 2.4 GHz BSS as the MLD's third link (-G 3 = a 3-member module load) ----
+r2g() { printf 'radio=2g\nchannel=6\n%s' "${1:-be=1
+}"; }
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3"
+rm -f "$T/slots"; gen "$T/l3" -c -M 1 -G 3
+check "3-link: accepted, plan mld line names the 2.4 GHz link dev (7th field)" "0 bcawl3" "$? $(awk '$1 == "mld" { print $7 }' "$T/o/plan")"
+check "3-link: the MLD link on bcawl3 (ifname mld0), never slot 0" "yes" "$(awk '$1 == "bss" && $2 == "bcawl3" && $3 == "mld0" && $4 != 0' "$T/o/plan" | grep -q . && echo yes || echo no)"
+check "3-link: the 2.4 GHz link carries mld_ap=1 and the 6 GHz link's address as mld_addr" "1 $(awk '$1 == "mld" { print $3 }' "$T/o/plan")" \
+	"$(grep -c '^mld_ap=1$' "$T/o/sec-bcawl3-mld0") $(sed -n 's/^mld_addr=//p' "$T/o/sec-bcawl3-mld0")"
+check "3-link: no plain Home BSS on 2.4 GHz, a hidden placeholder primary instead" "0 1" \
+	"$(cat "$T"/o/sec-bcawl3 2>/dev/null | grep -c '^ssid=Home$') $(grep -c 'gt-be98-mlo-2g' "$T/o/sec-bcawl3")"
+check "3-link: radio 2g EHT on" "1" "$(grep -c '^ieee80211be=1$' "$T/o/hdr-bcawl3")"
+rm -f "$T/slots"; gen "$T/l3" -c -M 1 -G 2
+check "3-link on a 2-member load (-G 2): accepted, warned, no 2.4 GHz link, Home plain on 2.4" "0 1 0 1" \
+	"$? $(grep -c 'mld_2g=1: the loaded Wi-Fi module runs a 2-member MLO group' "$T/err") $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
+rm -f "$T/slots"; gen "$T/l3" -c -M 1 -G 4; check "-G 4: refused" 1 $?
+{ mlo_radios; r2g ' '; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3a"
+mlo_refuse "$T/l3a" "mld_2g=1 needs radio 2g be=1" -G 3
+{ mlo_radios; r2g; mlo_net 1 Home sae "5gh 6g" "mld_2g=1"; } > "$T/l3b"
+mlo_refuse "$T/l3b" "mld_2g=1 needs band 2g" -G 3
+{ mlo_radios; r2g; printf 'network=1\nssid=Home\nsecurity=sae\npassphrase=password1\nbands=2g 5gh 6g\nvlan=921\nmld_2g=1\n'; } > "$T/l3c"
+mlo_refuse "$T/l3c" "mld_2g=1 needs mld_ap=1" -G 3
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; printf 'station=2g\nssid=Up\nsecurity=sae\npassphrase=password9\n'; } > "$T/l3d"
+mlo_refuse "$T/l3d" "mld_ap=1 refused with the station (Wi-Fi uplink) on radio 2g" -G 3
+{ mlo_radios; r2g "be=1
+monitor=1
+"; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3e"
+mlo_refuse "$T/l3e" "radio 2g: monitor=1 refused with an mld_2g=1 MLO network" -G 3
+{ mlo_radios; r2g "be=1
+enabled=0
+"; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3f"
+mlo_refuse "$T/l3f" "mld_ap=1 needs radio 2g enabled" -G 3
+{ r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1"; } > "$T/l3g"
+rm -f "$T/slots"; gen "$T/l3g" -c -M 0 -G 3
+check "3-link without the MLO build: refused" "1" "$?"
+# control: mld_2g absent = the 2-link MLD as before (no 7th field, Home plain on 2.4)
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g"; } > "$T/l3h"
+rm -f "$T/slots"; gen "$T/l3h" -c -M 1 -G 3
+check "control: mld_2g absent on a 3-member load = 2 links, Home plain on 2.4" "0 0 1" \
+	"$? $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

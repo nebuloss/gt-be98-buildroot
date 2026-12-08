@@ -133,6 +133,10 @@ BR2_PACKAGE_HOSTAPD_EAP=y
 # left out by package/gt-be98-os/gt-be98-os.mk). Off unless a hostapd config
 # sets wps_state=. Needed to test the driver's WPS element on a secondary BSS.
 BR2_PACKAGE_HOSTAPD_WPS=y
+# WPA3-Enterprise 192-bit (CONFIG_SUITEB192: WPA-EAP-SUITE-B-192, generator
+# security=wpa3-eap-192; package/gt-be98-os/Config.in). Off unless a config
+# names that key management.
+BR2_PACKAGE_GT_BE98_OS_HOSTAPD_SUITEB192=y
 # MBO (CONFIG_MBO; Buildroot has no switch for it, see
 # package/gt-be98-os/Config.in). Off unless a hostapd config sets mbo=1.
 BR2_PACKAGE_GT_BE98_OS_HOSTAPD_MBO=y

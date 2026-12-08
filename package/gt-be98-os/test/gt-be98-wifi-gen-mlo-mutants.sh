@@ -23,7 +23,10 @@ mutant() {	# name sed-expression: the expression must change the generator
 		echo "killed   $1 ($(grep -c '^FAIL' "$T/log") FAIL)"; killed=$((killed + 1))
 	fi
 }
-mutant "no SAE-only rule" 's/	if (sec\[i\] != "sae") { nerrf(i, tag ": mld_ap=1 needs security=sae/	if (0) { nerrf(i, tag ": mld_ap=1 needs security=sae/'
+mutant "no MLO security rule (MLO-SEC)" 's/	if (!mldsecok(sec\[i\])) { nerrf(i, tag ": mld_ap=1 needs security=sae/	if (0) { nerrf(i, tag ": mld_ap=1 needs security=sae/'
+mutant "MLO security takes psk2 (MLO-SEC)" 's/function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "wpa3-eap-192" }/function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "wpa3-eap-192" || s == "psk2" }/'
+mutant "MLO security takes wpa3-eap, AKM 5 outside the firmware gate (MLO-SEC Enterprise)" 's/function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "wpa3-eap-192" }/function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" || iseap(s) }/'
+mutant "EAP placeholder without its RADIUS server (MLO-SEC Enterprise)" 's/				rs\[ci\] = rs\[mldi\]; rp\[ci\]/				rp[ci]/'
 mutant "no MLO-build rule" 's/	if (!mlocap) { nerrf/	if (0) { nerrf/'
 mutant "no member-monitor rule (MLO build)" 's/		if (mlocap \&\& rmon\[b\] \&\& /		if (0 \&\& rmon[b] \&\& /'
 mutant "no weather-block rule" 's/		if (BHI >= 120 \&\& BLO <= 128) { nerrf(i, tag ": mld_ap=1 refused with radio 5gh channel/		if (0) { nerrf(i, tag ": mld_ap=1 refused with radio 5gh channel/'
@@ -37,7 +40,12 @@ mutant "the link without mld_addr" 's/print "mld_ap=1" > f; print "mld_addr=" bs
 mutant "(b) instead of (c) (q469 r44 SS FAIL)" 's/^function mldprimary() { return "hidden" }$/function mldprimary() { return "own" }/'
 mutant "no placeholder primary" 's/				if (m) continue$/				continue/'
 # MLO-TWO-MEMBERS (MLO-PROD2 23): the group = 6g + 5gh; 2.4 GHz is a plain radio
-mutant "2.4 GHz a member again (member loop)" 's/	split("6g 5gh", li, " ")$/	split("6g 5gh 2g", li, " ")/; s/	for (n = 1; n <= 2; n++) {$/	for (n = 1; n <= 3; n++) {/'
+mutant "2.4 GHz a member again (member loop)" 's/^	nl = 2$/	nl = 3/'
+# [MLO-3LINK-2G4] mld_2g=1
+mutant "3-link: the 2.4 GHz link rendered on a 2-member load (-G ignored)" 's/		if (mlomem == 3) ml3 = 1$/		if (1) ml3 = 1/'
+mutant "3-link: no be=1 rule on radio 2g" 's/if (!(("2g") in rbe) || rbe\["2g"\] != 1) { nerrf(i, tag ": mld_2g=1 needs radio 2g be=1/if (0) { nerrf(i, tag ": mld_2g=1 needs radio 2g be=1/'
+mutant "3-link: the plan's mld line without its 2.4 GHz field" 's/ (ml3 ? " " dev\["2g"\] : "") > plan/ > plan/'
+mutant "3-link: mld_2g without mld_ap accepted" 's/		else if (ml2\[i\]) nerrf(i, tag ": mld_2g=1 needs mld_ap=1/		else if (0) nerrf(i, tag ": mld_2g=1 needs mld_ap=1/'
 mutant "2.4 GHz a member again (monitor refusal)" 's/(b == "6g" || b == "5gh")) err("radio " b ": monitor=1 refused/(b == "6g" || b == "5gh" || b == "2g")) err("radio " b ": monitor=1 refused/'
 mutant "no member-enabled rule" 's/		if (renab\[b\] == "0") { nerrf(i, tag ": mld_ap=1 needs radio /		if (0) { nerrf(i, tag ": mld_ap=1 needs radio /'
 mutant "no member-schedule rule" 's/		if (rsch\[b\] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /		if (0) { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio /'

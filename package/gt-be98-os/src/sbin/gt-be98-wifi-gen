@@ -17,6 +17,7 @@
 #                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
 #                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
+#                    [-G 2|3]
 #   gt-be98-wifi-gen -F
 #
 #   -n  the network list (format below)          -o  output dir (created)
@@ -25,6 +26,12 @@
 #       Default: read from /sys (the two radios' wiphy), else from the loaded
 #       module file (the MLO build's MLO-ORDER messages). mld_ap=1 needs it;
 #       -F prints it as "feature mlo"
+#   -G  the members of the firmware MLO group of the loaded Wi-Fi module:
+#       2 (6 GHz + 5 GHz-high, the default) or 3 (+ 2.4 GHz, loaded so by
+#       gt-be98-wifi for an mld_2g=1 network: open-wifi MLO-3LINK-2G4, the
+#       driver reads stock's wl_mlo_config from brcm/bca/GT-BE98-mlo.txt at
+#       load). The 2.4 GHz MLD link is rendered only with -G 3; -F prints
+#       "feature mlo_2g" (the MLO build whose module file reads that file)
 #   -L  the NETWORK OBJECTS (the web UI's list, /etc/gt-be98-networks.conf:
 #       one line per network, "network=<id> ... vlan=<vid> ..."; keys in any
 #       order, unknown keys ignored; id 1..99999, vlan 2..4094, the first
@@ -330,13 +337,26 @@
 #                                   radio of bands=); its bridge is its
 #                                   network's (vlan=, -L), else brwifiID
 #     ssid=...                      1-32 bytes
-#     security=open|owe|open-owe|psk2|psk2sae|sae|wpa2-eap|wpa3-eap|wpa2-wpa3-eap
+#     security=open|owe|open-owe|psk2|psk2sae|sae|sae-ext|sae-ext-only|wpa2-eap|wpa3-eap|wpa2-wpa3-eap|wpa3-eap-192
 #                                   open-owe: open on 2.4/5 GHz, OWE on 6 GHz;
 #                                   psk2sae: WPA2/WPA3, pure SAE on 6 GHz;
+#                                   sae-ext: WPA3 for Wi-Fi 7 clients too:
+#                                   SAE and SAE-EXT-KEY (AKM 24), CCMP and
+#                                   GCMP-256, H2E only, groups 19 20 (open-
+#                                   wifi docs/MLO-SEC-2026-12-08.md);
+#                                   sae-ext-only: SAE-EXT-KEY alone, GCMP-256
+#                                   data and group cipher, BIP-GMAC-256
+#                                   management protection (Wi-Fi 7 clients
+#                                   only);
 #                                   *-eap: Enterprise (802.1X, external RADIUS):
 #                                   wpa2-eap WPA-EAP; wpa3-eap WPA-EAP-SHA256,
 #                                   PMF required; wpa2-wpa3-eap both, PMF
-#                                   optional, wpa3-eap on 6 GHz
+#                                   optional, wpa3-eap on 6 GHz;
+#                                   wpa3-eap-192: WPA3-Enterprise 192-bit
+#                                   (WPA-EAP-SUITE-B-192, AKM 12): GCMP-256
+#                                   data and group cipher, BIP-GMAC-256, PMF
+#                                   required; the RADIUS server must run
+#                                   EAP-TLS with the 192-bit TLS suites
 #     passphrase=...                8-63 printable ASCII (psk2: or 64 hex)
 #     radius_server=IP              *-eap: the RADIUS authentication server,
 #                                   an IPv4 or IPv6 address (no host name)
@@ -469,7 +489,15 @@
 #                                   clients off the MLD); plan line "mld".
 #                                   Refused (with -S: the network skipped)
 #                                   without the MLO build (-M), unless
-#                                   security=sae (WPA3-Personal: PMF required),
+#                                   security=sae, sae-ext, sae-ext-only,
+#                                   psk2sae, owe or wpa3-eap-192 (MLO-SEC: the
+#                                   firmware builds the multi-link response
+#                                   for WPA3 AKMs only, so wpa3-eap (802.1X-
+#                                   SHA256) is refused: open-wifi docs/MLO-
+#                                   SEC-2026-12-08.md 7; every link the
+#                                   network's security; psk2sae's 6 GHz link
+#                                   is SAE as on any 6 GHz BSS and its SAE is
+#                                   H2E only; owe without PMKSA caching),
 #                                   without bands 6g and 5gh, with
 #                                   hidden=1, a schedule, repeated=/routed=, a
 #                                   second MLO network; and while radio 6g
@@ -487,6 +515,20 @@
 #                                   gt-be98-wifi restarts hostapd whole on
 #                                   every change of the MLD or a link radio
 #                                   (open-wifi ledger MLD-RADIO-RESTART)
+#     mld_2g=0|1                    1 (with mld_ap=1): the network's 2.4 GHz
+#                                   BSS is the MLD's THIRD link (link 2, after
+#                                   6g and 5gh; open-wifi docs/MLO-3LINK-2G4-
+#                                   2026-12-08.md), not a plain BSS. The
+#                                   firmware's MLO group then has the 2.4 GHz
+#                                   radio as a member, fixed per module load:
+#                                   gt-be98-wifi reloads the Wi-Fi module when
+#                                   mld_2g changes (-G). Needs band 2g, radio
+#                                   2g be=1 (EHT; off by default on 2g, owner
+#                                   2026-11-19), the -F feature mlo_2g, and
+#                                   on radio 2g what a link radio needs (above:
+#                                   enabled, no schedule, no station, no
+#                                   monitor, no channel=auto); refused with
+#                                   backhaul 2g. Default 0
 #   THE MLO BUILD WITHOUT AN MLO NETWORK (orchestrator 2026-11-26, q476): the
 #   image ships ONE Wi-Fi module, the MLO build; with no mld_ap=1 network
 #   every radio may be disabled or carry no network as on the single-radio
@@ -773,6 +815,8 @@ HT40_2G=${GT_BE98_HT40_2G:-0}
 KV=${GT_BE98_KV:-0}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
+# -G: the firmware MLO group's members in the loaded module (2 or 3)
+MLOMEM=2
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
 NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD=''
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
@@ -791,6 +835,14 @@ mlo_cap() {
 	# carries its group-order messages
 	k=$(modinfo -n bca_pcie_ipc 2>/dev/null)
 	if [ -d /sys/module/bca_pcie_ipc ] && [ -f "$k" ] && grep -q 'MLO-ORDER: SYNC' "$k" 2>/dev/null; then echo 1; else echo 0; fi
+}
+# [MLO-3LINK-2G4] 1 when the MLO build's module takes a 2.4 GHz member (it reads
+# the member set from brcm/bca/GT-BE98-mlo.txt at load); -M 0|1 overrides (tests)
+mlo2g_cap() {
+	case "$MLOCAP" in 0|1) echo "$MLOCAP"; return ;; esac
+	[ "$(mlo_cap)" = 1 ] || { echo 0; return; }
+	k=$(modinfo -n bca_pcie_ipc 2>/dev/null)
+	if [ -f "$k" ] && grep -q 'GT-BE98-mlo.txt' "$k" 2>/dev/null; then echo 1; else echo 0; fi
 }
 # -A default: the usable 20 MHz channels of each radio of -d, read from its
 # wiphy ("band=CH,CH,..."; a band whose wiphy is unread or lists none of the
@@ -816,7 +868,8 @@ live_chans() {
 features() {
 	cat <<-'EOF'
 	# gt-be98-wifi-gen features: <what> <values>
-	security open owe open-owe psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap
+	security open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192
+	mlo_security sae sae-ext sae-ext-only psk2sae owe wpa3-eap-192
 	max_clients 1 2007
 	width 2g 20 40
 	width 5gl 20 40 80 160
@@ -852,18 +905,19 @@ features() {
 	station_security psk2 sae
 	EOF
 	echo "feature mlo $(mlo_cap)"
+	echo "feature mlo_2g $(mlo2g_cap)"
 	echo "feature ht40_2g $HT40_2G"
 	echo "feature kv $KV"
 	echo "feature steer $KV"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z: o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:G: o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; G) MLOMEM=$OPTARG ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
@@ -878,6 +932,7 @@ case "$HT40_2G" in 0|1) ;; *) echo "gt-be98-wifi-gen: HT40_2G=$HT40_2G: 0 or 1" 
 case "$SIXTOP" in ''|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-2][0-9]|23[0-3]) ;; *) echo "gt-be98-wifi-gen: -6 $SIXTOP: a 6 GHz channel 1..233" >&2; exit 1 ;; esac
 case "$KV" in 0|1) ;; *) echo "gt-be98-wifi-gen: KV=$KV: 0 or 1" >&2; exit 1 ;; esac
 case "$MLOCAP" in ''|0|1) ;; *) echo "gt-be98-wifi-gen: -M $MLOCAP: 0 or 1" >&2; exit 1 ;; esac
+case "$MLOMEM" in 2|3) ;; *) echo "gt-be98-wifi-gen: -G $MLOMEM: 2 or 3" >&2; exit 1 ;; esac
 case "$CTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -x must be absolute" >&2; exit 1 ;; esac
 case "$CTRL" in *[!A-Za-z0-9/_.-]*) echo "gt-be98-wifi-gen: -x $CTRL refused" >&2; exit 1 ;; esac
 case "$STACTRL" in /*) ;; *) echo "gt-be98-wifi-gen: -X must be absolute" >&2; exit 1 ;; esac
@@ -906,7 +961,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -991,7 +1046,11 @@ function blockof(a,    o) { parsemac(a, o); return substr(a, 1, 14) ":" int(o[5]
 function lastbyte(a,    o) { parsemac(a, o); return o[5] }
 function printable(s) { return s ~ /^[ -~]*$/ }
 function ishex64(s) { return length(s) == 64 && s ~ /^[0-9A-Fa-f]+$/ }
-function iseap(s) { return s == "wpa2-eap" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" }
+function iseap(s) { return s == "wpa2-eap" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" || s == "wpa3-eap-192" }
+# [MLO-SEC] an SAE-only family mode (WPA3-Personal, PMF required)
+function issae(s) { return s == "sae" || s == "sae-ext" || s == "sae-ext-only" }
+# [MLO-SEC] a security mode an MLO network may carry (mldcheck)
+function mldsecok(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "wpa3-eap-192" }
 function isport(s) { return isnum(s) && s + 0 >= 1 && s + 0 <= 65535 }
 # a unicast IP literal (auth_server_addr takes no host name)
 function isip(s,    p, n, i, c) {
@@ -1248,26 +1307,40 @@ function schedon(s, dow, mn,    w, n, i, wd, prev) {
 # first radio (band order) the box has
 # [MLO] the checks of an mld_ap=1 network (header mld_ap=); each refusal names
 # the setting to change. Radio settings are read as listed (before defaults)
-function mldcheck(i, tag,    b, li, n, j, ch, w) {
+function mldcheck(i, tag,    b, li, n, nl, j, ch, w) {
 	if (!mlocap) { nerrf(i, tag ": mld_ap=1 needs the MLO build of the Wi-Fi driver (one multi-radio wiphy: the 5 GHz-high and 6 GHz radios on one wiphy); this image runs the single-radio build"); return }
-	if (sec[i] != "sae") { nerrf(i, tag ": mld_ap=1 needs security=sae (WPA3-Personal: PMF required, H2E); Wi-Fi 7 multi-link is offered on WPA3 only"); return }
+	# [MLO-SEC] the security modes a multi-link device carries (header security=, mld_ap=):
+	# WPA3-Personal (sae, sae-ext, sae-ext-only), WPA2/WPA3 transition (psk2sae: its MLD links
+	# SAE H2E only, WPA2 clients join one link), OWE and WPA3-Enterprise 192-bit; never open,
+	# WPA2-only or wpa3-eap: the AP MLD firmware builds the multi-link association response
+	# only for a WPA3 AKM (wpa_auth bits 18..24), 802.1X-SHA256 is bit 12 (open-wifi MLO-SEC 7)
+	if (!mldsecok(sec[i])) { nerrf(i, tag ": mld_ap=1 needs security=sae, sae-ext, sae-ext-only, psk2sae, owe or wpa3-eap-192 (Wi-Fi 7 multi-link is offered on WPA3-Personal, the WPA2/WPA3 transition, OWE and WPA3-Enterprise 192-bit; security=" sec[i] " is not)"); return }
 	if (!((i, "6g") in hasb) || !((i, "5gh") in hasb)) { nerrf(i, tag ": mld_ap=1 needs bands 6g and 5gh (the multi-link device: the 6 GHz link and the 5 GHz-high link)"); return }
 	# wds=1 (4-address / Multi-AP backhaul clients) is ACCEPTED on the MLD (open-wifi om-mlo-4addr-2026-12-08:
 	# the AP_VLAN of an MLD station is bound to the MAP link and dwds_config is armed there; q525 M6)
 	if (rep[i] || rtd[i] != "") { nerrf(i, tag ": mld_ap=1 needs a vlan= network (not repeated or routed)"); return }
 	if (hid[i]) { nerrf(i, tag ": mld_ap=1 refused with hidden=1 (the links announce each other: a hidden MLD is not offered)"); return }
 	if (nsch[i] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule (each change of the multi-link device restarts every Wi-Fi radio)"); return }
-	# the members of the firmware MLO group = the two link radios (open-wifi
-	# MLO-TWO-MEMBERS: the 2.4 GHz radio is a plain radio, MLO-PROD2 23)
-	split("6g 5gh", li, " ")
-	for (n = 1; n <= 2; n++) {
+	# the members of the firmware MLO group = the link radios: 6g and 5gh
+	# (open-wifi MLO-TWO-MEMBERS: the 2.4 GHz radio is a plain radio, MLO-PROD2
+	# 23), and 2g with mld_2g=1 (MLO-3LINK-2G4: the third link, a member again)
+	nl = 2
+	if (ml2[i]) {
+		if (!ml2cap) { nerrf(i, tag ": mld_2g=1 needs a Wi-Fi driver whose MLO group takes the 2.4 GHz radio (feature mlo_2g, open-wifi MLO-3LINK-2G4); this one does not"); return }
+		if (!((i, "2g") in hasb)) { nerrf(i, tag ": mld_2g=1 needs band 2g (the 2.4 GHz link of the multi-link device)"); return }
+		if (!(("2g") in rbe) || rbe["2g"] != 1) { nerrf(i, tag ": mld_2g=1 needs radio 2g be=1 (an MLD link is an EHT BSS; EHT is off by default on 2g)"); return }
+		if (bhi && bhband == "2g") { nerrf(i, tag ": mld_2g=1 refused with backhaul 2g (the 2.4 GHz radio is an MLO group member)"); return }
+		nl = 3
+	}
+	split("6g 5gh 2g", li, " ")
+	for (n = 1; n <= nl; n++) {
 		b = li[n]
 		if (renab[b] == "0") { nerrf(i, tag ": mld_ap=1 needs radio " b " enabled (a link radio of the multi-link device)"); return }
 		# (monitor=1 on a member: refused on the MLO build whatever the list, radio checks)
 		if (rsch[b] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule on radio " b " (an MLO group member stays up)"); return }
 		if (nsta && stenab && stab == b) { nerrf(i, tag ": mld_ap=1 refused with the station (Wi-Fi uplink) on radio " b " (an MLO group member)"); return }
 	}
-	for (n = 1; n <= 2; n++) {
+	for (n = 1; n <= nl; n++) {
 		b = li[n]
 		if (racs[b]) { nerrf(i, tag ": mld_ap=1 refused with radio " b " channel=auto (an MLD link carries exactly its radio channel and width: give a channel)"); return }
 	}
@@ -1386,7 +1459,7 @@ FILENAME == slotsf {
 function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
 	sec[ci] = ""; ssid[ci] = ""; pass[ci] = ""; vlan[ci] = ""; hid[ci] = 0; iso[ci] = 0; maxc[ci] = ""
-	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0
+	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0
 	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
@@ -1507,6 +1580,8 @@ cur == "n" {
 	else if (k == "wds" && (v == "0" || v == "1")) wds[ci] = v + 0
 	# Wi-Fi 7 multi-link (header mld_ap=): the key name hostapd itself uses
 	else if (k == "mld_ap" && (v == "0" || v == "1")) mld[ci] = v + 0
+	# [MLO-3LINK-2G4] the 2.4 GHz BSS as the third link of the MLD (header mld_2g=)
+	else if (k == "mld_2g" && (v == "0" || v == "1")) ml2[ci] = v + 0
 	else if (k == "kv" && (v == "0" || v == "1")) kv[ci] = v + 0
 	else if (k == "wps" && (v == "0" || v == "1")) wps[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
@@ -1523,7 +1598,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|kv|wps|steer|max_clients|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|steer|max_clients|schedule|airtime_weight|airtime_limit|airtime_sta_weight|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -1556,7 +1631,7 @@ END {
 		} else if (s == "psk2") {
 			if (!((printable(pass[i]) && length(pass[i]) >= 8 && length(pass[i]) <= 63) || ishex64(pass[i])))
 				nerrf(i, tag ": the WPA2 passphrase must be 8-63 printable ASCII characters, or 64 hex digits")
-		} else if (s == "psk2sae" || s == "sae") {
+		} else if (s == "psk2sae" || issae(s)) {
 			if (!(printable(pass[i]) && length(pass[i]) >= 8 && length(pass[i]) <= 63))
 				nerrf(i, tag ": the WPA3 (SAE) passphrase must be 8-63 printable ASCII characters")
 		} else if (iseap(s)) {
@@ -1572,8 +1647,8 @@ END {
 				if (ak[i] == "") ak[i] = rk[i]
 				else if (!secretok(ak[i])) nerrf(i, tag ": radius_acct_secret must be 1-128 printable ASCII characters, no leading/trailing space")
 			}
-		} else nerrf(i, tag ": security must be open, owe, open-owe, psk2, psk2sae, sae, wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
-		if (!iseap(s) && nra[i]) nerrf(i, tag ": radius_* only with security wpa2-eap, wpa3-eap or wpa2-wpa3-eap")
+		} else nerrf(i, tag ": security must be open, owe, open-owe, psk2, psk2sae, sae, sae-ext, sae-ext-only, wpa2-eap, wpa3-eap, wpa2-wpa3-eap or wpa3-eap-192")
+		if (!iseap(s) && nra[i]) nerrf(i, tag ": radius_* only with security wpa2-eap, wpa3-eap, wpa2-wpa3-eap or wpa3-eap-192")
 		if (nb[i] == 0) nerrf(i, tag ": no band")
 		# custom addresses (bssid=, bssid.<band>=)
 		if (i in cmac0) {
@@ -1592,7 +1667,7 @@ END {
 			else cseen[a] = "network " id " on " b
 		}
 		if (((i, "6g") in hasb) && (s == "open" || s == "psk2" || s == "wpa2-eap"))
-			nerrf(i, tag ": 6 GHz needs WPA3: SAE (sae, psk2sae), OWE (owe, open-owe) or WPA3-Enterprise (wpa3-eap, wpa2-wpa3-eap)")
+			nerrf(i, tag ": 6 GHz needs WPA3: SAE (sae, sae-ext, sae-ext-only, psk2sae), OWE (owe, open-owe) or WPA3-Enterprise (wpa3-eap, wpa2-wpa3-eap, wpa3-eap-192)")
 		# WPS (wps=1): WPA2-Personal or WPA2/WPA3 transition only, never hidden,
 		# never a 6 GHz-only network (header)
 		if (wps[i]) {
@@ -1626,6 +1701,7 @@ END {
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		if (mld[i]) mldcheck(i, tag)
+		else if (ml2[i]) nerrf(i, tag ": mld_2g=1 needs mld_ap=1 (the 2.4 GHz link of the multi-link device)")
 	}
 	# one MLO network per list: one multi-link device (mld0)
 	nml = 0
@@ -1655,22 +1731,35 @@ END {
 	# [MLO] the MLD link: a network of its own (id MLDID, like the backhaul:
 	# sticky slot and BSSID index), on the link radios 6g and 5gh, never slot 0,
 	# its interface mld0 (header mld_ap=). mldprimary(): the plain primary
-	MLDID = 100001; MLPH6 = 100002; MLPH5 = 100003
+	MLDID = 100001; MLPH6 = 100002; MLPH5 = 100003; MLPH2 = 100004
+	# [MLO-3LINK-2G4] the 2.4 GHz link (mld_2g=1) only on a module whose MLO
+	# group has the 2.4 GHz radio (-G 3); else its BSS stays plain, warned
+	ml3 = 0
+	if (mldi && ml2[mldi]) {
+		if (mlomem == 3) ml3 = 1
+		else warn("network " net[mldi] ": mld_2g=1: the loaded Wi-Fi module runs a 2-member MLO group (-G " mlomem "): the 2.4 GHz BSS stays a plain BSS until gt-be98-wifi reloads the module")
+	}
 	if (mldi) {
 		if (mldprimary() == "hidden") {
 			delete hasb[mldi, "6g"]; delete hasb[mldi, "5gh"]
-			for (n = 1; n <= 2; n++) {
-				b = (n == 1) ? "6g" : "5gh"; m = 0
+			if (ml3) delete hasb[mldi, "2g"]
+			for (n = 1; n <= 2 + ml3; n++) {
+				b = (n == 1) ? "6g" : (n == 2) ? "5gh" : "2g"; m = 0
 				for (j = 1; j <= nnet; j++) if (!(j in bad) && !bh[j] && ((j, b) in hasb)) m++
 				if (m) continue
-				newnet(n == 1 ? MLPH6 : MLPH5); mlph[ci] = 1; hid[ci] = 1; sec[ci] = "sae"; pass[ci] = pass[mldi]
+				# [MLO-SEC] the placeholder: SAE (for an OWE network OWE, which takes no passphrase;
+				# for a wpa3-eap-192 network the same, with its RADIUS servers)
+				newnet(n == 1 ? MLPH6 : n == 2 ? MLPH5 : MLPH2); mlph[ci] = 1; hid[ci] = 1; sec[ci] = (sec[mldi] == "owe" || iseap(sec[mldi])) ? sec[mldi] : "sae"; pass[ci] = pass[mldi]
+				rs[ci] = rs[mldi]; rp[ci] = rp[mldi]; rk[ci] = rk[mldi]; as[ci] = as[mldi]; ap[ci] = ap[mldi]; ak[ci] = ak[mldi]
 				ssid[ci] = "gt-be98-mlo-" b; vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; nb[ci] = 1; hasb[ci, b] = 1
 			}
 		}
-		newnet(MLDID); mlk[ci] = 1; mlkof = mldi; sec[ci] = "sae"; pass[ci] = pass[mldi]; ssid[ci] = ssid[mldi]
+		newnet(MLDID); mlk[ci] = 1; mlkof = mldi; sec[ci] = sec[mldi]; pass[ci] = pass[mldi]; ssid[ci] = ssid[mldi]
+		rs[ci] = rs[mldi]; rp[ci] = rp[mldi]; rk[ci] = rk[mldi]; as[ci] = as[mldi]; ap[ci] = ap[mldi]; ak[ci] = ak[mldi]
 		vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; iso[ci] = iso[mldi]; maxc[ci] = maxc[mldi]
 		wds[ci] = wds[mldi]	# [mlo-4addr] 4-address clients on the MLD too (header wds=)
-		nb[ci] = 2; hasb[ci, "6g"] = 1; hasb[ci, "5gh"] = 1; mldk = ci
+		nb[ci] = 2 + ml3; hasb[ci, "6g"] = 1; hasb[ci, "5gh"] = 1; mldk = ci
+		if (ml3) hasb[ci, "2g"] = 1
 	}
 	# WPS: one network per list (header: one hostapd, one push-button session)
 	nw = 0
@@ -1745,7 +1834,8 @@ END {
 		# rax/rtwt/rzw/rmon/rled hold numbers (the "0" string trap)
 		if (rzw[b] && b != "5gl" && b != "5gh") err("radio " b ": zwdfs=1 refused (zero-wait DFS: 5gl, 5gh only)")
 		# the MLO build (header): a member radio never a monitor
-		if (mlocap && rmon[b] && (b == "6g" || b == "5gh")) err("radio " b ": monitor=1 refused on the MLO build of the Wi-Fi driver: radio " b " is a member of the firmware MLO group, and a monitor takes its netdev down, which leaves the other members answering no client (open-wifi MLO-MEMBER-LONE); a monitor is offered on 5gl and 2g")
+		if (mlocap && rmon[b] && b == "2g" && mldi && ml3) err("radio 2g: monitor=1 refused with an mld_2g=1 MLO network: the 2.4 GHz radio is then a member of the firmware MLO group (open-wifi MLO-3LINK-2G4, MLO-MEMBER-LONE)")
+		else if (mlocap && rmon[b] && (b == "6g" || b == "5gh")) err("radio " b ": monitor=1 refused on the MLO build of the Wi-Fi driver: radio " b " is a member of the firmware MLO group, and a monitor takes its netdev down, which leaves the other members answering no client (open-wifi MLO-MEMBER-LONE); a monitor is offered on 5gl and 2g")
 		# [open-wifi ZW-N3] no background CAC in an ETSI DFS region: the driver
 		# refuses it (-EOPNOTSUPP) and hostapd 2.12 (dfs.c) then fails the
 		# interface setup, so enable_background_radar=1 would keep the radio
@@ -2297,7 +2387,10 @@ END {
 			else if (s == "open-owe") s = "open"
 			if (s == "open") print "wpa=0" > f
 			else {
-				print "wpa=2" > f; print "rsn_pairwise=CCMP" > f
+				# [MLO-SEC] sae-ext: GCMP-256 for the SAE-EXT-KEY (Wi-Fi 7) clients beside CCMP; the
+				# firmware renders the pairwise list from these (ap_algos_from_crypto: GCMP-256 then
+				# CCMP, the order hostapd writes); sae-ext-only: GCMP-256 alone (group cipher GCMP-256)
+				print "wpa=2" > f; print "rsn_pairwise=" (s == "sae-ext" ? "CCMP GCMP-256" : (s == "sae-ext-only" || s == "wpa3-eap-192") ? "GCMP-256" : "CCMP") > f
 				if (s == "owe") {
 					print "wpa_key_mgmt=OWE" > f; print "ieee80211w=2" > f
 					# no PMKSA caching on OWE: the firmware composes the association
@@ -2310,11 +2403,23 @@ END {
 				else if (s == "wpa2-eap") print "wpa_key_mgmt=WPA-EAP" > f
 				else if (s == "wpa2-wpa3-eap") { print "wpa_key_mgmt=WPA-EAP WPA-EAP-SHA256" > f; print "ieee80211w=1" > f }
 				else if (s == "wpa3-eap") { print "wpa_key_mgmt=WPA-EAP-SHA256" > f; print "ieee80211w=2" > f }
-				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK SAE" > f; print "ieee80211w=1" > f; print "sae_pwe=2" > f }
+				# [MLO-SEC Enterprise] WPA3-Enterprise 192-bit (802.11-2024 12.7.1.6.4 Suite B 192):
+				# AKM 12 (firmware wpa_auth bit 22, inside its AP MLD gate), GCMP-256 for
+				# data and group, BIP-GMAC-256 (the driver stamps it as the firmware `bip`)
+				else if (s == "wpa3-eap-192") { print "wpa_key_mgmt=WPA-EAP-SUITE-B-192" > f; print "ieee80211w=2" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
+				# [MLO-SEC] the SAE of an MLD link is H2E only (as sae below): sae_pwe=1 there
+				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK SAE" > f; print "ieee80211w=1" > f; print "sae_pwe=" (mlk[i] ? 1 : 2) > f }
+				# [MLO-SEC] SAE-EXT-KEY (AKM 24, 802.11-2024 12.4): H2E only; groups 19 (P-256) and
+				# 20 (P-384), whose longer key the AKM exists for; the driver maps AKM 24 to the
+				# firmware wpa_auth bit 23 (bca_cfg80211_ap_crypto.c AP AKM table)
+				else if (s == "sae-ext") { print "wpa_key_mgmt=SAE SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f }
+				# sae-ext-only: BIP-GMAC-256 as the group-management cipher (the driver stamps it as the
+				# firmware `bip`, so the beacon RSN element names it as M3 of hostapd does)
+				else if (s == "sae-ext-only") { print "wpa_key_mgmt=SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
 				else { print "wpa_key_mgmt=SAE" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i]) ? 1 : 2) > f }
 				# beacon protection (-B: the driver advertises it): SAE and
 				# OWE BSSes, PMF on in each (stock: bcnprot 1 on SAE, 0 on WPA2)
-				if ((b in bpok) && (s == "sae" || s == "psk2sae" || s == "owe")) print "beacon_prot=1" > f
+				if ((b in bpok) && (issae(s) || s == "psk2sae" || s == "owe")) print "beacon_prot=1" > f
 				if (iseap(s)) {
 					# 802.1X: hostapd is the authenticator, the EAP
 					# conversation is relayed to the RADIUS server
@@ -2356,8 +2461,9 @@ END {
 			onradio[id] = 1
 		}
 	}
-	# [MLO] mld <ifname> <mld address> <6 GHz link dev> <5 GHz-high link dev> <network>
-	if (mldk && (MLDID in onradio)) print "mld mld0 " bssid("6g", mi["6g", MLDID]) " " dev["6g"] " " dev["5gh"] " " net[mlkof] > plan
+	# [MLO] mld <ifname> <mld address> <6 GHz link dev> <5 GHz-high link dev> <network> [<2.4 GHz link dev>]
+	# [MLO-3LINK-2G4] a 7th field: the 2.4 GHz link dev (mld_2g=1 on a 3-member load)
+	if (mldk && (MLDID in onradio)) print "mld mld0 " bssid("6g", mi["6g", MLDID]) " " dev["6g"] " " dev["5gh"] " " net[mlkof] (ml3 ? " " dev["2g"] : "") > plan
 	for (i = 1; i <= nnet; i++) if (net[i] in onradio) {
 		if (mlk[i] || mlph[i]) continue
 		if (bh[i]) {
@@ -2470,7 +2576,7 @@ while read -r t a b c d e f g h; do
 		fi
 		{ echo "$H"; echo "interface=$b"; cat "$OUT/hdr-$a"; echo; cat "$sf"; } > "$h"
 		echo "bss $a $b $c $d $e $f $g $h $(sum "$sf")" >> "$OUT/plan" ;;
-	mld)	echo "$t $a $b $c $d $e" >> "$OUT/plan" ;;
+	mld)	echo "$t $a $b $c $d $e${f:+ $f}" >> "$OUT/plan" ;;	# [MLO-3LINK-2G4] $f: the 2.4 GHz link dev
 	net|routed) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	repeated|repeater) echo "$t $a $b $c" >> "$OUT/plan" ;;
 	backhaul) echo "$t $a $b $c $d" >> "$OUT/plan" ;;

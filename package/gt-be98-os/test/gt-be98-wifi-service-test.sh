@@ -33,6 +33,8 @@ fakes() {
 		a=${a#*" $T/bin/fakeproc "}; a=${a%% *}; echo "${a##*/}"
 	done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
 }
+# [MLO-3LINK-2G4] the driver's member file: never the real /lib/firmware
+export MLO_MEMBERS_FILE="$T/fw/brcm/bca/GT-BE98-mlo.txt"
 export GT_BE98_RUN="$T/run" GT_BE98_SYSNET="$T/net" GT_BE98_HAP_LOG="$T/hostapd.log" \
 	GT_BE98_WIFI_GEN="$here/../src/sbin/gt-be98-wifi-gen" FAKE="$T" \
 	GT_BE98_WIFI_STA="$T/bin/gt-be98-wifi-sta" GT_BE98_NETWORKS="$T/objs"
@@ -1162,6 +1164,29 @@ check "MLO RLG x MLD-STALE: module reloaded; 5gh refused: a failed record, no pr
 	"$(tr '\n' '|' < "$T/modlog")$([ -f "$T/run/gt-be98-wifi/failed/bcawl1" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -c 'interface add mld0' "$T/iwlog")"
 rm -f "$T/fail"; rc stop; rm -rf "$GD" "$PV"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+# [MLO-3LINK-2G4] mld_2g=1: the member file written before the module load, the record 3, a reload of the
+# module when the set changes (the firmware fixes it per load), the file removed and 2 again when it goes
+rc stop; : > "$T/modlog"; : > "$T/out"; rm -f "$T/loaded" "$MLO_MEMBERS_FILE"
+{ mlo_nets; printf 'mld_2g=1
+'; } > "$T/nets"; rc start
+check "3LINK: start with mld_2g=1: member file '-1 1 0 2' before the load, record 3" "modprobe bca_pcie_ipc|wl_mlo_config=-1 1 0 2|3" \
+	"$(tr '\n' '|' < "$T/modlog")$(cat "$MLO_MEMBERS_FILE" 2>/dev/null)|$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+: > "$T/modlog"; rc reload
+check "3LINK: an unchanged reload: no module reload" "0 started|" "$RC|$(cat "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "3LINK: mld_2g gone: the module reloaded, said, file removed, record 2" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes|no|2" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q "the MLO group's members change (mld_2g): reloading the Wi-Fi module" "$T/out" && echo yes || echo no)|$([ -e "$MLO_MEMBERS_FILE" ] && echo yes || echo no)|$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+{ mlo_nets; printf 'mld_2g=1
+'; } > "$T/nets"; : > "$T/modlog"; rc reload
+check "3LINK: mld_2g back: the module reloaded with the file, record 3" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes|3" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$([ -s "$MLO_MEMBERS_FILE" ] && echo yes || echo no)|$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+# a module loaded without this service's record ran without the file: 2 members
+rc stop; rm -f "$T/run/gt-be98-wifi/mlo.members"; touch "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+{ mlo_nets; printf 'mld_2g=1
+'; } > "$T/nets"; rc start
+check "3LINK: start on a module loaded without a record (2 members), mld_2g=1: unloaded and loaded with the file" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|3" \
+	"$(tr '\n' '|' < "$T/modlog")$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+rc stop; rm -f "$MLO_MEMBERS_FILE" "$T/run/gt-be98-wifi/mlo.members"; hap_down_all
 wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
 hap_down_all; : > "$T/iplog"

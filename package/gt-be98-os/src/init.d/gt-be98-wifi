@@ -1310,7 +1310,7 @@ gen_networks() {
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} \
-		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ||
+		-L "$NETWORKS_FILE" $cc -S -G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" ${mz:+-Z "$mz"} ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run
@@ -1629,31 +1629,38 @@ sta_mon_apply() {
 # band disabled, or left without a network). gt-be98-wifi-gen refuses a monitor
 # on a member there (a monitor needs its radio's netdev down). The 2.4 GHz
 # radio bcawl3 is no member (open-wifi MLO-TWO-MEMBERS, MLO-PROD2 23): its
-# netdev follows its config like any plain radio.
+# netdev follows its config like any plain radio, except on a load whose
+# group has it as its third member (MLO-3LINK-2G4, $STATE/mlo.members 3).
+member_up() {	# $1: the netdev of a member radio
+	[ -e "$SYSNET/$1" ] || return 0
+	[ $(( $(cat "$SYSNET/$1/flags" 2>/dev/null || echo 0) & 1 )) = 1 ] && return 0
+	ip link set dev "$1" up 2>/dev/null && einfo "$1: up (an MLO group member with no BSS, MLO-PROD2 20)" ||
+		ewarn "$1: up failed (an MLO group member down keeps the other members from serving)"
+}
 members_up() {
 	local d p5 p6
 	p5=$(cat "$SYSNET/bcawl1/phy80211/name" 2>/dev/null)
 	p6=$(cat "$SYSNET/bcawl2/phy80211/name" 2>/dev/null)
 	[ -n "$p5" ] && [ "$p5" = "$p6" ] || return 0
 	for d in bcawl2 bcawl1; do
-		[ -e "$SYSNET/$d" ] || continue
-		[ $(( $(cat "$SYSNET/$d/flags" 2>/dev/null || echo 0) & 1 )) = 1 ] && continue
-		ip link set dev "$d" up 2>/dev/null && einfo "$d: up (an MLO group member with no BSS, MLO-PROD2 20)" ||
-			ewarn "$d: up failed (an MLO group member down keeps the other members from serving)"
+		member_up "$d"
 	done
+	# [MLO-3LINK-2G4] the 2.4 GHz radio on a load whose group has it
+	[ "$(cat "$STATE/mlo.members" 2>/dev/null)" = 3 ] && member_up bcawl3
 	return 0
 }
 
 # ---- the AP MLD (gt-be98-wifi-gen mld_ap=1; open-wifi ledger MLD-RADIO-RESTART,
 # design note MLO-PROD2 19) ----
-# the plan's MLD: "<ifname> <address> <6 GHz link dev> <5 GHz-high link dev> <network>" ("" = none)
-mld_want() { awk '$1 == "mld" { print $2, $3, $4, $5, $6; exit }' "$STATE/gen/plan" 2>/dev/null; }
+# the plan's MLD: "<ifname> <address> <6 GHz link dev> <5 GHz-high link dev> <network> [<2.4 GHz link dev>]"
+# ("" = none; the 2.4 GHz link with mld_2g=1 on a 3-member load, MLO-3LINK-2G4)
+mld_want() { awk '$1 == "mld" { print $2, $3, $4, $5, $6, $7; exit }' "$STATE/gen/plan" 2>/dev/null; }
 # is radio netdev $1 a link radio of the planned (or applied) MLD?
 mld_radio() {
 	local m
 	m=$(mld_want); [ -n "$m" ] || m=$(cat "$STATE/mld" 2>/dev/null)
 	set -- "$1" $m
-	[ -n "${4:-}" ] && { [ "$1" = "$4" ] || [ "$1" = "$5" ]; }
+	[ -n "${4:-}" ] && { [ "$1" = "$4" ] || [ "$1" = "$5" ] || [ "$1" = "${7:-}" ]; }
 }
 # the index of the radio of wiphy $1 whose frequency range holds MHz $2
 # (iw phy info, "Supported wiphy radios"); empty on a single-radio wiphy
@@ -1664,18 +1671,25 @@ wiphy_radio_of() {
 		r && /\* Idx [0-9]+:/ { i = $3; sub(/:/, "", i); next }
 		r && /Frequency Range:/ { if ($3 + 0 <= f + 0 && f + 0 <= $6 + 0) { print i; exit } }'
 }
-# the radio mask of the MLD: the radios of its 6 GHz and 5 GHz-high links
+# the radio mask of the MLD: the radios of its 6 GHz and 5 GHz-high links, and
+# with $2 = 1 its 2.4 GHz link (MLO-3LINK-2G4)
 mld_mask() {
-	local phy=$1 r6 r5
+	local phy=$1 r6 r5 r2 m
 	r6=$(wiphy_radio_of "$phy" 6135); r5=$(wiphy_radio_of "$phy" 5500)
 	[ -n "$r6" ] && [ -n "$r5" ] && [ "$r6" != "$r5" ] || return 1
-	printf '0x%x\n' $(((1 << r6) | (1 << r5)))
+	m=$(((1 << r6) | (1 << r5)))
+	if [ "${2:-0}" = 1 ]; then
+		r2=$(wiphy_radio_of "$phy" 2437)
+		[ -n "$r2" ] && [ "$r2" != "$r6" ] && [ "$r2" != "$r5" ] || return 1
+		m=$((m | (1 << r2)))
+	fi
+	printf '0x%x\n' "$m"
 }
 # create the MLD interface (before any member radio starts: the driver writes
 # the firmware's MLD address table in the radios' core-down window)
 mld_create() {
-	local ifn a d6 d5 nid phy p5 mask
-	read -r ifn a d6 d5 nid <<-EOF
+	local ifn a d6 d5 nid d2 phy p5 p2 mask
+	read -r ifn a d6 d5 nid d2 <<-EOF
 	$(mld_want)
 	EOF
 	[ -n "$ifn" ] || return 0
@@ -1683,15 +1697,61 @@ mld_create() {
 	phy=$(radio_phy "$d6") || return 1
 	p5=$(radio_phy "$d5") || return 1
 	[ "$phy" = "$p5" ] || { eerror "MLD: $d6 ($phy) and $d5 ($p5) are not on one wiphy: not the MLO build of the Wi-Fi driver"; return 1; }
-	mask=$(mld_mask "$phy") || { eerror "MLD: no 6 GHz / 5 GHz-high radio in wiphy $phy's radio list (iw phy $phy info)"; return 1; }
+	if [ -n "$d2" ]; then
+		p2=$(radio_phy "$d2") || return 1
+		[ "$phy" = "$p2" ] || { eerror "MLD: $d2 ($p2) is not on $phy: the 2.4 GHz link needs the 3-member MLO load (MLO-3LINK-2G4)"; return 1; }
+	fi
+	mask=$(mld_mask "$phy" "$([ -n "$d2" ] && echo 1 || echo 0)") || { eerror "MLD: no 6 GHz / 5 GHz-high${d2:+ / 2.4 GHz} radio in wiphy $phy's radio list (iw phy $phy info)"; return 1; }
 	[ -e "$SYSNET/$ifn" ] && { iw dev "$ifn" del 2>/dev/null || :; }
 	ebegin "Creating the AP MLD $ifn ($a, radios $mask on $phy)"
 	iw phy "$phy" interface add "$ifn" type __ap addr "$a" radios "$mask"
 	eend $? || return 1
-	echo "$ifn $a $d6 $d5 $nid" > "$STATE/mld"
+	echo "$ifn $a $d6 $d5 $nid${d2:+ $d2}" > "$STATE/mld"
 	# [MLO-STALE-MLD-DELETE-TRAP] the firmware holds this MLD's tables until
 	# the module reloads: recorded for the load (cleared when it reloads)
 	grep -qx "$a" "$STATE/mld.load" 2>/dev/null || echo "$a" >> "$STATE/mld.load"
+}
+# [MLO-3LINK-2G4] (open-wifi docs/MLO-3LINK-2G4-2026-12-08.md): the firmware
+# MLO group's members are fixed per module load (MLO-RE-FIRMWARE 34.4), so a
+# 2.4 GHz MLD link (gt-be98-wifi-gen mld_2g=1) needs the module loaded with
+# the 2.4 GHz radio as a member. The driver reads stock's own record
+# wl_mlo_config from the optional firmware file MLO_MEMBERS_FILE at load
+# (no module parameter); without it the group is 6 GHz + 5 GHz-high.
+MLO_MEMBERS_FILE=${MLO_MEMBERS_FILE:-/lib/firmware/brcm/bca/GT-BE98-mlo.txt}
+# the member count the network list asks for: 3 when a network has both
+# mld_ap=1 and mld_2g=1, else 2. Textual (the generator needs the loaded
+# radios, so it cannot run before the load): a network the generator then
+# refuses leaves a 3-member load with no 2.4 GHz link (warned by it, -G)
+mlo_members_want() {
+	[ -n "${WIFI_NETWORKS:-}" ] && [ -f "$WIFI_NETWORKS" ] || { echo 2; return; }
+	awk '
+		function flush() { if (inn && ma && m2) f = 1 }
+		{ sub(/\r$/, ""); k = $0; sub(/=.*/, "", k); gsub(/[ \t]/, "", k); v = $0; sub(/^[^=]*=/, "", v); gsub(/[ \t]/, "", v) }
+		k == "network" || k == "radio" || k == "station" || k == "backhaul" { flush(); inn = (k == "network"); ma = 0; m2 = 0; next }
+		inn && k == "mld_ap" { ma = (v == "1") }
+		inn && k == "mld_2g" { m2 = (v == "1") }
+		END { flush(); print (f ? 3 : 2) }' "$WIFI_NETWORKS"
+}
+# before a module load: the driver's member file for the wanted set, and the
+# record of what this load runs with ($STATE/mlo.members)
+mlo_members_prepare() {
+	local w
+	w=$(mlo_members_want)
+	mkdir -p "$STATE"
+	if [ "$w" = 3 ]; then
+		mkdir -p "${MLO_MEMBERS_FILE%/*}" && printf 'wl_mlo_config=-1 1 0 2\n' > "$MLO_MEMBERS_FILE" ||
+			{ ewarn "MLO: $MLO_MEMBERS_FILE not written: the 2.4 GHz radio stays out of the MLO group"; w=2; }
+		[ "$w" = 3 ] && einfo "MLO: the 2.4 GHz radio joins the MLO group for this load (mld_2g=1)"
+	else
+		rm -f "$MLO_MEMBERS_FILE"
+	fi
+	echo "$w" > "$STATE/mlo.members"
+}
+# 0 = the loaded module's member set differs from the one the list asks for
+# (a module loaded without this service's record ran without the file: 2)
+mlo_members_stale() {
+	wifi_loaded || return 1
+	[ "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" != "$(mlo_members_want)" ]
 }
 # [MLO-STALE-MLD-DELETE-TRAP] (open-wifi ledger, product c2898ec7; q512): after
 # the last AP MLD of a module load is deleted the firmware keeps its bsscfg
@@ -1722,7 +1782,7 @@ mld_sum() {
 	local m
 	m=$(mld_want); [ -n "$m" ] || return 0
 	set -- $m
-	{ echo "$m"; cat "$STATE/want/$3" "$STATE/want/$4" 2>/dev/null; } | sha256sum | cut -d' ' -f1
+	{ echo "$m"; cat "$STATE/want/$3" "$STATE/want/$4" ${6:+"$STATE/want/$6"} 2>/dev/null; } | sha256sum | cut -d' ' -f1
 }
 # the other link radio of the planned AP MLD than $1
 mld_links_other() {
@@ -1733,13 +1793,16 @@ mld_links_other() {
 }
 # the order the radios are added in: the MAP (6 GHz link) radio first, then
 # the 2.4 GHz member, then the 5 GHz-high link (hostapd numbers the MLD
-# links in parse order; MLO-PROD2 19 rule 1), then the others
+# links in parse order; MLO-PROD2 19 rule 1), then the others. With a 2.4
+# GHz LINK (MLO-3LINK-2G4: the plan's 7th mld field) 6g, 5gh, 2g: the link ids
+# must be the radios' mlo_units 0/1/2 (MLD-LINKID-REFUSED otherwise)
 mld_order() {
-	local m d6 d5 d2 first='' d
+	local m d6 d5 d2 order first='' d
 	m=$(mld_want); [ -n "$m" ] || { echo "$1"; return; }
 	set -- "$1" $m
 	d6=$4; d5=$5; d2=$(awk '$1 == "radio" && $2 == "2g" { print $3; exit }' "$STATE/gen/plan" 2>/dev/null)
-	for d in $d6 $d2 $d5; do in_list " $1 " "$d" && first="$first $d"; done
+	if [ -n "${7:-}" ]; then order="$d6 $d5 $7"; else order="$d6 $d2 $d5"; fi
+	for d in $order; do in_list " $1 " "$d" && first="$first $d"; done
 	for d in $1; do in_list " $first " "$d" || first="$first $d"; done
 	echo "$first"
 }
@@ -2219,6 +2282,7 @@ stop_hostapd() {
 }
 
 start() {
+	local stale=
 	svc_lock
 	# what an earlier failed start, or anything else, left running
 	orphans_stop
@@ -2234,9 +2298,18 @@ start() {
 	fi
 	# [MLO-STALE-MLD-DELETE-TRAP] (mld_stale): a module that held an AP MLD
 	# the list no longer has is unloaded first (a stop that kept it loaded)
+	stale=
 	if wifi_loaded && mld_stale; then
 		ewarn "the loaded Wi-Fi module held an AP MLD the network list no longer has: reloading it (MLO-STALE-MLD-DELETE-TRAP)"
 		slog "start: reloading the Wi-Fi module: it held an AP MLD the network list no longer has (MLO-STALE-MLD-DELETE-TRAP)"
+		stale=1
+	# [MLO-3LINK-2G4] a load with another MLO member set than the list asks for (mld_2g)
+	elif wifi_loaded && mlo_members_stale; then
+		ewarn "the loaded Wi-Fi module runs another MLO member set than the network list asks for (mld_2g): reloading it (MLO-3LINK-2G4)"
+		slog "start: reloading the Wi-Fi module: another MLO member set (mld_2g, MLO-3LINK-2G4)"
+		stale=1
+	fi
+	if [ -n "$stale" ]; then
 		ebegin "Unloading bca_pcie_ipc"
 		rmmod bca_pcie_ipc
 		eend $?
@@ -2245,6 +2318,8 @@ start() {
 	if ! wifi_loaded; then
 		# a fresh load: the firmware holds no MLD yet
 		rm -f "$STATE/mld.load"
+		# [MLO-3LINK-2G4] the MLO group's members for this load
+		mlo_members_prepare
 		ebegin "Loading bca_pcie_ipc ${WIFI_ARGS}"
 		# shellcheck disable=SC2086 # WIFI_ARGS: module parameters
 		if [ -n "${WIFI_KO:-}" ]; then insmod "$WIFI_KO" $WIFI_ARGS
@@ -2294,7 +2369,7 @@ start() {
 
 # new settings without reloading the driver: only what changed
 reload() {
-	local rc
+	local rc stale
 	svc_lock
 	# a reload queued behind a stop (or run while one runs): nothing to do,
 	# and it must not start hostapd or a daemon again
@@ -2307,9 +2382,18 @@ reload() {
 	# [MLO-STALE-MLD-DELETE-TRAP] the last AP MLD of this module load is
 	# gone: the module reloaded (stop with it unloaded, then start), not a
 	# reload; only on that transition (mld_stale)
+	# [MLO-3LINK-2G4] so is a change of the MLO group's members (mld_2g)
+	stale=
 	if mld_stale; then
 		ewarn "the last MLO network is gone: reloading the Wi-Fi module (the firmware keeps the AP MLD's tables until it reloads: MLO-STALE-MLD-DELETE-TRAP)"
 		slog "reload: the last MLO network is gone: reloading the Wi-Fi module (MLO-STALE-MLD-DELETE-TRAP)"
+		stale=1
+	elif mlo_members_stale; then
+		ewarn "the MLO group's members change (mld_2g): reloading the Wi-Fi module (the firmware fixes them per load: MLO-3LINK-2G4)"
+		slog "reload: the MLO group's members change (mld_2g): reloading the Wi-Fi module (MLO-3LINK-2G4)"
+		stale=1
+	fi
+	if [ -n "$stale" ]; then
 		svc_unlock
 		WIFI_UNLOAD_ON_STOP=yes stop
 		start
@@ -2350,7 +2434,7 @@ stop() {
 		rmmod bca_pcie_ipc
 		eend $?
 		rm -f "$STATE/radio-macs"
-		wifi_loaded || rm -f "$STATE/mld.load"
+		wifi_loaded || rm -f "$STATE/mld.load" "$STATE/mlo.members"
 	fi
 	svc_unlock
 }
