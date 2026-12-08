@@ -839,6 +839,20 @@
 #                                   enabled, no schedule, no station, no
 #                                   monitor, no channel=auto); refused with
 #                                   backhaul 2g. Default 0
+#     mld_off=6g|5gh|2g             (with mld_ap=1) [WIFI7-TTLM] keeps that
+#                                   link in the MLD but ADVERTISES it
+#                                   disabled: hostapd's mld_indicate_disabled
+#                                   on that link's BSS (buildroot hostapd
+#                                   patch 0014), i.e. a TID-To-Link Mapping
+#                                   element in each link's beacon mapping
+#                                   every TID to the other links, and the
+#                                   link's RNR entry marked disabled
+#                                   (IEEE 802.11be advertised TID-to-link
+#                                   mapping; open-wifi docs/WIFI7-CAPAUDIT-
+#                                   2026-12-08.md 4: the driver hands the
+#                                   mapping to the firmware, which composes
+#                                   the beacon). 2g needs mld_2g=1. Default:
+#                                   none (every TID on every link)
 #   THE MLO BUILD WITHOUT AN MLO NETWORK (orchestrator 2026-11-26, q476): the
 #   image ships ONE Wi-Fi module, the MLO build; with no mld_ap=1 network
 #   every radio may be disabled or carry no network as on the single-radio
@@ -1980,7 +1994,7 @@ FILENAME == slotsf {
 function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
 	sec[ci] = ""; ssid[ci] = ""; pass[ci] = ""; vlan[ci] = ""; hid[ci] = 0; iso[ci] = 0; maxc[ci] = ""
-	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0; mlif[ci] = ""
+	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0; mloff[ci] = ""; mlif[ci] = ""
 	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
@@ -2139,6 +2153,8 @@ cur == "n" {
 	else if (k == "mld_ap" && (v == "0" || v == "1")) mld[ci] = v + 0
 	# [MLO-3LINK-2G4] the 2.4 GHz BSS as the third link of the MLD (header mld_2g=)
 	else if (k == "mld_2g" && (v == "0" || v == "1")) ml2[ci] = v + 0
+	# [WIFI7-TTLM] a link advertised disabled (hostapd mld_indicate_disabled, header mld_off=)
+	else if (k == "mld_off" && (v == "6g" || v == "5gh" || v == "2g")) mloff[ci] = v
 	else if (k == "kv" && (v == "0" || v == "1")) kv[ci] = v + 0
 	else if (k == "ft" && (v == "0" || v == "1")) ft[ci] = v + 0
 	else if (k == "wps" && (v == "0" || v == "1")) wps[ci] = v + 0
@@ -2182,7 +2198,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2365,6 +2381,9 @@ END {
 		if (ft[i] && mld[i]) nerrf(i, tag ": ft=1 is not supported on the MLO network (mld_ap=1)")
 		if (mld[i]) mldcheck(i, tag)
 		else if (ml2[i]) nerrf(i, tag ": mld_2g=1 needs mld_ap=1 (the 2.4 GHz link of the multi-link device)")
+		# [WIFI7-TTLM] the link advertised disabled must be a link of the MLD
+		if (mloff[i] != "" && !mld[i]) nerrf(i, tag ": mld_off=" mloff[i] " needs mld_ap=1 (it advertises a link of the multi-link device disabled)")
+		else if (mloff[i] == "2g" && !ml2[i]) nerrf(i, tag ": mld_off=2g needs mld_2g=1 (the 2.4 GHz BSS is a link of the multi-link device only then)")
 		# [BENCH STA-MLO] -W: each member radio carries a link of the station MLD
 		if (stamlo && (((i, "5gh") in hasb) || ((i, "6g") in hasb)))
 			nerrf(i, tag ": -W (bench station MLO) refuses a BSS on radio 5gh or 6g (each MLO group member carries a link of the station MLD and runs no AP)")
@@ -2444,6 +2463,7 @@ END {
 			rs[ci] = rs[mx]; rp[ci] = rp[mx]; rk[ci] = rk[mx]; as[ci] = as[mx]; ap[ci] = ap[mx]; ak[ci] = ak[mx]
 			vlan[ci] = vlan[mx]; nbr[ci] = nbr[mx]; iso[ci] = iso[mx]; maxc[ci] = maxc[mx]
 			wds[ci] = wds[mx]	# [mlo-4addr] 4-address clients on the MLD too (header wds=)
+			mloff[ci] = mloff[mx]	# [WIFI7-TTLM] the link advertised disabled (header mld_off=)
 			nb[ci] = 2 + mlk3[k]; hasb[ci, "6g"] = 1; hasb[ci, "5gh"] = 1
 			if (mlk3[k]) hasb[ci, "2g"] = 1
 		}
@@ -3146,6 +3166,8 @@ END {
 			# link id, which removes the stations of the MLD on EVERY link; a link that leaves or comes back must not kick
 			# the stations served on the other one (the stations of the leaving link are deauthenticated by the driver)
 			if (mlk[i]) print "broadcast_deauth=0" > f
+			# [WIFI7-TTLM] this link advertised disabled: no TID mapped to it (header mld_off=)
+			if (mlk[i] && mloff[i] == b) print "mld_indicate_disabled=1" > f
 			# isolation, and the proxy ARP of hostapd, which needs ap_isolate=1 (x_snoop) and a hairpinning
 			# port: the driver then leaves client-to-client frames to the bridge, whose isolated flag
 			# (isolate=1, the net line of the plan) still blocks them (open-wifi MC2UC)

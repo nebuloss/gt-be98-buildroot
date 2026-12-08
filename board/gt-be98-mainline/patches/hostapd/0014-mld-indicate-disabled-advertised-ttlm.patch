@@ -1,0 +1,110 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] MLD: mld_indicate_disabled (the advertised TID-To-Link Mapping) is not a testing option
+
+On this AP (gt-be98, FullMAC with device SME) an AP MLD can keep a link in the MLD while advertising that no
+TID is mapped to it (IEEE 802.11be advertised TID-to-link mapping): the generator's per-network `mld_off=<band>`
+writes `mld_indicate_disabled=1` on that link's BSS. hostapd then puts a TID-To-Link Mapping element (both
+directions, every TID on the other links) in each link's beacon tail and sets the "link disabled" bit of the
+link's RNR entry; the driver hands the element's mapping to the firmware's own advertised-mapping path (open-wifi
+docs/WIFI7-CAPAUDIT-2026-12-08.md §4, `mlo tid_map`), which composes the beacon.
+
+- the mld_indicate_disabled field, its config key, the RNR bit and the TID-To-Link Mapping element (and its
+  length) were built only with CONFIG_TESTING_OPTIONS; they are built always here. A configuration without the
+  key (the default) is unchanged: no element, no bit.
+
+---
+diff --git a/hostapd/config_file.c b/hostapd/config_file.c
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -5217,12 +5217,12 @@
+ 		}
+ 	} else if (os_strcmp(buf, "eht_bw320_offset") == 0) {
+ 		conf->eht_bw320_offset = atoi(pos);
++	} else if (os_strcmp(buf, "mld_indicate_disabled") == 0) {
++		bss->mld_indicate_disabled = atoi(pos);
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	} else if (os_strcmp(buf, "eht_oper_puncturing_override") == 0) {
+ 		if (get_u16(pos, line, &bss->eht_oper_puncturing_override))
+ 			return 1;
+-	} else if (os_strcmp(buf, "mld_indicate_disabled") == 0) {
+-		bss->mld_indicate_disabled = atoi(pos);
+ 	} else if (os_strcmp(buf, "disable_mcs15_rx") == 0) {
+ 		conf->disable_mcs15_rx = atoi(pos);
+ #endif /* CONFIG_TESTING_OPTIONS */
+diff --git a/src/ap/ap_config.h b/src/ap/ap_config.h
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1002,13 +1002,12 @@
+ 	/* The AP's MLD MAC address within the AP MLD */
+ 	u8 mld_addr[ETH_ALEN];
+ 
+-#ifdef CONFIG_TESTING_OPTIONS
+ 	/*
+ 	 * If set indicate the AP as disabled in the RNR element included in the
+-	 * other APs in the AP MLD.
++	 * other APs in the AP MLD, and map no TID to it in the advertised
++	 * TID-To-Link Mapping element of the links of the AP MLD.
+ 	 */
+ 	bool mld_indicate_disabled;
+-#endif /* CONFIG_TESTING_OPTIONS */
+ #endif /* CONFIG_IEEE80211BE */
+ 	int mbssid_index;
+ 
+diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -10066,10 +10066,8 @@
+ 			(MAX_NUM_MLD_LINKS | 0xF0);
+ 		/* BPCC (Bit 3 to Bit 0) */
+ 		*eid = match_idx < 255 ? ((param_ch & 0xF0) >> 4) : 0x0F;
+-#ifdef CONFIG_TESTING_OPTIONS
+ 		if (bss->conf->mld_indicate_disabled)
+ 			*eid |= RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED;
+-#endif /* CONFIG_TESTING_OPTIONS */
+ 		eid++;
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+diff --git a/src/ap/ieee802_11_eht.c b/src/ap/ieee802_11_eht.c
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -2832,32 +2832,25 @@
+ 	if (!hapd->conf->mld_ap)
+ 		return 0;
+ 
+-#ifdef CONFIG_TESTING_OPTIONS
+ 	/*
+ 	 * Allocate enough space for mld_indicate_disabled. i.e.:
+ 	 *  Element ID, Length, and Element ID Extension (3) +
+ 	 *  Control including presence bitmap (2) + 8 * 2 byte link mappings
+ 	 */
+ 	return 3 + 2 + 8 * 2;
+-#else /* CONFIG_TESTING_OPTIONS */
+-	return 0;
+-#endif /* CONFIG_TESTING_OPTIONS */
+ }
+ 
+ 
+ u8 * hostapd_eid_eht_ml_tid_to_link_map(struct hostapd_data *hapd, u8 *eid)
+ {
+-#ifdef CONFIG_TESTING_OPTIONS
+ 	struct hostapd_data *other_hapd;
+ 	bool need_ttlm = false;
+ 	u16 ttlm = 0;
+-#endif /* CONFIG_TESTING_OPTIONS */
+ 	u8 *pos = eid;
+ 
+ 	if (!hapd->conf->mld_ap)
+ 		return eid;
+ 
+-#ifdef CONFIG_TESTING_OPTIONS
+ 	for_each_mld_link(other_hapd, hapd) {
+ 		if (other_hapd->conf->mld_indicate_disabled)
+ 			need_ttlm = true;
+@@ -2880,7 +2873,6 @@
+ 			pos += 2;
+ 		}
+ 	}
+-#endif /* CONFIG_TESTING_OPTIONS */
+ 
+ 	return pos;
+ }
