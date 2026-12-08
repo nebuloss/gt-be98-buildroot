@@ -67,7 +67,7 @@ if [ "$RELEASE" = 1 ]; then
 	# fail early (apply-local-conf.sh and post-image.sh check again)
 	bad=
 	for k in SSH_HOSTKEY_DIR WEBUI_PASSWORD WEBUI_PASSWORD_HASH ROOTFS_URL SYSLOG_REMOTE \
-		NETCONSOLE RNR0_FALLBACK USB_FALLBACK; do
+		NETCONSOLE RNR0_FALLBACK USB_FALLBACK BRIDGE_SSID BRIDGE_PASSPHRASE; do
 		eval "v=\${$k:-}"
 		[ -z "$v" ] || bad="$bad $k"
 	done

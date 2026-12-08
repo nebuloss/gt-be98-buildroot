@@ -96,5 +96,43 @@ sh "$RC" -u tester -s testhost "$TD" > "$T/rc.out" 2>&1
 	grep -q '^FAIL AKCOMMENT' "$T/rc.out" && ok "lab target fails release-check (HOSTKEY, PWHASH, AKCOMMENT)" ||
 	{ ko "lab target not refused by release-check"; cat "$T/rc.out"; }
 
+# 5. the RT-BE86U first-boot client bridge's upstream (BRIDGE_*): checked by
+# the image's own generator, refused in a release and on a board without it
+B86=$here/../src/board/rt-be86u
+G=$here/../src/sbin/gt-be98-wifi-gen
+rtb() {	# a target with the RT-BE86U first-boot default and the generator
+	target; mkdir -p "$TD/etc/hostapd"
+	cp "$B86/networks.conf" "$TD/etc/hostapd/networks.conf"
+	cp "$B86/gt-be98-networks.conf" "$TD/etc/gt-be98-networks.conf"
+	cp "$G" "$TD/usr/sbin/gt-be98-wifi-gen"
+}
+rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID='Up stream'" "BRIDGE_PASSPHRASE='correct horse 1'"
+if run ""; then
+	[ "$(sed -n '/^station=5gl$/,$p' "$TD/etc/hostapd/networks.conf" | sed -n '2,4p' | tr '\n' '|')" = "ssid=Up stream|security=psk2sae|passphrase=correct horse 1|" ] &&
+		ok "lab: BRIDGE_SSID/PASSPHRASE in the station block (psk2sae default)" ||
+		ko "lab: station block = $(tr '\n' '|' < "$TD/etc/hostapd/networks.conf")"
+	[ "$(stat -c %a "$TD/etc/hostapd/networks.conf")" = 600 ] && ok "lab: the list is 0600" || ko "lab: list mode $(stat -c %a "$TD/etc/hostapd/networks.conf")"
+	grep -q 'bridge: upstream set (psk2sae)' "$T/out" && ok "lab: the summary names the bridge" || ko "lab: no bridge summary: $(tail -1 "$T/out")"
+else ko "lab: BRIDGE_SSID refused: $(cat "$T/out")"; fi
+rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_SECURITY=sae" "BRIDGE_PASSPHRASE=short"
+run "" && ko "lab: a 5-character SAE passphrase accepted" ||
+	{ grep -q 'refused by gt-be98-wifi-gen' "$T/out" && ok "lab: the generator refuses a bad passphrase (build fails)" || ko "lab: refused without the generator's reason: $(cat "$T/out")"; }
+rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_SECURITY=wep"
+run "" && ko "lab: BRIDGE_SECURITY=wep accepted" || ok "lab: BRIDGE_SECURITY=wep refused"
+rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_PASSPHRASE='correct horse 1'"
+run "" && ko "lab: a passphrase without an SSID accepted" || ok "lab: a passphrase without an SSID refused"
+rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID='a&b/c\"d'" "BRIDGE_PASSPHRASE='correct horse 1'"
+run ""; [ "$(grep '^ssid=' "$TD/etc/hostapd/networks.conf")" = 'ssid=a&b/c"d' ] && ok "lab: an SSID with sed/awk specials and a quote kept verbatim" || ko "lab: ssid line = $(grep '^ssid=' "$TD/etc/hostapd/networks.conf")"
+target; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up"
+run "" && ko "GT-BE98 target: BRIDGE_SSID accepted" || { grep -q 'no first-boot client bridge' "$T/out" && ok "GT-BE98 target: BRIDGE_SSID refused (no bridge default)" || ko "GT-BE98 target: refused without the reason: $(cat "$T/out")"; }
+for k in BRIDGE_SSID BRIDGE_PASSPHRASE; do
+	rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_PASSPHRASE='correct horse 1'"
+	if run y; then ko "release accepted $k"; else
+		grep -q "must be empty in a release image:.*$k" "$T/out" && ok "release refuses $k" || ko "release refused $k without naming it: $(cat "$T/out")"
+	fi
+done
+rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak"; run "" && [ "$(grep -c '^ssid=' "$TD/etc/hostapd/networks.conf")" = 0 ] &&
+	ok "no BRIDGE_*: the default list untouched (the station scans)" || ko "no BRIDGE_*: list changed or refused: $(cat "$T/out")"
+
 echo "apply-local-conf release test: $pass passed, $fail failed"
 [ $fail = 0 ]

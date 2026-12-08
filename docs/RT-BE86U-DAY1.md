@@ -9,9 +9,11 @@ a write on the spot.
 Goal of the day (owner, 12-01): the RT-BE86U boots our OS once (one-shot,
 slot 1), its 10G port (eth0, `rnr0`) passes traffic, its 5 GHz radio joins the
 GT-BE98 as a 4-address Wi-Fi client (the mesh leaf: `repeater=multiap
-trunk=1`), and two VLAN networks cross that link. Not today: the four 2.5G
-ports, the 2.4 GHz radio, the LEDs and buttons, writing NAND from our OS,
-making our OS the default boot.
+trunk=1`), and two VLAN networks cross that link. Not today: jacks 1-3
+(only jack 4 is wired into the OS's LAN services), the 2.4 GHz radio,
+writing NAND from our OS, making our OS the default boot. Since 2026-12-08
+the image boots as the **5 GHz client bridge** by default (section 9) and
+names its LEDs and buttons (section 10): both are untested on the box.
 
 Words: **stock** = the ASUS firmware; **slot 1 / slot 2**, **one-shot boot**,
 **committed**, **post-code**: as in `docs/FLASHING.md` (GT-BE98), whose
@@ -492,3 +494,67 @@ Open:
    networks), and which one is the leaf's management VLAN (`mgmt_vid`).
 2. The managed switch's model (for its exact "tagged only + STP off on one
    port" settings).
+
+## 9. The first-boot default: the 5 GHz client bridge (buildroot `br-rtbe86u-bridge-2026-12-08`)
+
+The owner's use: a desktop and its IPMI behind the RT-BE86U, on the far side
+of a Wi-Fi link to any upstream AP (the GT-BE98 or another). The image's own
+defaults (package/gt-be98-os/src/board/rt-be86u, applied by the board
+finalize hook) make that the mode the box boots in:
+
+| File | Default |
+|---|---|
+| `/etc/hostapd/networks.conf` | `station=5gl enabled=1 repeater=4addr vlan=10`: the station on the one radio (`5gl=bcawl1`), 4-address, a port of network 1's bridge `brwifi100001` |
+| `/etc/gt-be98-networks.conf` | `network=1 name=Bridge vlan=10 subnet=` (VLAN 10 is a local id; nothing is tagged on the air) |
+| `/etc/conf.d/gt-be98-lan` | `LAN_PORT_rnr3="native=10 tagged=none enabled=1"`: **jack 4** is the bridge's wired port (a small switch behind it for the desktop and the IPMI) |
+| `/etc/conf.d/gt-be98-wifi` | `WIFI_RADIO_DEVS="5gl=bcawl1"`, `WIFI_NETWORKS=/etc/hostapd/networks.conf`; gt-be98-wifi in the default runlevel |
+
+- **Without an SSID** the station only scans: no error, no AP. Set the
+  upstream in the web UI (the Client page; this image's web UI shows the
+  5 GHz band only), or at build time in the local configuration:
+  `BRIDGE_SSID`, `BRIDGE_SECURITY` (psk2sae default, psk2, sae),
+  `BRIDGE_PASSPHRASE`. The build checks them with the image's own
+  generator and fails on a refused value; a release build refuses them.
+- The upstream must accept a 4-address station (hostapd `wds_sta=1`, or a
+  Broadcom DWDS AP). Otherwise the station falls back to 3-address
+  (gt-be98-wifi-sta): the box stays reachable, the hosts behind it do not
+  get through.
+- The 10G port (`rnr0`) stays the management uplink (DHCP) and the USB
+  lifeline stays. ⚠Once an address is added to the Addresses list (say a
+  DHCP address on network 1), admin and SSH answer only there and on USB.
+- Jacks 1-3 (`rnr6`..`rnr4`) are not in gt-be98-lan, its L2 tables or
+  netguard (rnr1..rnr3 only): use jack 4.
+- Day-1 checks, after 7.9: `cat /run/gt-be98-wifi/stations` = `bcawl1`;
+  `cat /run/gt-be98-wifi/repeaters` = `bcawl1 brwifi100001`; with an SSID,
+  `wpa_cli -i bcawl1 status` reaches `wpa_state=COMPLETED`; `bridge link`
+  shows `rnr3` and the station's 4-address interface in `brwifi100001`; the
+  desktop behind jack 4 gets its address from the upstream's DHCP.
+
+## 10. LEDs and buttons (open-ethernet `oe-rtbe86u-bridge-2026-12-08`)
+
+The GPIOs of ASUS's rc/init.c (MODEL_RTBE86U), all active low, in the
+board device tree (`rt-be86u-mlboot.dts`; kernel tree patch 1402); GPIO 43
+(the 2.4 GHz supply) is never named.
+
+| LED | GPIO | Driven by (`/etc/conf.d/gt-be98-leds`) |
+|---|---|---|
+| `white:power` | 2 | on (default-on) |
+| `white:lan-1` .. `white:lan-4` | 1, 3, 4, 8 | the jacks' netdevs `rnr6`, `rnr5`, `rnr4`, `rnr3` |
+| `white:10g` | 7 | `rnr0` |
+| `white:wan` | 19 | `bcawl1` (the Wi-Fi uplink) |
+| `red:wan` | 5 | off |
+| `white:usb` | 14 | off |
+
+Buttons (gpio-keys-polled, 100 ms; the service gt-be98-buttons):
+
+| Button | GPIO | Action |
+|---|---|---|
+| WPS | 12 | release: `gt-be98-wps pbc` (refused and logged without a WPS network) |
+| LED | 10 | release: every LED off / back on |
+| reset | 13 | held 5 s or more: **reboot**, settings kept (never a factory reset) |
+
+Day-1 checks: `ls /sys/class/leds` names the nine LEDs;
+`cat /sys/class/input/event*/device/name` shows `keys`; each button press is
+logged (`logread | grep gt-be98-buttons`). The stock device tree marks GPIO
+2 active high where rc drives it low: if the power LED is dark while
+`white:power` reads 1, that pin's polarity is the stock tree's.

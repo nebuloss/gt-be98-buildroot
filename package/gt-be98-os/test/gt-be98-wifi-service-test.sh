@@ -1226,5 +1226,26 @@ hap_down_all; mon_prune "" > /dev/null 2>&1
 for p in 0 1 2 3; do echo "phy$p" > "$T/net/bcawl$p/phy80211/name"; done
 rm -f "$T/iw-phy9"
 
+# RT-BE86U first-boot default (board/rt-be86u): one radio, 5gl=bcawl1, the
+# client bridge (station 4-address on network 1's bridge). No error and no
+# warning, scanning (no ssid) and joined; no other radio touched.
+B86=$here/../src/board/rt-be86u
+cp "$B86/gt-be98-networks.conf" "$T/objs"
+WIFI_RADIO_DEVS="5gl=bcawl1"
+rm -f "$T"/assoc-* "$T"/freq-*
+cp "$B86/networks.conf" "$T/nets"; : > "$T/stalog"; : > "$T/brlog"; apply
+check "RT-BE86U default (no ssid): rc 0, no error or warning, the station on bcawl1, no AP" \
+	"0 0 bcawl1 -" \
+	"$rc $(grep -c '^  [E!] ' "$T/out") $(cat "$T/run/gt-be98-wifi/stations") -$(hapd | tr '\n' ' ')"
+check "RT-BE86U default: the station 4-address on network 1's bridge (repeaters, plan)" "bcawl1 brwifi100001|bcawl1 brwifi100001" \
+	"$(cat "$T/run/gt-be98-wifi/repeaters")|$(grep '^repeater ' "$G/plan" | cut -d' ' -f2,4)"
+{ cat "$B86/networks.conf"; printf 'ssid=Upstream\nsecurity=psk2sae\npassphrase=correcthorse1\n'; } > "$T/nets"
+apply
+check "RT-BE86U default + upstream set: rc 0, no error or warning, SAE+PSK on the station" "0 0 1" \
+	"$rc $(grep -c '^  [E!] ' "$T/out") $(grep -c '^	key_mgmt=WPA-PSK SAE$' "$G/sta-bcawl1.conf")"
+check "RT-BE86U: no other radio in the plan (2g, 5gh, 6g absent, nothing on bcawl0/2/3)" "0" \
+	"$(grep -cE 'bcawl[023]' "$G/plan")"
+unset WIFI_RADIO_DEVS
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; cat "$T/out"; fi
 exit $fail

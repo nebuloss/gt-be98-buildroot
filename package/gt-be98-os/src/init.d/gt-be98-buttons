@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+# shellcheck shell=busybox
+# SPDX-License-Identifier: GPL-2.0
+# The buttons (WPS, reset, LED) of a board whose device tree declares them
+# (RT-BE86U): see /usr/sbin/gt-be98-buttons. Started on such a board only.
+# shellcheck disable=SC2034 # read by openrc-run
+description="Buttons: WPS push-button, LEDs on/off, reset = reboot (held 5 s)"
+command=/usr/sbin/gt-be98-buttons
+command_args=run
+command_background=yes
+pidfile=/run/gt-be98-buttons.pid
+
+depend() {
+	after gt-be98-drivers gt-be98-leds
+	use logger
+}

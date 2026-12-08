@@ -30,7 +30,8 @@ jvalid() { python3 -I -c 'import json,sys; json.load(open(sys.argv[1])); print("
 
 mkdir -p "$T/bin" "$T/iw" "$T/run/gt-be98-wifi/gen" "$T/sys" "$T/dbg/bca/dom0" "$T/dbg/bca/dom2" "$T/pci/0000:01:00.0" "$T/pci/0002:01:00.0"
 export FAKE="$T" GT_BE98_RUN="$T/run" GT_BE98_IW="$T/bin/iw" GT_BE98_LOGGER="$T/bin/logger" GT_BE98_SLEEP=true \
-	GT_BE98_UPTIME="$T/uptime" GT_BE98_SYSNET="$T/sys" GT_BE98_DEBUGFS="$T/dbg" GT_BE98_TIMEOUT="$T/bin/timeout"
+	GT_BE98_UPTIME="$T/uptime" GT_BE98_SYSNET="$T/sys" GT_BE98_DEBUGFS="$T/dbg" GT_BE98_TIMEOUT="$T/bin/timeout" \
+	GT_BE98_WIFI_CONF="$T/nonexistent-wifi-conf"
 cat > "$T/bin/iw" <<'X'
 #!/bin/sh
 case "$1 $3" in
@@ -389,6 +390,19 @@ $SH "$S" scan 7g > "$O"; rc=$?
 check "T15 a bad band: exit 2, a JSON error, no I/O" "2 error" "$rc $(sed -n 's/^{"\(error\)".*/\1/p' "$O")"
 $SH "$S" show 6g > "$O"
 [ $PY = 1 ] && check "T15b show of a radio that is not serving: serving false, recommendation none" "False none" "$(jget "$O" "j['serving'], j['recommendation']['action']")"
+
+# ---- T16 the radio of a band the plan has no radio line for: the board's
+# WIFI_RADIO_DEVS (RT-BE86U: 5gl=bcawl1 only), else the GT-BE98's fixed names
+cp "$T/run/gt-be98-wifi/gen/plan" "$T/plan.keep"; : > "$T/run/gt-be98-wifi/gen/plan"
+printf 'WIFI_NETWORKS=\nWIFI_RADIO_DEVS="5gl=bcawl1"\n' > "$T/wconf"
+dev_of() { GT_BE98_WIFI_CONF=$1 $SH "$S" show "$2" | sed -n 's/.*"dev":"\([^"]*\)".*/\1/p'; }
+check "T16 RT-BE86U list: 5gl is bcawl1, 2g/5gh/6g have no radio" "bcawl1|||" \
+	"$(dev_of "$T/wconf" 5gl)|$(dev_of "$T/wconf" 2g)|$(dev_of "$T/wconf" 5gh)|$(dev_of "$T/wconf" 6g)"
+printf 'WIFI_RADIO_DEVS=\n' > "$T/wconf0"
+check "T16b an empty list: the fixed names (5gl bcawl0, 2g bcawl3)" "bcawl0|bcawl3" "$(dev_of "$T/wconf0" 5gl)|$(dev_of "$T/wconf0" 2g)"
+printf 'WIFI_RADIO_DEVS="5gl=bc/x"\n' > "$T/wconfb"
+check "T16c a malformed netdev name: no radio" "" "$(dev_of "$T/wconfb" 5gl)"
+cp "$T/plan.keep" "$T/run/gt-be98-wifi/gen/plan"
 
 echo "$n checks"
 if [ $fail = 0 ]; then echo PASS; else echo FAIL; fi

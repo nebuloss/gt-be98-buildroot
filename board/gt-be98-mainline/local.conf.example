@@ -91,3 +91,11 @@ WIFI_BOARD_FW=
 # WEBUI_PASSWORD_HASH: "SALT:HASH" in that same format.
 WEBUI_PASSWORD=
 WEBUI_PASSWORD_HASH=
+# RT-BE86U only (DEFCONFIG=rt-be86u_mainline_defconfig): the first-boot client
+# Wi-Fi bridge's upstream network (its station on the 5 GHz radio, 4-address,
+# bridged with jack 4). BRIDGE_SECURITY: psk2sae (default, WPA2 or WPA3),
+# psk2 or sae. Checked at build time by the image's gt-be98-wifi-gen. Empty:
+# the station only scans until the web UI sets it. Refused in a release.
+BRIDGE_SSID=
+BRIDGE_SECURITY=
+BRIDGE_PASSPHRASE=
