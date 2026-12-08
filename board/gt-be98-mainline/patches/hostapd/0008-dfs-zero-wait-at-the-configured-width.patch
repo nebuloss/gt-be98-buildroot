@@ -316,7 +316,7 @@ diff -urN a/src/ap/dfs.c b/src/ap/dfs.c
 +{
 +	int mhz = dfs_chwidth_mhz(iface->radar_background.cfg_chwidth,
 +				  iface->radar_background.cfg_sec);
-+	int lo, hi, nr, na;
++	int lo, hi, nr = 0, na = 0;
 +
 +	iface->radar_background.widen = 0;
 +	dfs_block_range(iface->radar_background.cfg_freq,
