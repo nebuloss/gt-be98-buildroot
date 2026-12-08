@@ -4,3 +4,7 @@ sha256  b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba  linux-
 # no signed sums). Locally computed 2026-12-08 on router-build; the tarball's tree was compared
 # file by file with tag v7.4-rc6 (292ac9b693fa) of the kernel.org git clone: identical.
 sha256  82992140f2ad30987797e29b35a68e84dcbd6a51d4e66815ebb26952429eb825  linux-7.4-rc6.tar.gz
+# net-next 05827910a89999b962ed9ac21026b881b3f11c24 (v7.4-rc5 + the v7.5 material; branch br-kernel75-prep): a git.kernel.org
+# cgit snapshot, no signed sums. Locally computed 2026-12-08 on router-build; the tarball's tree
+# was compared file by file with that commit of the kernel.org net-next clone: identical.
+sha256  b03fd625851abe8031eb804186ba62f0db52ff396f5ddd2b13f1ebe1fc4326ae  net-next-05827910a89999b962ed9ac21026b881b3f11c24.tar.gz

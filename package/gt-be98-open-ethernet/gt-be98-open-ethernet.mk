@@ -86,7 +86,10 @@
 # oe-k74-2026-12-08 0ac07f4 (Linux 7.4: oe-dev-int ba114cf + the kernel series refreshed for v7.4-rc6 (0511, 0603,
 #  0901, 0904, 0907), 1200 and 0601 dropped (series.wifi / series.mdio-debug empty), the Runner's ARP table
 #  through arp_table(net). The kernel series changed: an existing output tree needs linux-dirclean.)
-GT_BE98_OPEN_ETHERNET_VERSION = 0ac07f4f67d0ed734f2f17f0c4323b6737d067db
+# oe-kernel75-prep-2026-12-08 8262162 (v7.5 prep on net-next: oe-k74 0ac07f4 with 0101/0202/0600 dropped (Clause 45
+#  upstream; the dtsi loses brcm,c45), 0302/0303 = the upstream-form series 05b (also replaces 0700), the AX88179
+#  fragment symbol renamed. Kernel only: no image built from this pin yet.)
+GT_BE98_OPEN_ETHERNET_VERSION = 8262162b6467878c30d81c963606fd051fa991a8
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
