@@ -58,6 +58,11 @@ rnr1 4e:aa:bb:cc:dd:01 02:11:22:33:44:51 derived -" "$(sh "$S" --status)"
 sh "$S" --apply >/dev/null
 check "apply leaves rnr0" 00:11:22:33:44:50 "$(cur rnr0)"
 check "apply sets rnr1" 02:11:22:33:44:51 "$(cur rnr1)"
+# [MAC-ALLOC] a VLAN sub-interface is no port: not in --status / --claims
+port rnr0.80 00:11:22:33:44:50 2 BROADCAST,MULTICAST,UP
+check "rnr0.80 is no port (--claims)" "rnr0 00:11:22:33:44:50
+rnr1 02:11:22:33:44:51" "$(sh "$S" --claims)"
+rm -rf "$T/net/rnr0.80"
 check "no rebind for a down port" "" "$(grep dhcpcd "$T/ip.log")"
 
 # per-port override wins over the DT MAC; applied with down/up + rebind
