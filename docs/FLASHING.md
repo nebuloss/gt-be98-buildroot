@@ -204,7 +204,8 @@ OS keeps slot 1 read-only.
 
 The helper checks the preconditions again (slot 2 booted and committed,
 `reset_reason` 34, a squashfs in vol 4, no lab trial markers). It then runs
-`bcm_bootstate 3`, checks that the one-shot request was taken
+`bcm_bootstate 3` (or `6`, PART1_IMAGE_ONCE, when slot 2 has the higher
+sequence number: `3` boots the higher one), checks that the one-shot request was taken
 (`reset_reason` reads 1), and reboots. If the request was not taken, it
 does not reboot.
 

@@ -21,7 +21,8 @@
 #         MiB: the rootfs plus headroom for its growth). Nothing else is
 #         written: not slot 2, not the slot metadata, not the bootloader.
 # boot    arms the one-shot boot of slot 1 with the stock tool
-#         ("bcm_bootstate 3"), checks that it took, and reboots. The committed
+#         ("bcm_bootstate 3", or 6 when slot 2 has the higher sequence number),
+#         checks that it took, and reboots. The committed
 #         slot stays 2 (stock), so the NEXT reset of any kind, and every power
 #         cycle, boots stock again. --check: only the preconditions.
 #         --clear-postcode: first clears the post-code byte (bits [31:24] of
@@ -215,6 +216,16 @@ cmd_boot() {
 	1) die "reset_reason is already 1: a one-shot boot of slot 1 is already armed; the next reboot starts it" ;;
 	*) die "reset_reason is '$rr', expected 34 (normal): after a power-on, reboot the stock firmware once and retry" ;;
 	esac
+	# which one-shot request boots slot 1. "bcm_bootstate 3" (NEW_IMAGE_ONCE) boots the slot with
+	# the HIGHER sequence number (the SDK's board_image.c); after stock's own updates that can be
+	# slot 2 (RT-BE86U day 1: two updates left seq 3,4 and "3" booted stock again). Then
+	# "bcm_bootstate 6" (PART1_IMAGE_ONCE): slot 1's sequence number is raised above slot 2's (a
+	# metadata write by the stock tool), then the same one-shot. committed stays 2 either way.
+	bs=$(bcm_bootstate 2>/dev/null | grep -om1 'valid [0-9,]* seq [0-9]*,[0-9]*')
+	case "$bs" in "valid 1,2 seq "*) ;; *) die "bcm_bootstate does not report both slots valid with their sequence numbers ('$bs')" ;; esac
+	sq=${bs##* }; s1=${sq%,*}; s2=${sq#*,}
+	if [ "$s1" -gt "$s2" ]; then ARM=3; else ARM=6; fi
+	say "slot sequence numbers $s1,$s2: arming with bcm_bootstate $ARM"
 	if [ $CHECK = 1 ]; then say "check only: preconditions OK, nothing armed"; exit 0; fi
 	if [ $CLEAR = 1 ]; then
 		r=$("$(t devmem)" $BSR 32) || die "devmem read of $BSR failed"
@@ -224,9 +235,10 @@ cmd_boot() {
 			die "boot-state register bits [23:0] changed ($(hex32 "$r") -> $(hex32 "$r2")): STOP, do not reboot; power-cycle the box"
 		say "post-code byte cleared ($(hex32 "$r") -> $(hex32 "$r2"))"
 	fi
-	bcm_bootstate 3 >/dev/null 2>&1 || true
+	bcm_bootstate $ARM >/dev/null 2>&1 || true
 	rr=$(rreason)
-	[ "$rr" = 1 ] || die "bcm_bootstate 3 did not arm the one-shot boot (reset_reason '$rr', want 1); not rebooting"
+	[ "$rr" = 1 ] || die "bcm_bootstate $ARM did not arm the one-shot boot (reset_reason '$rr', want 1); not rebooting"
+	[ "$(committed)" = 2 ] || die "after bcm_bootstate $ARM the committed slot is '$(committed)', not 2: STOP, do not reboot"
 	sync
 	if [ $REBOOT = 0 ]; then
 		say "BOOT-ARMED: one-shot boot of slot 1 armed; reboot to start it"

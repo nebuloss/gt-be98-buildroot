@@ -26,11 +26,13 @@ cat > "$B/bcm_bootstate" <<'EOF'
 #!/bin/sh
 F=$GT_BE98_FLASH_ROOT
 if [ $# = 0 ]; then
-	echo "committed $(cat "$F/committed") valid 1,2 seq 50,51"
+	echo "committed $(cat "$F/committed") valid 1,2 seq $(cat "$F/seq" 2>/dev/null || echo 50,51)"
 	exit 0
 fi
 # the RT-BE86U's 39444 keeps the previous reason byte above the current one ("3434" -> "3401")
-[ "$1" = 3 ] && [ ! -e "$F/bootstate-noop" ] && { if [ -e "$F/bootstate-86u" ]; then echo 3401; else echo 1; fi; } > "$F/proc/bootstate/reset_reason"
+echo "$1" >> "$F/bootstate-args"
+case "$1" in 3 | 6) ;; *) exit 0 ;; esac
+[ ! -e "$F/bootstate-noop" ] && { if [ -e "$F/bootstate-86u" ]; then echo 3401; else echo 1; fi; } > "$F/proc/bootstate/reset_reason"
 exit 0
 EOF
 cat > "$B/devmem" <<'EOF'
@@ -239,6 +241,14 @@ reflashed; run boot-usage 2 "boot [--check]" -- boot --bogus
 reflashed; boardid RT-BE86U; run boot-board-mismatch 1 "this kit is for the GT-BE98" -- boot
 check boot-board-mismatch-no-arm rr_is 34
 reflashed; boardid RT-BE86U; run86 boot-board-86u-check-ok 0 "preconditions OK" -- boot --check
+# the one-shot request: 6 (PART1_IMAGE_ONCE) when slot 2's sequence number is higher, else 3
+args_are() { [ "$(cat "$F/bootstate-args" 2>/dev/null | tr '\n' ' ')" = "$1" ]; }
+reflashed; rm -f "$F/bootstate-args"; echo 4,3 > "$F/seq"; run boot-seq-slot1-newer 0 "arming with bcm_bootstate 3" -- boot
+check boot-seq-slot1-newer-arg args_are "3 "
+reflashed; rm -f "$F/bootstate-args"; echo 3,4 > "$F/seq"; run boot-seq-slot2-newer 0 "arming with bcm_bootstate 6" -- boot
+check boot-seq-slot2-newer-arg args_are "6 "
+reflashed; rm -f "$F/bootstate-args"; echo 3,4 > "$F/seq"; run boot-seq-check 0 "arming with bcm_bootstate 6" -- boot --check
+check boot-seq-check-no-arm [ ! -e "$F/bootstate-args" ]
 # the RT-BE86U's reset_reason format (39444: previous reason byte above the current one)
 rr_raw() { [ "$(cat "$F/proc/bootstate/reset_reason")" = "$1" ]; }
 reflashed; boardid RT-BE86U; echo 3434 > "$F/proc/bootstate/reset_reason"; : > "$F/bootstate-86u"; run86 boot-86u-3434-ok 0 "BOOT-ARMED" -- boot

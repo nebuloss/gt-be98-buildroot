@@ -287,7 +287,16 @@ stock:
 /bin/busybox sh ./gt-be98-flash.sh boot --clear-postcode
 ```
 
-It arms `bcm_bootstate 3` (committed stays 2) and reboots. **Never
+It arms the one-shot boot of slot 1 (committed stays 2) and reboots.
+⚠`bcm_bootstate 3` (NEW_IMAGE_ONCE) boots the slot with the **higher
+sequence number**, not slot 1: after stock's own updates (step 4's two
+updates left slot 1 seq 3, slot 2 seq 4) it boots stock again (day 1,
+2026-12-09: post-code 0x00, `BOOT REASON ACTIVATE`). The helper therefore
+reads the sequence numbers and arms with `bcm_bootstate 6`
+(PART1_IMAGE_ONCE: the stock tool raises slot 1's sequence number above
+slot 2's, a metadata write, then the same one-shot) when slot 2's is
+higher, `3` otherwise; it checks that committed is still 2 before the
+reboot. **Never
 `bcm_bootstate +1`.** `--clear-postcode` uses the kit's own static `devmem`
 (the stock busybox has none; without it the helper stops before arming
 anything). Expected with the standalone image (section 13): the rootfs is
@@ -489,6 +498,8 @@ In order, each only if the previous did not bring stock back:
 ## 10. Do not
 
 - `bcm_bootstate +1` (commit slot 1), or write bits [23:0] of `0xff802628`;
+- arm slot 1 with `bcm_bootstate 3` by hand after a stock update: it boots
+  the higher sequence number (slot 2 then); use the helper (it picks 6);
 - flash slot 2, the metadata volumes or the loader partition;
 - build an RT-BE86U image with `NAND` other than `off` (post-image refuses)
   until step 2's layout is confirmed equal to the GT-BE98's and recorded;
@@ -658,7 +669,7 @@ stays intact.
    (`docs/FLASHING.md` step 2), check `SHA256SUMS`.
 3. Step 5: `status`, `flash --check`, then `flash` (refuses a wrong board
    id, a LEB size other than 126976, vol 3/4 not `bootfs1`/`rootfs1`).
-4. Step 6: `boot --clear-postcode` (= `bcm_bootstate 3`, one-shot; committed
+4. Step 6: `boot --clear-postcode` (= `bcm_bootstate 3`, or 6 when slot 2 has the higher sequence number; one-shot; committed
    stays 2). **Never `bcm_bootstate +1`**, never the web UI or the rescue
    mode for our image (both would commit or depend on stock committing).
 5. Back to stock: `reboot`, a power cycle, or wait (watchdog, ≤ ~10 min);
