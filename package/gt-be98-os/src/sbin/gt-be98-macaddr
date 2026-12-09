@@ -38,6 +38,8 @@ SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 CONFD=${GT_BE98_CONFD:-/etc/conf.d}
 ENV=${GT_BE98_UBOOT_ENV:-/sys/firmware/devicetree/base/uboot_env}
 RUN=${GT_BE98_MAC_RUN:-/run/gt-be98-macaddr}
+MACALLOC=${GT_BE98_MACALLOC:-$(dirname "$0")/gt-be98-macalloc}
+[ -r "$MACALLOC" ] || MACALLOC=$(command -v gt-be98-macalloc)
 
 warn() { echo "gt-be98-macaddr: $*" >&2; }
 
@@ -92,8 +94,9 @@ factory() {
 	m=$(cat "$RUN/$i.factory" 2>/dev/null) && unicast "$m" && echo "$m"
 }
 
-# "MAC SOURCE" that $1 should have (exit 1: no source)
-wanted() {
+# "MAC SOURCE" that $1 would have on its own (exit 1: no source), before the
+# allocation over all ports (wanted)
+wanted1() {
 	local i=$1 n m base h
 	n=$(echo "$i" | sed -n 's/^rnr\([0-9][0-9]*\)$/\1/p')
 	n=${n:-0}
@@ -137,6 +140,39 @@ ports() {
 	done
 }
 
+# [MAC-ALLOC] one allocation over every port (gt-be98-macalloc): the fixed
+# addresses (override, factory) first, then the derived ones (base,
+# derived, hash) in port order, each moved when another port already has
+# it. "IFACE MAC SOURCE" per port with a source; SOURCE "remapped" = moved.
+# $1 = a port to include even when sysfs has none of that name.
+alloc() {
+	local i w l='' res
+	for i in $( { ports; [ -n "${1:-}" ] && echo "$1"; } | sort -u -t r -k 3n); do
+		w=$(wanted1 "$i") || continue
+		l="$l$i ${w% *} ${w#* }
+"
+	done
+	[ -n "$l" ] || return 0
+	res=$(printf %s "$l" | awk '
+		$3 == "override" || $3 == "factory" { print "fixed", $1, $2; next }
+		{ d[++n] = "addr " $1 " " $2 }
+		END { for (k = 1; k <= n; k++) print d[k] }' | sh "$MACALLOC")
+	{ echo "$res"; echo ==; printf %s "$l"; } | awk '
+		$0 == "==" { p = 1; next }
+		!p { got[$1] = $2; next }
+		{ m = ($1 in got) ? got[$1] : $2
+		  if (m == "-") next
+		  print $1, m, (m == $2 ? $3 : "remapped") }'
+}
+
+# "MAC SOURCE" that $1 should have, within the allocation (exit 1: none)
+wanted() {
+	local r
+	r=$(alloc "$1" | awk -v i="$1" '$1 == i { print $2, $3 }')
+	[ -n "$r" ] || return 1
+	echo "$r"
+}
+
 is_up() { ip -o link show dev "$1" 2>/dev/null | grep -q '[<,]UP[,>]'; }
 
 apply() {	# iface
@@ -173,6 +209,16 @@ case "${1:-}" in
 		echo "$i ${cur:--} $w $f"
 	done
 	;;
+--claims)
+	# the addresses the ports have or will have (gt-be98-wifi-gen -E): the
+	# allocation, and the current address of a port it gives none
+	al=$(alloc)
+	for i in $(ports); do
+		m=$(echo "$al" | awk -v i="$i" '$1 == i { print $2 }')
+		[ -n "$m" ] || m=$(cat "$SYSNET/$i/address" 2>/dev/null) || continue
+		echo "$i $m"
+	done
+	;;
 --apply)
 	shift
 	[ $# -gt 0 ] || set -- $(ports)
@@ -186,7 +232,7 @@ case "${1:-}" in
 	exit $rc
 	;;
 ''|-*)
-	echo "usage: gt-be98-macaddr IFACE | --status | --apply [IFACE...]" >&2
+	echo "usage: gt-be98-macaddr IFACE | --status | --claims | --apply [IFACE...]" >&2
 	exit 2
 	;;
 *)

@@ -1,0 +1,127 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-macalloc: the ONE allocator of the addresses the OS derives — the
+# wired Runner ports (gt-be98-macaddr: base/derived/hash), the per-BSS
+# blocks of the Wi-Fi radios (gt-be98-wifi-gen: the stock LA-prefix block of
+# a 2.4/5 GHz radio, the 6 GHz anchor's LA block). Every derived address is
+# checked against every address already allocated, and moved, the same way
+# every time, when it is taken.
+#
+# Why: those addresses all come from the same unit base MAC (the boot
+# loader's ethaddr, rnr0's) — the ports as LA(base)+n, the 6 GHz LA block as
+# LA(base+8) with the low 3 bits cleared, the 2.4/5 GHz blocks as
+# (0x60 + k*8)|2 with octets 1-4 of the radio address. Each rule alone is
+# unique; together they overlap on some units (a GT-BE98 whose base ends in
+# ..1c: rnr4-6 = LA(base)+4..6 fall inside the 6 GHz block LA(..20..27)).
+#
+#   gt-be98-macalloc < REQUESTS      one line per request, in priority order:
+#     fixed OWNER MAC          an address that is what it is (factory, operator,
+#                              the driver's radio address): never moved; a
+#                              clash between two fixed ones is warned about
+#     addr  OWNER MAC          a derived address: MAC if free, else the first
+#                              free one of: octet 5 + 0x40, + 0x80, + 0xc0,
+#                              then + 1 .. + 0xff (octets 0-4 kept)
+#     block OWNER MAC [pfx]    a derived block of 8 (MAC with the low 3 bits of
+#                              octet 5 cleared): free when all 8 are. Else, with
+#                              pfx, the next stock LA prefixes (octet 0 = 0x60 +
+#                              k*8 | 2, k + 1 .. k + 14 mod 15), then octet 5's
+#                              block + 8 .. + 0xf8 (mod 256; octets 0-4 kept).
+#                              Addresses OWNER already has do not count as taken
+#                              (a radio's block may hold the radio's address)
+#   prints "OWNER MAC" per request (MAC "-" when none is free / malformed);
+#   a moved one is also reported on stderr.
+#   gt-be98-macalloc --awk           the allocator as an awk library (ma_*),
+#                                    for a program that allocates in awk
+# The library is POSIX/busybox awk (no interval expressions, no -e).
+set -u
+
+lib() {
+	cat <<'AWK'
+# ---- gt-be98-macalloc library (sbin/gt-be98-macalloc --awk) ----
+function ma_hx(c) { return index("0123456789abcdef", c) - 1 }
+function ma_ok(m) { return m ~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/ }
+function ma_oct(m, i) { return ma_hx(substr(m, 3 * i + 1, 1)) * 16 + ma_hx(substr(m, 3 * i + 2, 1)) }
+function ma_h2(v) { return sprintf("%02x", v) }
+function ma_msg(t) { print "gt-be98-macalloc: " t > "/dev/stderr" }
+# address octet 5 = v, octets 0-4 of m
+function ma_o5(m, v) { return substr(m, 1, 15) ma_h2(v % 256) }
+function ma_moved(own, m, c) { ma_msg(own ": " m " is taken (" MA_OWN[m] "): allocated " c) }
+# an address that is what it is; "" if malformed
+function ma_fixed(own, m) {
+	m = tolower(m)
+	if (!ma_ok(m)) return ""
+	if ((m in MA_OWN) && MA_OWN[m] != own) ma_msg(own ": " m " is also " MA_OWN[m] " (a fixed address: not moved)")
+	else MA_OWN[m] = own
+	return m
+}
+# the j-th remap step of a single address (j = 1 .. 255)
+function ma_step(j) { if (j <= 3) return j * 64; j -= 3; return j + int((j - 1) / 63) }
+function ma_addr(own, m,    j, c, o5) {
+	m = tolower(m)
+	if (!ma_ok(m)) return ""
+	if (!(m in MA_OWN)) { MA_OWN[m] = own; return m }
+	o5 = ma_oct(m, 5)
+	for (j = 1; j <= 255; j++) {
+		c = ma_o5(m, o5 + ma_step(j))
+		if (!(c in MA_OWN)) { ma_moved(own, m, c); MA_OWN[c] = own; return c }
+	}
+	ma_msg(own ": no free address near " m)
+	return ""
+}
+# free: each of the 8 addresses unallocated or already own's (a radio's
+# block may hold that radio's own address)
+function ma_bfree(m, own,    s, b5, c) {
+	b5 = ma_oct(m, 5); b5 -= b5 % 8
+	for (s = 0; s < 8; s++) { c = ma_o5(m, b5 + s); if ((c in MA_OWN) && MA_OWN[c] != own) return 0 }
+	return 1
+}
+function ma_btake(own, m,    s, b5) {
+	b5 = ma_oct(m, 5); b5 -= b5 % 8
+	for (s = 0; s < 8; s++) MA_OWN[ma_o5(m, b5 + s)] = own
+}
+# the first address of m's block that another owner has (for the message)
+function ma_btaken(m, own,    s, b5, c) {
+	b5 = ma_oct(m, 5); b5 -= b5 % 8
+	for (s = 0; s < 8; s++) { c = ma_o5(m, b5 + s); if ((c in MA_OWN) && MA_OWN[c] != own) return c }
+	return m
+}
+# a block of 8; returns its address (m's octet-5 low bits kept) or ""
+function ma_block(own, m, pfx,    j, k0, p, c, b5) {
+	m = tolower(m)
+	if (!ma_ok(m)) return ""
+	if (ma_bfree(m, own)) { ma_btake(own, m); return m }
+	if (pfx) {
+		k0 = int((ma_oct(m, 0) - 96) / 8)
+		for (j = 1; j < 15; j++) {
+			p = 96 + ((k0 + j) % 15) * 8 + 2
+			c = ma_h2(p) substr(m, 3)
+			if (ma_bfree(c, own)) { ma_moved(own, ma_btaken(m, own), c); ma_btake(own, c); return c }
+		}
+	}
+	b5 = ma_oct(m, 5)
+	for (j = 1; j < 32; j++) {
+		c = ma_o5(m, b5 + 8 * j)
+		if (ma_bfree(c, own)) { ma_moved(own, ma_btaken(m, own), c); ma_btake(own, c); return c }
+	}
+	ma_msg(own ": no free block of 8 near " m)
+	return ""
+}
+# ---- end of the gt-be98-macalloc library ----
+AWK
+}
+
+case "${1:-}" in
+--awk) lib; exit 0 ;;
+'') ;;
+*) echo "usage: gt-be98-macalloc < REQUESTS | --awk" >&2; exit 2 ;;
+esac
+
+LC_ALL=C awk "$(lib)"'
+NF >= 3 && ($1 == "fixed" || $1 == "addr" || $1 == "block") {
+	if ($1 == "fixed") r = ma_fixed($2, $3)
+	else if ($1 == "addr") r = ma_addr($2, $3)
+	else r = ma_block($2, $3, $4 == "pfx")
+	print $2, (r == "" ? "-" : r)
+	next
+}
+NF { print "gt-be98-macalloc: line " NR " ignored: " $0 > "/dev/stderr" }'

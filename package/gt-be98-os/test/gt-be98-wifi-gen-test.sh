@@ -12,6 +12,8 @@
 # station config must parse with wpa_supplicant.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 G="$here/../src/sbin/gt-be98-wifi-gen"
 CONFCHECK=${1:-${HOSTAPD_CONFCHECK:-}}
 WPA_CONFCHECK=${WPA_CONFCHECK:-}
@@ -54,11 +56,23 @@ bssid_rules() {
 		function h(x) { return index("0123456789abcdef", tolower(x)) - 1 }
 		function byte(s) { return h(substr(s, 1, 1)) * 16 + h(substr(s, 2, 1)) }
 		{ base[$1] = $2 }
+		# is any of the 8 addresses of block (pfx, b5) a radio address or a
+		# BSSID of a radio other than d?
+		function taken(pfx, b5, d,    i, x) {
+			for (i = 0; i < 8; i++) {
+				x = pfx ":" sprintf("%02x", b5 + i)
+				for (r in bdev) if (bdev[r] == x) return 1
+				if ((x in bown) && bown[x] != d) return 1
+			}
+			return 0
+		}
 		END {
 			dev["2g"] = "bcawl3"; dev["5gl"] = "bcawl0"; dev["5gh"] = "bcawl1"; dev["6g"] = "bcawl2"
 			for (b in base) bdev[dev[b]] = base[b]
-			while ((getline l < plan) > 0) {
-				split(l, f, " "); if (f[1] != "bss") continue
+			while ((getline l < plan) > 0) { split(l, f, " "); if (f[1] == "bss") { L[++nl] = l; bown[f[7]] = f[2] } }
+			for (li = 1; li <= nl; li++) {
+				l = L[li]
+				split(l, f, " ")
 				m = bdev[f[2]]; a = f[7]; s = f[6]
 				split(m, mo, ":"); split(a, ao, ":")
 				if (s == 0) { if (a != m) print f[3] ":anchor!=radio"; continue }
@@ -66,7 +80,14 @@ bssid_rules() {
 				if (f[2] == "bcawl2") { if (ao[1] != mo[1]) print f[3] ":6g-octet0" }
 				else if (byte(ao[1]) % 4 != 2) print f[3] ":not-LA/unicast"
 				adj = (byte(mo[1]) == 96 && byte(mo[6]) % 15 == 0) ? 1 : 0
-				if (f[2] != "bcawl2" && byte(ao[1]) != (96 + ((byte(mo[6]) + adj) % 15) * 8) + 2) print f[3] ":octet0"
+				# [MAC-ALLOC] the stock prefix, or another stock LA prefix when
+				# the stock block holds a taken address (a radio address or a
+				# BSSID of another radio): a move must be justified
+				so = 96 + ((byte(mo[6]) + adj) % 15) * 8 + 2
+				if (f[2] != "bcawl2" && byte(ao[1]) != so) {
+					if ((byte(ao[1]) - 96) % 8 != 2 || byte(ao[1]) > 214) print f[3] ":octet0"
+					else if (!taken(sprintf("%02x", so) ":" mo[2] ":" mo[3] ":" mo[4] ":" mo[5], byte(mo[6]) - byte(mo[6]) % 8, f[2])) print f[3] ":octet0-moved-unjustified"
+				}
 				if (int(byte(ao[6]) / 8) != int(byte(mo[6]) / 8)) print f[3] ":block"
 				if (byte(ao[6]) % 8 != (byte(mo[6]) + s) % 8) print f[3] ":index"
 				if (byte(ao[6]) % 8 == byte(mo[6]) % 8) print f[3] ":anchor-index"
@@ -364,11 +385,17 @@ M="2g=60:00:00:00:00:00 5gl=02:00:00:00:00:01 5gh=6a:00:00:00:00:05 6g=02:00:00:
 for i in 1 2 3 4; do net $((200 + i)) "c$i" sae "password$i" "2g 5gl 5gh 6g" $((200 + i)); done > "$T/s4c"
 rm -f "$T/slots"; gen "$T/s4c" -C 4; check "colliding bases, 4 networks: accepted" 0 $?
 bssid_rules "colliding bases"
-check "collisions were avoided, not ignored" "yes" "$(plan_bss | awk '$1 ~ /^bcawl0-/ && $4 != $2 { x = 1 } END { print x ? "yes" : "no" }')"
+# [MAC-ALLOC] avoided by moving the blocks (gt-be98-macalloc), not by
+# sharing one: 2g's stock block 6a:..:00-07 holds 5gh's own address -> the
+# next prefix 72; 5gl's (also 6a) -> 7a (72 is 2g's now); 5gh keeps its own
+check "collisions were avoided by moving the blocks (2g 72, 5gl 7a, 5gh stock)" "72 7a" \
+	"$(bssid_of bcawl3-1 | cut -c1-2) $(bssid_of bcawl0-1 | cut -c1-2)"
+check "the moves were reported" "2" "$(grep -c 'gt-be98-macalloc: radio \(2g\|5gl\): .* is taken' "$T/err")"
 conf_ok "colliding bases"
 for i in 1 2 3 4 5 6 7 8; do net $((200 + i)) "c$i" sae "password$i" "2g 5gl 5gh 6g" $((200 + i)); done > "$T/s8c"
 rm -f "$T/slots"; gen "$T/s8c" -C 8
-check "colliding bases, 8 networks: refused (7 free BSSIDs in the shared block)" "1 yes" "$? $(grep -q 'no free BSSID' "$T/err" && echo yes || echo no)"
+check "colliding bases, 8 networks: accepted (each radio a block of its own)" "0 no" "$? $(grep -q 'no free BSSID' "$T/err" && echo yes || echo no)"
+bssid_rules "colliding bases, 8 networks"
 M="2g=00:00:5e:00:53:a0 5gl=00:00:5e:00:53:a4 5gh=00:00:5e:00:53:a8 6g=00:00:5e:00:53:ac"
 
 # ---- 9. Enterprise (802.1X, external RADIUS): RFC 5737/3849 addresses ----
