@@ -268,6 +268,18 @@ L up wifi brwifi71 rnr0 70; check "a bridge made after the link: bh0.70 (bhvid=0
 # a second link: bh1
 port bcawl0-1.sta2
 L trunk-add bcawl0-1.sta2 > "$T/out"; check "a second link: bh1, bh1.33 in brwifi31" "bh1 brwifi31 brwifi31" "$(cat "$T/out") $(master bh1.33) $(master bh0.33)"
+# [BH-CARRY] the root's carry= list: only the listed backhaul VIDs cross (12-09: the
+# GT-BE98 flooded its home VLAN 921 and 3986..3991 onto a leaf that wanted 10, 20, 50)
+L trunk-add bcawl0-1.sta2 - 33 > /dev/null; check "carry 33 (same link again): bh1.33 kept, bh1.444 removed" "brwifi31 no" "$(master bh1.33) $(ex bh1.444)"
+check "... the record keeps the list" "carry 33" "$(grep '^carry' "$T/run/gt-be98-l2/trunks/bh1")"
+L trunk-add bcawl0-1.sta2 - 33,444 > /dev/null; check "carry 33,444: bh1.444 back in brwifi41" "brwifi31 brwifi41" "$(master bh1.33) $(master bh1.444)"
+L trunk-add bcawl0-1.sta2 - all > /dev/null; check "control: carry all: both carried" "brwifi31 brwifi41" "$(master bh1.33) $(master bh1.444)"
+L trunk-add bcawl0-1.sta2 - 444 > /dev/null; L up wifi brwifi55 rnr0 55
+check "a bridge that comes up later (VID 55, not listed): not carried on bh1; bh0 (no list) carries it" "no brwifi55" "$(ex bh1.55) $(master bh0.55)"
+L trunk-add bcawl0-1.sta2 - 33,,4 > /dev/null; check "a malformed list refused (rc 1), the record unchanged" "1 carry 444" "$? $(grep '^carry' "$T/run/gt-be98-l2/trunks/bh1")"
+L trunk-add bcawl0-1.sta2 - 5000 > /dev/null; check "a VID out of range refused" 1 $?
+L down wifi brwifi55; L trunk-add bcawl0-1.sta2 > /dev/null
+check "trunk-add without a list = all (as before)" "brwifi31 brwifi41 carry all" "$(master bh1.33) $(master bh1.444) $(grep '^carry' "$T/run/gt-be98-l2/trunks/bh1")"
 # the leaf's bridges (uplink bhs) never get a downlink: no loop on a box
 port bcawl1
 L up wifi brwifi131 bhs 33; check "up on bhs without an uplink: refused" 1 $?

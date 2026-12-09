@@ -696,6 +696,12 @@
 #                                   address (the only station admitted;
 #                                   gt-be98-mesh and netguard give no trunk
 #                                   to any other)
+#     carry=V[,V...]                [BH-CARRY 12-09] the backhaul VIDs the
+#                                   leaf gets (a network's vlan=, or the
+#                                   bhvid= of a gateway network), 1..4094,
+#                                   each once. The other networks' bridges
+#                                   never reach the backhaul (gt-be98-l2
+#                                   trunk-add). Default: every network
 #
 # Schedules (radio= and network= blocks): WINDOWS is 1-32 windows
 # separated by blanks or commas, each DAYS@HH:MM-HH:MM in local time; DAYS
@@ -783,7 +789,7 @@
 #   carry <vid> <bridge>                       (a carry= VID of a live leaf station
 #                                               that no rendered vlan= network carries:
 #                                               a bridge with no BSS on bhs.<vid>)
-#   backhaul <band> <dev> <ifname> <bssid>     (the backhaul= BSS, on a live radio;
+#   backhaul <band> <dev> <ifname> <bssid> <carry: carry= or all>     (the backhaul= BSS, on a live radio;
 #                                               its bss line has bridge -; its leaf in
 #                                               OUTDIR/accept-<ifname>)
 #   monitor <band> <dev> <MHz> <width> <centre MHz>   (monitor=1 radios)
@@ -1462,7 +1468,7 @@ k == "network" {
 k == "backhaul" {
 	if (!validband(v) || v == "5gh") { err("line " FNR ": backhaul 2g|5gl|6g (5gh: every channel is DFS)"); cur = "x"; next }
 	if (bhi) { err("backhaul " v ": one backhaul= block only (backhaul " bhband " is listed)"); cur = "x"; next }
-	newnet(BHID); cur = "b"; bhi = ci; bhband = v; bhen = 1; nbhleaf = 0
+	newnet(BHID); cur = "b"; bhi = ci; bhband = v; bhen = 1; nbhleaf = 0; bhcarry = ""
 	bh[ci] = 1; hid[ci] = 1; sec[ci] = "sae"; nb[ci] = 1; hasb[ci, v] = 1
 	next
 }
@@ -1518,6 +1524,8 @@ cur == "b" {
 		else { bhleafseen[v] = 1; bhleaf[++nbhleaf] = v }
 	}
 	else if (k == "leaf") nerrf(bhi, "backhaul " bhband ": leaf=" v ": a unicast MAC address")
+	# [BH-CARRY] the backhaul VIDs the leaf gets
+	else if (k == "carry") bhcarry = v
 	else nerrf(bhi, "backhaul " bhband ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -1632,6 +1640,16 @@ END {
 			if (nsta && sttrunk) nerrf(i, tag ": a backhaul= block and a station trunk=1 exclude each other (the box is the mesh root or a leaf: a chain of leaves is not offered)")
 			else if (nsta && stenab && (bhband in storder)) nerrf(i, tag ": the radio of the station= " (bhband == stprim ? "" : "fallback= band ") "(the backhaul BSS needs a radio of its own)")
 			if (nbhleaf != 1) nerrf(i, tag ": leaf=<the leaf station address> is required (one leaf per backhaul BSS)")
+			# [BH-CARRY] carry=: VIDs 1..4094, each once
+			if (bhcarry != "") {
+				split("", bcseen); nc = split(bhcarry, ct, ",")
+				for (j = 1; j <= nc; j++) {
+					if (ct[j] !~ /^[1-9][0-9]*$/ || ct[j] + 0 > 4094) { nerrf(i, tag ": carry=" bhcarry " refused (VLAN ids 1..4094, comma-separated)"); break }
+					if ((ct[j] + 0) in bcseen) { nerrf(i, tag ": carry=" bhcarry ": VLAN " ct[j] " listed twice"); break }
+					bcseen[ct[j] + 0] = 1
+				}
+				if (j > nc && bhpvid != "" && !((bhpvid + 0) in bcseen)) nerrf(i, tag ": primary_vid=" bhpvid " is not in carry=" bhcarry)
+			}
 			continue
 		}
 		s = sec[i]
@@ -2468,7 +2486,7 @@ END {
 		if (mlk[i] || mlph[i]) continue
 		if (bh[i]) {
 			for (k = 0; k < cap; k++) if (used[bhband, k] == i) break
-			print "backhaul " bhband " " dev[bhband] " " (k == 0 ? dev[bhband] : dev[bhband] "-" k) " " bssid(bhband, mi[bhband, net[i]]) > plan
+			print "backhaul " bhband " " dev[bhband] " " (k == 0 ? dev[bhband] : dev[bhband] "-" k) " " bssid(bhband, mi[bhband, net[i]]) " " (bhcarry != "" ? bhcarry : "all") > plan
 			continue
 		}
 		if (rep[i]) print "repeated " net[i] " brwifi" net[i] " " iso[i] > plan
@@ -2589,7 +2607,7 @@ while read -r t a b c d e f g h; do
 	mld)	echo "$t $a $b $c $d $e" >> "$OUT/plan" ;;
 	net|routed) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	repeated|repeater) echo "$t $a $b $c" >> "$OUT/plan" ;;
-	backhaul) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
+	backhaul) echo "$t $a $b $c $d $e" >> "$OUT/plan" ;;	# [BH-CARRY]
 	bhtrunk|bhmgmt|carry|staband) echo "$t $a $b" >> "$OUT/plan" ;;
 	station) # station <band> <dev> <conf> <first AP ifname or ->
 		echo "station $a $b $c $(sum "$c") $d" >> "$OUT/plan" ;;
