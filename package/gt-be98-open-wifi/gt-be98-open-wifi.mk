@@ -107,7 +107,7 @@
 # om-rtbe86u-2026-12-08 f489723e: fb0f4b51 + the firmware data-layout check scans every 0x1000 shift in +-0x8000 and
 #  refuses a majority anchor match at any non-zero shift (GT-BE19000 +0x3000, GT-BE98 Pro +0x4000, GT-BE19000AI +0x7000
 #  used to load unverified); host self-test on ten real images + mutants in G6. Gates GREEN vs fb0f4b51. No param.
-GT_BE98_OPEN_WIFI_VERSION = f489723ed93c566215f6f4a86abef86ac3abd2a6
+GT_BE98_OPEN_WIFI_VERSION = 74b1afded5ae4b04c6f22df87b131c1a7050c795
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
