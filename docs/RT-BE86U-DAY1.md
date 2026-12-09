@@ -258,7 +258,7 @@ Copy the kit (`docs/FLASHING.md` step 2), then:
 
 ```sh
 cd /tmp/gtb
-/bin/busybox sh ./gt-be98-flash.sh status            # booted slot 2, committed 2, reset_reason 34,
+/bin/busybox sh ./gt-be98-flash.sh status            # booted slot 2, committed 2, reset_reason 34 (39444 prints "3434": the previous byte above),
                                                      # board id: RT-BE86U (this kit: RT-BE86U)
 R=$(sed -n 's/  rootfs.squashfs$//p' IMAGES.sha256); I=$(sed -n 's/  ml-bootfs.itb$//p' IMAGES.sha256)
 /bin/busybox sh ./gt-be98-flash.sh flash --check rootfs.squashfs $R ml-bootfs.itb $I

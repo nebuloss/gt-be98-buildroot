@@ -64,7 +64,19 @@ booted_slot() {
 	esac
 }
 committed() { bcm_bootstate 2>/dev/null | grep -om1 'committed [0-9]' | sed 's/.* //'; }
-rreason() { cat "$R/proc/bootstate/reset_reason" 2>/dev/null || echo unknown; }
+# reset_reason: the GT-BE98's stock prints the reason byte alone ("34"); the RT-BE86U's 39444
+# prints the previous boot's byte above it ("3434", "134" after an update's one-shot; its
+# old_reset_reason = the upper byte). Both are hex: the reason is the low byte. Any other shape
+# (e.g. "ffffffff" after a power-on) is kept as read, so it is refused below.
+rraw() { cat "$R/proc/bootstate/reset_reason" 2>/dev/null || echo unknown; }
+rreason() {
+	_r=$(rraw)
+	case "$_r" in
+	'' | *[!0-9a-fA-F]*) echo "$_r" ;;
+	? | ?? | ??? | ????) printf '%x\n' "$(( 0x$_r & 0xff ))" ;;
+	*) echo "$_r" ;;
+	esac
+}
 hex32() { printf '0x%08X' "$(( $1 & 0xFFFFFFFF ))"; }
 markers() { for f in /data/open_enet /data/.trial-armed; do [ ! -e "$R$f" ] || echo "$f"; done; }
 
@@ -105,7 +117,7 @@ cmd_status() {
 	if is_stock; then
 		echo "running: stock firmware $(uname -r), booted slot $(booted_slot)"
 		bcm_bootstate 2>/dev/null | grep -iE 'commit|valid|seq|boot' || echo "bcm_bootstate: no output"
-		echo "reset_reason: $(rreason) (34 = normal; 1 = one-shot boot of slot 1 armed)"
+		echo "reset_reason: $(rreason) (read $(rraw); 34 = normal; 1 = one-shot boot of slot 1 armed)"
 		echo "board id: $(box_board) (this kit: $(kit_board))"
 	else
 		echo "running: not the stock firmware ($(uname -r)); on the mainline OS, 'reboot' returns to stock"

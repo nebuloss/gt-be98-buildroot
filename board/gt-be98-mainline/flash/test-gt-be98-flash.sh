@@ -29,7 +29,8 @@ if [ $# = 0 ]; then
 	echo "committed $(cat "$F/committed") valid 1,2 seq 50,51"
 	exit 0
 fi
-[ "$1" = 3 ] && [ ! -e "$F/bootstate-noop" ] && echo 1 > "$F/proc/bootstate/reset_reason"
+# the RT-BE86U's 39444 keeps the previous reason byte above the current one ("3434" -> "3401")
+[ "$1" = 3 ] && [ ! -e "$F/bootstate-noop" ] && { if [ -e "$F/bootstate-86u" ]; then echo 3401; else echo 1; fi; } > "$F/proc/bootstate/reset_reason"
 exit 0
 EOF
 cat > "$B/devmem" <<'EOF'
@@ -238,6 +239,16 @@ reflashed; run boot-usage 2 "boot [--check]" -- boot --bogus
 reflashed; boardid RT-BE86U; run boot-board-mismatch 1 "this kit is for the GT-BE98" -- boot
 check boot-board-mismatch-no-arm rr_is 34
 reflashed; boardid RT-BE86U; run86 boot-board-86u-check-ok 0 "preconditions OK" -- boot --check
+# the RT-BE86U's reset_reason format (39444: previous reason byte above the current one)
+rr_raw() { [ "$(cat "$F/proc/bootstate/reset_reason")" = "$1" ]; }
+reflashed; boardid RT-BE86U; echo 3434 > "$F/proc/bootstate/reset_reason"; : > "$F/bootstate-86u"; run86 boot-86u-3434-ok 0 "BOOT-ARMED" -- boot
+check boot-86u-3434-armed rr_raw 3401
+reflashed; boardid RT-BE86U; echo 134 > "$F/proc/bootstate/reset_reason"; run86 boot-86u-134-check-ok 0 "preconditions OK" -- boot --check
+reflashed; boardid RT-BE86U; echo 3401 > "$F/proc/bootstate/reset_reason"; run86 boot-86u-already-armed 1 "already armed" -- boot
+reflashed; boardid RT-BE86U; echo 3400 > "$F/proc/bootstate/reset_reason"; run86 boot-86u-reason-0 1 "expected 34" -- boot
+check boot-86u-reason-0-no-arm rr_raw 3400
+reflashed; boardid RT-BE86U; echo 13434 > "$F/proc/bootstate/reset_reason"; run86 boot-86u-5-digits 1 "expected 34" -- boot
+reflashed; boardid RT-BE86U; echo 34zz > "$F/proc/bootstate/reset_reason"; run86 boot-86u-not-hex 1 "expected 34" -- boot
 
 echo "FLASH-TEST: $([ $fail = 0 ] && echo PASS || echo FAIL) $pass/$((pass + fail))$([ $skip = 0 ] || echo ", $skip skipped") (shell: $SH)"
 [ $fail = 0 ]
