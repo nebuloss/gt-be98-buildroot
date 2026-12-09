@@ -334,6 +334,33 @@ GT_BE98_NOW=2000 run up bcawl0 "$T/sta.conf" fb2; printf 'wpa_state=SCANNING\n' 
 GT_BE98_NOW=2061 run fbcheck bcawl0 "$T/sta.conf" fb2
 check "multiap not joined in 60 s: fallen back (the bridged join did not complete)" "fallen yes" \
 	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $(grep -q 'did not complete' "$S/bcawl0.fb" && echo yes || echo no)"
+# [STA-TRUNK-RELOAD] the RT-BE86U leaf, 12-09: a reload restarted wpa_supplicant on a
+# link bridged for 40 min; the monitor saw no supplicant, the trial was from the first
+# join (stale) -> fallen at once -> rejoined WITHOUT multi_ap_backhaul_sta -> SCANNING
+run down bcawl0; rm -f "$T/net/bcawl0/master"; printf 'wpa_state=COMPLETED\n' > "$T/wpa-state-bcawl0"
+GT_BE98_NOW=3000 run up bcawl0 "$T/sta.conf" fb3; GT_BE98_NOW=3010 run fbcheck bcawl0 "$T/sta.conf" fb3
+check "reload repro: multiap joined -> bridged" "bridged" "$(sed -n 's/^state //p' "$S/bcawl0.fb")"
+printf 'wpa_state=SCANNING\n' > "$T/wpa-state-bcawl0"
+GT_BE98_NOW=5400 run fbcheck bcawl0 "$T/sta.conf" fb3
+check "reload repro: bridged, then not associated 40 min after the first trial: a NEW trial, not fallen" "bridging 5400 no" \
+	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $(sed -n 's/^trial //p' "$S/bcawl0.fb") $([ -f "$S/bcawl0.3addr.conf" ] && echo yes || echo no)"
+GT_BE98_NOW=5430 run fbcheck bcawl0 "$T/sta.conf" fb3
+check "... and within the wait: still bridging" "bridging" "$(sed -n 's/^state //p' "$S/bcawl0.fb")"
+# a supplicant restart (reload) while bridging with a stale trial: the join is a new trial
+fb_stale() { printf 'state bridging\ntrial 100\n' > "$S/bcawl0.fb"; }
+fb_stale; GT_BE98_NOW=6000 run down bcawl0; fb_stale; GT_BE98_NOW=6000 run up bcawl0 "$T/sta.conf" fb4
+printf 'wpa_state=SCANNING\n' > "$T/wpa-state-bcawl0"
+check "a (re)started supplicant: the trial restarts at the join (6000, not 100)" "6000" "$(sed -n 's/^trial //p' "$S/bcawl0.fb")"
+GT_BE98_NOW=6030 run fbcheck bcawl0 "$T/sta.conf" fb4
+check "... 30 s later, not joined yet: still bridging (no 3-address conf)" "bridging no" \
+	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $([ -f "$S/bcawl0.3addr.conf" ] && echo yes || echo no)"
+# a mesh leaf's trunk (plan bhtrunk): never falls back, however long the join takes
+printf 'repeater bcawl0 multiap -\nbhtrunk bcawl0 80,10\n' > "$P"
+GT_BE98_NOW=7000 run fbcheck bcawl0 "$T/sta.conf" fb4
+GT_BE98_NOW=9000 run fbcheck bcawl0 "$T/sta.conf" fb4
+check "trunk station (bhtrunk), not joined for 3000 s: never fallen, Multi-AP conf kept" "bridging no" \
+	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $([ -f "$S/bcawl0.3addr.conf" ] && echo yes || echo no)"
+echo 'repeater bcawl0 multiap brwifi100007' > "$P"
 run down bcawl0
 check "down: the fallback state, the unbridged line and the hold cleared" "no no no" \
 	"$([ -f "$S/bcawl0.fb" ] && echo yes || echo no) $([ -e "$U" ] && echo yes || echo no) $([ -e "$HOLD" ] && echo yes || echo no)"
