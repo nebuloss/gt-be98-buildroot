@@ -60,6 +60,13 @@
 #       with the LA bit, low 3 bits 0) so 6 GHz carries 8 BSSes. Default 0:
 #       open-wifi's driver does not set bsscfg 0's address yet (its MBSS MAC
 #       set skips bsscfg 0), so the anchor is always the radio's own address
+#   -E  the addresses other interfaces have (gt-be98-macaddr --claims: "OWNER
+#       MAC" per line, the Runner ports): no BSSID takes one. [MAC-ALLOC] The
+#       radios' BSS blocks are allocated by gt-be98-macalloc (the OS's one
+#       allocator of derived addresses), after these, the radio addresses and
+#       the bssid.<band>= ones: a block that holds a taken address moves (2.4/5
+#       GHz: the next stock LA prefix; the 6 GHz LA block of -K: the next block
+#       of 8), the same way every time
 #   -N  dry run: the slot file is not rewritten (OUTDIR/slots.new is)
 #   -S  skip a network that fails its OWN checks (ssid, security,
 #       passphrase, RADIUS, bands, vlan=/routed=/repeated=, bssid, an
@@ -901,17 +908,23 @@ features() {
 	echo "feature kv $KV"
 	echo "feature steer $KV"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:Y:W o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:Y:WE: o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; Y) STABAND=$OPTARG ;; W) STAMLO=1 ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; Y) STABAND=$OPTARG ;; W) STAMLO=1 ;; E) EXTF=$OPTARG ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
+# [MAC-ALLOC] the allocator library (gt-be98-macalloc --awk), beside this script
+MACALLOC=${GT_BE98_MACALLOC:-$(dirname "$0")/gt-be98-macalloc}
+[ -r "$MACALLOC" ] || MACALLOC=$(command -v gt-be98-macalloc) || { echo "gt-be98-wifi-gen: gt-be98-macalloc not found" >&2; exit 1; }
+MALIB=$(sh "$MACALLOC" --awk) || exit 1
+EXTF=${EXTF:-}
+[ -n "$EXTF" ] && [ -r "$EXTF" ] && [ -f "$EXTF" ] || EXTF=
 [ -n "$NETS" ] && [ -n "$OUT" ] || usage
 [ -f "$NETS" ] || { echo "gt-be98-wifi-gen: $NETS: no such file" >&2; exit 1; }
 case "$NOW" in
@@ -952,7 +965,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" -v stamlo="$STAMLO" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v livelist="$LIVE" -v mldold="$MLDOLD" -v staband="$STABAND" -v stamlo="$STAMLO" -v extf="$EXTF" "$MALIB"'
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -2034,10 +2047,22 @@ END {
 	if (nerr) exit 1
 
 	# ---- the address block in force per radio (header: anc, blk, aix) ----
+	# [MAC-ALLOC] the fixed addresses first (other interfaces, the radios,
+	# the bssid.<band>= ones), then the blocks of each radio (gt-be98-macalloc)
+	if (extf != "") while ((getline xl < extf) > 0) {
+		if (split(xl, xf, " ") >= 2 && ma_fixed(xf[1], xf[2]) != "") owner[tolower(xf[2])] = xf[1]
+	}
+	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (b in bmac) ma_fixed("radio " b, bmac[b]) }
+	for (a in cseen) ma_fixed(cseen[a], a)
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
 		if (!(b in bmac)) continue
 		anc[b] = bmac[b]; blk[b] = defblk(b); aix[b] = lastbyte(bmac[b]) % 8
+		if (b != "6g") {
+			x = ma_block("radio " b, blk[b], 1)
+			if (x != "") blk[b] = x
+			else warn("radio " b ": no free address block for its secondaries near " blk[b])
+		}
 		if (!live[b]) continue
 		i0 = used[b, 0]
 		# 6 GHz with -K: an LA block of its own for the anchor (8 BSSes)
@@ -2045,14 +2070,9 @@ END {
 			parsemac(bmac[b], tmo)
 			if (int(tmo[0] / 2) % 2 == 0) {
 				cand = hex2(tmo[0] + 2) substr(bmac[b], 3, 12) ":" hex2(tmo[5] - tmo[5] % 8)
-				ok6 = 1
-				for (s = 0; s <= 7; s++) {
-					x = substr(cand, 1, 15) hex2(tmo[5] - tmo[5] % 8 + s)
-					for (bj = 1; bj <= nbands; bj++) if ((BANDS[bj] in bmac) && bmac[BANDS[bj]] == x) ok6 = 0
-					if (x in cseen) ok6 = 0
-				}
-				if (ok6) { anc[b] = cand; blk[b] = cand; aix[b] = 0 }
-				else warn("radio 6g: the locally administered block of " cand " holds an address in use: the anchor stays the radio address")
+				x = ma_block("radio " b, cand, 0)
+				if (x != "") { anc[b] = x; blk[b] = x; aix[b] = 0 }
+				else warn("radio 6g: no free locally administered block near " cand ": the anchor stays the radio address")
 			}
 		}
 		# a custom anchor (slot 0)

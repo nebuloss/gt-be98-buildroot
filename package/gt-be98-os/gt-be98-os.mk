@@ -29,7 +29,7 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/devmem $(TARGET_DIR)/usr/sbin/devmem
 	$(INSTALL) -D -m 0755 $(@D)/nandtool $(TARGET_DIR)/usr/sbin/gt-be98-nandtool
 	for f in gt-be98-postcode gt-be98-health gt-be98-wdtd gt-be98-status \
-		gt-be98-macaddr gt-be98-netguard gt-be98-save gt-be98-nandcheck \
+		gt-be98-macaddr gt-be98-macalloc gt-be98-netguard gt-be98-save gt-be98-nandcheck \
 		gt-be98-nandpage gt-be98-autosave gt-be98-wifi-gen gt-be98-wifi-sched \
 		gt-be98-leds gt-be98-wifi-sta gt-be98-wifi-reprobe gt-be98-wan \
 		gt-be98-wps gt-be98-wifi-steer gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \

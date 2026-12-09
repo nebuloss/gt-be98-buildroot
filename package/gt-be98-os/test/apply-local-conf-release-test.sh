@@ -7,6 +7,8 @@
 # release result is checked with board/gt-be98-mainline/release-check.sh.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 A=$here/../apply-local-conf.sh
 RC=$here/../../../board/gt-be98-mainline/release-check.sh
 T=$(mktemp -d)

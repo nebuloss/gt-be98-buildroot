@@ -18,6 +18,8 @@
 # on the commands the service sends.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 T=$(mktemp -d)
 trap 'for f in $(find "$T" -name "*.pid"); do kill "$(cat "$f")" 2>/dev/null; done; kill $(fakes pids) 2>/dev/null; rm -rf "$T"' EXIT
 # the fake daemons/hostapd still running, from /proc (never from a pid
@@ -358,6 +360,13 @@ for p in 0 1 2 3; do combo phy$p 8; done
 for i in 1 2 3 4 5; do net $((60 + i)) "m$i" sae "password$i" 2g $((60 + i)); done > "$T/nets"
 WIFI_MAX_BSS=; apply
 check "5 networks on one radio, driver cap 8: rc 0, 5 BSSes" "0 5" "$rc $(awk '$1 == "bss" && $2 == "bcawl3"' "$G/plan" | wc -l | tr -d ' ')"
+# [MAC-ALLOC] the Runner ports' addresses reach the generator (-E): a port
+# holding b2:..:a1 (the 2.4 GHz radio's first stock secondary, prefix b2)
+# moves that radio's block to the next stock LA prefix (ba)
+printf '#!/bin/sh\n[ "$1" = --claims ] && echo "rnr4 b2:00:5e:00:53:a1"\n' > "$T/bin/macaddr-stub"; chmod +x "$T/bin/macaddr-stub"
+MACADDR_TOOL=$T/bin/macaddr-stub; WIFI_MAX_BSS=; apply; MACADDR_TOOL=$T/bin/absent
+check "MAC-ALLOC: the ports' addresses passed (-E): rc 0, claims kept, b2:..:a1 unused, the block moved to ba" "0 rnr4 b2:00:5e:00:53:a1 0 ba:00:5e:00:53:a1" \
+	"$rc $(cat "$T/run/gt-be98-wifi/addr-claims") $(awk '$1 == "bss" && $7 == "b2:00:5e:00:53:a1"' "$G/plan" | wc -l | tr -d ' ') $(awk '$1 == "bss" && $2 == "bcawl3" && $6 == 1 { print $7 }' "$G/plan")"
 rm -f "$T"/iw-phy*
 apply
 check "5 networks on one radio, no cap advertised (4): refused" "1" "$rc"
