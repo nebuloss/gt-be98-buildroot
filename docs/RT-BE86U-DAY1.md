@@ -609,15 +609,23 @@ Settings that must survive: the build's `BRIDGE_*` keys (section 11).
 refused for this board until its layout and its `/jffs` volume are read on
 the box (post-image.sh).
 
-The NAND node: `loader` 0..2 MiB and `image` from 2 MiB, 1022 MiB long
-(stock's `env_NAND_2M_RT-BE86U.conf`: `IMAGE=NAND:2M,1024M`, no crashlog
-partition): the kernel cuts it to the chip's end ("size truncated", a
-warning in dmesg, expected). The UBI volume ids and names (metadata 1/2,
-`bootfs1` 3, `rootfs1` 4, `bootfs2` 5, `rootfs2` 6) are SDK constants
-(`bca_sdk.h`), the GT-BE98's. The LEB size is not known before the box:
-the image's `UBI_VID_OFFSET=2048` and the helper's LEB check (126976) both
-assume a 2 KiB-page chip, and the helper refuses any other LEB size
-(step 5): on such a unit stop and report `ubinfo -a`.
+The NAND node, **as measured on the unit** (2026-12-09, stock 39125; the
+earlier text took stock's env file, `IMAGE=NAND:2M,1024M`, which the unit
+does not run): a 256 MiB chip (2 KiB pages, 128 KiB blocks, BCH-8, no bad
+block), stock's `mtdparts=brcmnand.0:2097152(loader),264241152@2097152(image),524288@266338304(crashlog)`.
+The image's node is the same three partitions, all read-only: `loader`
+0..2 MiB, `image` 0x200000+0xfc00000 (2016 PEBs, the UBI device), `crashlog`
+0xfe00000+0x80000 (outside UBI, never written). post-image checks both
+`reg`s in the built dtb. The UBI volume ids and names (metadata 1/2,
+`bootfs1` 3, `rootfs1` 4, `bootfs2` 5, `rootfs2` 6, plus `data` 10,
+`defaults` 11, `jffs2` 13) are the SDK's. LEB 126976 (VID header offset
+2048, measured), which the image's `UBI_VID_OFFSET=2048` and the helper's
+LEB check assume. LEB budget on stock 39125: 2016 PEBs, 1875 reserved (40
+of them for bad blocks), 141 free; slot 1 = vol 3 104 LEBs + vol 4 480. The
+helper sets vol 4 to 265 LEBs (frees 215) and grows vol 3 to the FIT's
+size (a 16.2 MB FIT = 128 LEBs, +24): the plan needs no free LEB beyond
+what it frees. The FIT itself stays under the loader's limit (256 LEBs,
+section 13 round 3).
 
 The flash kit (`build-flash-kit.sh`) now carries a static `devmem` (the
 OS's own, which refuses any change of bits [23:0] of the boot-state

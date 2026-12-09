@@ -77,22 +77,21 @@ case "$ROOTFS_URL" in *[!A-Za-z0-9:/._~%+@-]*) die "ROOTFS_URL: unexpected chara
 # stock FIT configurations that boot it (mkbootfs.py --board)
 case "$BOARD" in
 GT-BE98)
-	BOARD_DTS=gt-be98-mlboot.dts MPM_SIZE=0x10000000 MKBOOTFS_BOARD=
+	BOARD_DTS=gt-be98-mlboot.dts MPM_SIZE=0x10000000 MKBOOTFS_BOARD= NAND_CRASHLOG=
 	# stock mtdparts: 2097152(loader),265289728@2097152(image), crashlog after
 	NAND_IMAGE_SIZE=0xfd00000 ;;
 RT-BE86U)
 	# 1 GiB: stock's own MPM buffer pool (dt_reserved_bufmem, 128 MB)
 	BOARD_DTS=rt-be86u-mlboot.dts MPM_SIZE=0x8000000 MKBOOTFS_BOARD="--board RT-BE86U"
-	# NAND: its stock env (env_NAND_2M_RT-BE86U.conf) has IMAGE=NAND:2M,1024M
-	# and no crashlog partition: "image" runs from 2 MiB to the end of the
-	# chip (whose size is not known before the box: the 1022 MiB partition
-	# is cut to the device by the MTD core, "size truncated"). UBI volume
-	# ids/names are SDK constants, as on the GT-BE98; its LEB size (126976
-	# on a 2 KiB-page chip, which UBI_VID_OFFSET=2048 assumes) is read on the
-	# box first: gt-be98-flash.sh refuses any other, so a slot-1 rootfs only
-	# exists where it holds. Read-only only (NAND=ro): no NAND write until
-	# the layout and its /jffs are read on the board (docs/RT-BE86U-DAY1.md)
-	NAND_IMAGE_SIZE=0x3fe00000
+	# NAND, as measured on the unit (2026-12-09, stock 39125): a 256 MiB chip
+	# (2 KiB pages, 128 KiB blocks), stock's mtdparts =
+	# 2097152(loader),264241152@2097152(image),524288@266338304(crashlog).
+	# The env file's IMAGE=NAND:2M,1024M is NOT what the unit runs. UBI volume
+	# ids/names are SDK constants, as on the GT-BE98; LEB 126976 (measured),
+	# which UBI_VID_OFFSET=2048 and gt-be98-flash.sh's check assume.
+	# Read-only only (NAND=ro): no NAND write until its /jffs is read on the
+	# board (docs/RT-BE86U-DAY1.md)
+	NAND_IMAGE_SIZE=0xfc00000 NAND_CRASHLOG=0xfe00000
 	[ "$NAND" != rw-jffs ] || die "BOARD=RT-BE86U: NAND=rw-jffs refused until its flash layout and /jffs are read on the board (NAND=ro or off; docs/RT-BE86U-DAY1.md)"
 	;;
 *) die "unknown board '$BOARD'" ;;
@@ -219,6 +218,14 @@ cat >> "$D/gt-be98-os.dts" <<'EOF'
 			read-only;
 #endif
 		};
+#ifdef ML_NAND_CRASHLOG
+		/* stock's crashlog (RT-BE86U): its own partition, never in UBI's */
+		partition@ML_NAND_CRASHLOG_AT {
+			label = "crashlog";
+			reg = <ML_NAND_CRASHLOG 0x80000>;
+			read-only;
+		};
+#endif
 	};
 };
 #endif
@@ -244,7 +251,7 @@ BUILD_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(sha256sum "$B/Image.lzo" | cut -c1-12)-$N
 mkdtb() {	# [initrd start, initrd end]
 	set -- ${1:+-DML_INITRD_START=$1 -DML_INITRD_END=$2} "-DML_BUILD_ID=\"$BUILD_ID\""
 	case "$NAND" in
-	ro) set -- "$@" -DML_NAND_RO -DML_NAND_IMAGE_SIZE=$NAND_IMAGE_SIZE ;;
+	ro) set -- "$@" -DML_NAND_RO -DML_NAND_IMAGE_SIZE=$NAND_IMAGE_SIZE ${NAND_CRASHLOG:+-DML_NAND_CRASHLOG=$NAND_CRASHLOG -DML_NAND_CRASHLOG_AT=${NAND_CRASHLOG#0x}} ;;
 	rw-jffs) set -- "$@" -DML_NAND_RO -DML_NAND_RW_JFFS -DML_NAND_IMAGE_SIZE=$NAND_IMAGE_SIZE ;;
 	esac
 	cpp -nostdinc -undef -D__DTS__ -DML_USB -DML_PCIE -DML_PCIE_ALL \
@@ -325,6 +332,7 @@ if [ "$NAND" != off ]; then
 	esac
 	grep -q 'brcm,nand-ecc-use-strap' "$D/gt-be98-os.dtb.dts" || die "NAND node missing"
 	grep -q "reg = <0x200000 $NAND_IMAGE_SIZE>;" "$D/gt-be98-os.dtb.dts" || die "NAND \"image\" partition is not 0x200000+$NAND_IMAGE_SIZE ($BOARD)"
+	[ -z "$NAND_CRASHLOG" ] || grep -q "reg = <$NAND_CRASHLOG 0x80000>;" "$D/gt-be98-os.dtb.dts" || die "NAND \"crashlog\" partition is not $NAND_CRASHLOG+0x80000 ($BOARD)"
 fi
 
 # minimal squashfs for slot 1's rootfs volume (vol 4): U-Boot only checks
