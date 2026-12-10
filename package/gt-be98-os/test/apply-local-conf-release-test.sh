@@ -136,5 +136,32 @@ done
 rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak"; run "" && [ "$(grep -c '^ssid=' "$TD/etc/hostapd/networks.conf")" = 0 ] &&
 	ok "no BRIDGE_*: the default list untouched (the station scans)" || ko "no BRIDGE_*: list changed or refused: $(cat "$T/out")"
 
+# 5. LAB_OVERLAY: replaces existing defaults only (mode kept), before BRIDGE_*
+ov() { rm -rf "$T/ov"; mkdir -p "$T/ov/etc/hostapd" "$T/ov/etc/conf.d"; }
+rtb; ov
+printf '# FIRST-BOOT DEFAULT (lab)\nstation=5gl\nenabled=1\nrepeater=4addr\nvlan=10\n' > "$T/ov/etc/hostapd/networks.conf"
+printf 'NETCONSOLE=\nNETCONSOLE_WAIT=7\n' > "$T/ov/etc/conf.d/gt-be98-netconsole"
+conf "SSH_AUTHORIZED_KEYS=$T/ak" "LAB_OVERLAY=$T/ov" "BRIDGE_SSID=Up" "BRIDGE_PASSPHRASE='correct horse 1'"
+if run ""; then
+	grep -qx 'NETCONSOLE_WAIT=7' "$TD/etc/conf.d/gt-be98-netconsole" && ok "lab: LAB_OVERLAY replaced a default" || ko "lab: overlay not applied"
+	grep -q 'FIRST-BOOT DEFAULT (lab)' "$TD/etc/hostapd/networks.conf" && grep -qx 'ssid=Up' "$TD/etc/hostapd/networks.conf" &&
+		ok "lab: BRIDGE_* filled the overlaid station block" || ko "lab: overlay/bridge order: $(tr '\n' '|' < "$TD/etc/hostapd/networks.conf")"
+	[ "$(stat -c %a "$TD/etc/hostapd/networks.conf")" = 600 ] && ok "lab: overlaid list stays 0600" || ko "lab: overlaid list mode $(stat -c %a "$TD/etc/hostapd/networks.conf")"
+	grep -q 'overlay: 2 file(s)' "$T/out" && ok "lab: the summary counts the overlay" || ko "lab: no overlay summary: $(tail -1 "$T/out")"
+else ko "lab: LAB_OVERLAY refused: $(cat "$T/out")"; fi
+rtb; ov; echo x > "$T/ov/etc/conf.d/no-such-default"
+conf "SSH_AUTHORIZED_KEYS=$T/ak" "LAB_OVERLAY=$T/ov"
+run "" && ko "lab: an overlay file without an image default accepted" || { grep -q 'no such default' "$T/out" && ok "lab: an overlay cannot add a file" || ko "lab: refused without the reason: $(cat "$T/out")"; }
+rtb; ov; mkdir -p "$T/ov/usr/sbin"; echo x > "$T/ov/usr/sbin/webui"
+conf "SSH_AUTHORIZED_KEYS=$T/ak" "LAB_OVERLAY=$T/ov"
+run "" && ko "lab: an overlay outside etc/ accepted" || ok "lab: an overlay outside etc/ refused"
+rtb; ov; ln -s /etc/shadow "$T/ov/etc/conf.d/gt-be98-netconsole"
+conf "SSH_AUTHORIZED_KEYS=$T/ak" "LAB_OVERLAY=$T/ov"
+run "" && ko "lab: a symlink in the overlay accepted" || ok "lab: a symlink in the overlay refused"
+rtb; ov; conf "SSH_AUTHORIZED_KEYS=$T/ak" "LAB_OVERLAY=$T/ov"
+if run y; then ko "release accepted LAB_OVERLAY"; else
+	grep -q "must be empty in a release image:.*LAB_OVERLAY" "$T/out" && ok "release refuses LAB_OVERLAY" || ko "release refused LAB_OVERLAY without naming it: $(cat "$T/out")"
+fi
+
 echo "apply-local-conf release test: $pass passed, $fail failed"
 [ $fail = 0 ]

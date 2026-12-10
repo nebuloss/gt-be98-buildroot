@@ -89,10 +89,12 @@ RT-BE86U)
 	# The env file's IMAGE=NAND:2M,1024M is NOT what the unit runs. UBI volume
 	# ids/names are SDK constants, as on the GT-BE98; LEB 126976 (measured),
 	# which UBI_VID_OFFSET=2048 and gt-be98-flash.sh's check assume.
-	# Read-only only (NAND=ro): no NAND write until its /jffs is read on the
-	# board (docs/RT-BE86U-DAY1.md)
+	# /jffs read on the unit (2026-12-10, our OS, read-only): UBI vol 13
+	# "jffs2", 413 LEBs, ubifs, 42 MB free; vol ids 1,2,3,4,5,6,10,11,13 as
+	# on the GT-BE98. NAND=rw-jffs (owner, 2026-12-10): the same write fence
+	# as the GT-BE98 (FENCE_VOLUMES=jffs2, NAND-PHASE2.md): only vol 13 and
+	# free PEBs are ever written; slots, metadata and loader never.
 	NAND_IMAGE_SIZE=0xfc00000 NAND_CRASHLOG=0xfe00000
-	[ "$NAND" != rw-jffs ] || die "BOARD=RT-BE86U: NAND=rw-jffs refused until its flash layout and /jffs are read on the board (NAND=ro or off; docs/RT-BE86U-DAY1.md)"
 	;;
 *) die "unknown board '$BOARD'" ;;
 esac

@@ -18,6 +18,13 @@
 #   NETCONSOLE           netconsole= target (@/rnr0,6666@A.B.C.D/): written
 #                        to /etc/conf.d/gt-be98-netconsole (kernel log over
 #                        UDP, incl. oops/panic). Empty: netconsole off.
+#   LAB_OVERLAY          directory of a lab's first-boot settings: each file
+#                        (DIR/etc/...) REPLACES the image's default of the same
+#                        path, keeping that file's mode; a path the image does
+#                        not have, a non-file or a path outside etc/ is
+#                        refused. Applied before BRIDGE_* (which then fills
+#                        the station's ssid/security/passphrase). Refused in
+#                        a release.
 #   WEBUI_PASSWORD       web UI admin password (>= 6 characters), or
 #   WEBUI_PASSWORD_HASH  SALT:HASH as the webui stores it (HASH =
 #                        sha256(SALT || password), hex). Either one writes
@@ -53,6 +60,7 @@ RNR0_FALLBACK=
 USB_FALLBACK=
 SYSLOG_REMOTE=
 NETCONSOLE=
+LAB_OVERLAY=
 WEBUI_PASSWORD=
 WEBUI_PASSWORD_HASH=
 BRIDGE_SSID=
@@ -67,7 +75,7 @@ REL=${GT_BE98_RELEASE:-}
 if [ "$REL" = y ]; then
 	bad=
 	for k in SSH_HOSTKEY_DIR WEBUI_PASSWORD WEBUI_PASSWORD_HASH SYSLOG_REMOTE NETCONSOLE \
-		RNR0_FALLBACK USB_FALLBACK BRIDGE_SSID BRIDGE_PASSPHRASE; do
+		RNR0_FALLBACK USB_FALLBACK BRIDGE_SSID BRIDGE_PASSPHRASE LAB_OVERLAY; do
 		eval "v=\${$k}"
 		[ -z "$v" ] || bad="$bad $k"
 	done
@@ -163,6 +171,22 @@ if [ -n "$NETCONSOLE" ]; then
 	esac
 	sed -i "s|^NETCONSOLE=.*|NETCONSOLE=\"$NETCONSOLE\"|" "$TARGET_DIR/etc/conf.d/gt-be98-netconsole"
 fi
+# --- a lab's first-boot settings (LAB_OVERLAY): replace existing defaults only ---
+overlay=none
+if [ -n "$LAB_OVERLAY" ]; then
+	[ -d "$LAB_OVERLAY" ] || { echo "gt-be98-os: LAB_OVERLAY=$LAB_OVERLAY: not a directory" >&2; exit 1; }
+	bad=$(cd "$LAB_OVERLAY" && { find . ! -type d ! -type f; find . -type f ! -path './etc/*'; })
+	[ -z "$bad" ] || { echo "gt-be98-os: LAB_OVERLAY: only regular files under etc/:" $bad >&2; exit 1; }
+	n=0
+	for f in $(cd "$LAB_OVERLAY" && find etc -type f | sort); do
+		case "$f" in *[!A-Za-z0-9._/-]*) echo "gt-be98-os: LAB_OVERLAY: $f: unexpected characters" >&2; exit 1 ;; esac
+		[ -f "$TARGET_DIR/$f" ] && [ ! -L "$TARGET_DIR/$f" ] ||
+			{ echo "gt-be98-os: LAB_OVERLAY: $f: the image has no such default to replace" >&2; exit 1; }
+		cat "$LAB_OVERLAY/$f" > "$TARGET_DIR/$f"
+		n=$((n + 1))
+	done
+	overlay="$n file(s)"
+fi
 # --- the client Wi-Fi bridge's upstream (RT-BE86U first-boot default) -----------
 NC=$TARGET_DIR/etc/hostapd/networks.conf
 bridge=none
@@ -228,4 +252,4 @@ if [ -x "$TARGET_DIR/usr/sbin/webui" ]; then
 		webui="installed, disabled (no WEBUI_PASSWORD)"
 	fi
 fi
-echo "gt-be98-os: local configuration applied (release: ${REL:-n}, keys: $nkeys, telnet: $en, webui: $webui, bridge: $bridge)"
+echo "gt-be98-os: local configuration applied (release: ${REL:-n}, keys: $nkeys, telnet: $en, webui: $webui, bridge: $bridge, overlay: $overlay)"

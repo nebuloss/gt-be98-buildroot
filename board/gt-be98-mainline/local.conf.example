@@ -107,3 +107,8 @@ WEBUI_PASSWORD_HASH=
 BRIDGE_SSID=
 BRIDGE_SECURITY=
 BRIDGE_PASSPHRASE=
+# A lab's first-boot settings: a directory whose files (DIR/etc/...) replace
+# the image's defaults of the same path (only paths the image has; modes
+# kept). E.g. a unit's networks, port profiles and bridge station block.
+# Applied before BRIDGE_*. Refused in a release.
+LAB_OVERLAY=
