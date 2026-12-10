@@ -5,13 +5,17 @@
 # our slot is committed, docs/RT-BE86U-DAY1.md section 14).
 #
 # The loader's one-shot request (boot-state register 0xff802628, boot reason
-# 0x01, `devmem --boot-once`) boots the slot with the HIGHER sequence number,
-# not "the other one". So this script first reads both copies of the slot
-# metadata (UBI volumes metadata1/metadata2, read-only: "COMMITTED=n",
-# "SEQ=a,b"), finds the slot we booted (/etc/gt-be98-boot-info
-# BOOT_ROOT_SOURCE=ubi:rootfs1|rootfs2) and refuses unless the other slot's
-# sequence number is the higher one. Measured on the RT-BE86U: that stock
-# boot then commits its own slot again (back to option A).
+# 0x01, `devmem --boot-once`) boots the slot that is NOT COMMITTED, whatever
+# the sequence numbers (measured on the RT-BE86U 2026-12-10, seq 3,4 both
+# times: committed 1 -> slot 2 booted; committed 2, our OS on a one-shot
+# trial in slot 1 -> slot 1 booted again). So this script reads both copies
+# of the slot metadata (UBI volumes metadata1/metadata2, read-only:
+# "COMMITTED=n", "SEQ=a,b"), finds the slot we booted (/etc/gt-be98-boot-info
+# BOOT_ROOT_SOURCE=ubi:rootfs1|rootfs2) and refuses unless that slot is the
+# committed one (then the one-shot boots the other slot). On a one-shot
+# trial (our slot not committed) a plain reboot already returns to the
+# committed slot. Measured: the stock boot reached this way commits its own
+# slot again (back to option A).
 #   --check   everything but the write
 #   --reboot  reboot after the write
 # Exit: 0 armed (or --check passed), 1 refused, 2 usage.
@@ -52,9 +56,8 @@ m1=$(meta metadata1); m2=$(meta metadata2)
 set -- $m1
 committed=$1 seq=$2
 s1=${seq%,*} s2=${seq#*,}
-if [ $me = 1 ]; then sm=$s1 so=$s2; else sm=$s2 so=$s1; fi
 echo "booted slot $me, committed $committed, sequence numbers $s1,$s2"
-[ "$so" -gt "$sm" ] || no "slot $other's sequence number ($so) is not above slot $me's ($sm): the one-shot would boot slot $me again"
+[ "$committed" = "$me" ] || no "slot $me (booted) is not the committed slot ($committed): the one-shot boots the non-committed slot, slot $me again; a plain reboot returns to slot $committed"
 [ $check = 1 ] && { echo "check: slot $other would boot once (nothing written)"; exit 0; }
 "$DEVMEM" --boot-once || no "devmem --boot-once failed"
 echo "armed: the next reset boots slot $other once"
