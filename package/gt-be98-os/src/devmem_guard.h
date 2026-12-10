@@ -10,11 +10,11 @@
  *           0xfbe30100)
  *   [7:0]   the boot reason; 0x01 = the one-shot request ("boot once"),
  *           what stock's bcm_bootstate 3 leaves (reset_reason 1): the next
- *           reset boots the slot with the HIGHER sequence number once, and
- *           the loader consumes the request.
+ *           reset boots the NON-COMMITTED slot once (measured on the
+ *           RT-BE86U 2026-12-10), and the loader consumes the request.
  * A plain write may change [31:24] only. The one exception (owner,
  * 2026-12-10): --boot-once sets [7:0] to 0x01 and keeps every other bit.
- * gt-be98-boot-other-slot checks the sequence numbers before using it.
+ * gt-be98-boot-other-slot checks that the booted slot is the committed one.
  */
 #ifndef DEVMEM_GUARD_H
 #define DEVMEM_GUARD_H

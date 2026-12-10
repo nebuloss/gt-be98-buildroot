@@ -11,8 +11,8 @@
  * is refused: only the post-code byte [31:24] may be written. The single
  * exception (owner, 2026-12-10) is --boot-once: it sets the boot reason
  * [7:0] to the one-shot request 0x01, keeps every other bit, and takes no
- * address or value. The next reset then boots the slot with the higher
- * sequence number once (use gt-be98-boot-other-slot, which checks that).
+ * address or value. The next reset then boots the non-committed slot once
+ * (use gt-be98-boot-other-slot, which checks we run from the committed one).
  * --force does not exist on purpose.
  */
 #include <errno.h>

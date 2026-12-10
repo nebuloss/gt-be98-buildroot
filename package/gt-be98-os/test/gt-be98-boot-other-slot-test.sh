@@ -32,24 +32,29 @@ go() {	# args -> rc; output in $T/out, devmem calls in $T/dm
 	GT_BE98_ROOT=$T/r GT_BE98_DEVMEM=$T/devmem DM_LOG=$T/dm sh "$S" "$@" > "$T/out" 2>&1
 }
 suite() {
-	# armed: slot 1 booted, slot 2 newer
+	# armed: slot 1 booted and committed (seq does not matter)
 	fake ubi:rootfs1 1 3,4; go
-	[ $? = 0 ] && [ "$(cat "$T/dm")" = "--boot-once" ] && ok || ko "slot1 3,4: rc/devmem '$(cat "$T/dm")' $(cat "$T/out")"
-	grep -q 'booted slot 1, committed 1, sequence numbers 3,4' "$T/out" && ok || ko "slot1 3,4: summary $(cat "$T/out")"
+	[ $? = 0 ] && [ "$(cat "$T/dm")" = "--boot-once" ] && ok || ko "slot1 c1 3,4: rc/devmem '$(cat "$T/dm")' $(cat "$T/out")"
+	grep -q 'booted slot 1, committed 1, sequence numbers 3,4' "$T/out" && ok || ko "slot1 c1: summary $(cat "$T/out")"
+	fake ubi:rootfs1 1 5,4; go
+	[ $? = 0 ] && [ "$(cat "$T/dm")" = "--boot-once" ] && ok || ko "slot1 c1 5,4 not armed: $(cat "$T/out")"
 	# --check: nothing written
 	fake ubi:rootfs1 1 3,4; go --check
 	[ $? = 0 ] && [ ! -s "$T/dm" ] && ok || ko "--check wrote or failed: $(cat "$T/dm") $(cat "$T/out")"
-	# refused: slot 1 newer (the one-shot would boot slot 1 again)
-	fake ubi:rootfs1 1 5,4; go
-	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "slot1 5,4 armed: $(cat "$T/out")"
-	# refused: equal numbers
-	fake ubi:rootfs1 1 4,4; go
-	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "slot1 4,4 armed"
-	# booted from slot 2: needs slot 1 newer
-	fake ubi:rootfs2 2 5,4; go
-	[ $? = 0 ] && [ "$(cat "$T/dm")" = "--boot-once" ] && ok || ko "slot2 5,4 not armed: $(cat "$T/out")"
+	# refused: a one-shot trial in slot 1, slot 2 committed (measured 12-10: the one-shot booted slot 1 again)
+	fake ubi:rootfs1 2 3,4; go
+	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "slot1 c2 (trial) armed: $(cat "$T/out")"
+	grep -q 'a plain reboot returns to slot 2' "$T/out" && ok || ko "slot1 c2: no hint: $(cat "$T/out")"
+	# slot 2 booted: armed when committed 2, refused when committed 1
 	fake ubi:rootfs2 2 3,4; go
-	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "slot2 3,4 armed"
+	[ $? = 0 ] && [ "$(cat "$T/dm")" = "--boot-once" ] && ok || ko "slot2 c2 not armed: $(cat "$T/out")"
+	fake ubi:rootfs2 1 3,4; go
+	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "slot2 c1 armed"
+	# refused: a committed value other than 1/2
+	for c in 0 3 12; do
+		fake ubi:rootfs1 $c 3,4; go
+		[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "committed $c armed"
+	done
 	# refused: not booted from flash
 	for s in usb: http: ''; do
 		fake "$s" 1 3,4; go
@@ -61,11 +66,6 @@ suite() {
 	# refused: metadata unreadable
 	fake ubi:rootfs1 1 3,4; rm "$T/r/dev/ubi0_1" "$T/r/dev/ubi0_2"; go
 	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "no metadata armed"
-	# multi-digit sequence numbers compare as numbers
-	fake ubi:rootfs1 1 9,10; go
-	[ $? = 0 ] && [ "$(cat "$T/dm")" = "--boot-once" ] && ok || ko "9,10 not armed: $(cat "$T/out")"
-	fake ubi:rootfs1 1 10,9; go
-	[ $? = 1 ] && [ ! -s "$T/dm" ] && ok || ko "10,9 armed"
 	# usage
 	fake ubi:rootfs1 1 3,4; go --now
 	[ $? = 2 ] && [ ! -s "$T/dm" ] && ok || ko "unknown option not refused"
@@ -74,9 +74,9 @@ S=$S0; suite
 echo "gt-be98-boot-other-slot test: $pass passed, $fail failed"
 [ $fail = 0 ] || exit 1
 killed=0 n=0
-for m in 's/\[ "\$so" -gt "\$sm" \]/[ "$so" -ge "$sm" ]/' \
-	's/\[ "\$so" -gt "\$sm" \]/true/' \
-	's/if \[ \$me = 1 \]; then sm=\$s1 so=\$s2; else sm=\$s2 so=\$s1; fi/sm=$s1 so=$s2/' \
+for m in 's/\[ "\$committed" = "\$me" \] ||/true ||/' \
+	's/\[ "\$committed" = "\$me" \] ||/[ "$committed" != "$me" ] ||/' \
+	's/ubi:rootfs1) me=1 other=2 ;;/ubi:rootfs1) me=2 other=1 ;;/' \
 	's/\[ "\$m1" = "\$m2" \] ||/true ||/' \
 	's/\[ \$check = 1 \] \&\& {/[ $check = 9 ] \&\& {/' \
 	's/^\*) no "booted from/*) me=1 other=2 ;; x) no "booted from/' \
