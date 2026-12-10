@@ -527,6 +527,7 @@ steer_bss() {
 		up=0 low=0 pb=- pt=0
 		[ -f "$f" ] && read -r up low pb pt < "$f"
 		touch "$SD/seen.$ifn.$mac"
+		[ -f "$SD/x.$mac" ] && continue	# a backhaul station (0.): never steered
 		# the rate since the last sample (unknown on the first one, or after a reset)
 		kbps=-
 		if [ "$pb" != - ] && [ "$by" -ge "$pb" ] && [ "$t" -gt "$pt" ]; then
@@ -562,6 +563,74 @@ steer_bss() {
 		lc=0
 	fi
 	echo "$lc" > "$SD/l.$ifn"
+}
+
+# ---- 0. never a backhaul station ----
+
+# Steering (a BSS transition request, a 2.4 GHz hold) never touches a Multi-AP
+# backhaul station or a 4-address one: a leaf box's backhaul radio probes the
+# root's 5/6 GHz channels at a strong signal, and a hold of its address would
+# silence the 2.4 GHz radio to it (q700: the RT-BE86U's backhaul held at -24
+# dBm). $SD/x.<mac> = "<by>" marks such a station for the daemon's life (the
+# run directory: until reboot), by:
+#   leaf     the configured leaf= of the plan's backhaul BSS (the generator's
+#            accept-<ifname>, beside the plan)
+#   multiap  associated to the backhaul BSS (multi_ap=1: hostapd admits a
+#            station only with a Multi-AP element in its association request)
+#   4addr    associated as a 4-address (WDS) station to any BSS (hostapd's
+#            [WDS] flag, wds_sta_ifname=; its AP_VLAN <ifname>.sta<aid>)
+# A station whose probe requests carry a Multi-AP element never reaches
+# TRACK_STA_LIST: the driver does not hand those to hostapd (open-wifi
+# bca_preq_rx, preq.all_map).
+SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
+
+nosteer_mark() {
+	case "$1" in [0-9a-f][0-9a-f]:*:*:*:*:[0-9a-f][0-9a-f]) ;; *) return 0 ;; esac
+	[ -f "$SD/x.$1" ] && return 0
+	echo "$2" > "$SD/x.$1"
+	log "STEER-SKIP reason=backhaul by=$2 sta=$1"
+}
+
+# the stations associated to BSS $1 (hostapd STA-FIRST / STA-NEXT, at most
+# 64): "<mac> <4-address 0|1>" per line
+sta_walk() {
+	local ifn=$1 m n=0 out
+	out=$(hap "$ifn" STA-FIRST)
+	while [ -n "$out" ] && [ "$n" -lt 64 ]; do
+		m=$(echo "$out" | sed -n '1s/^\([0-9a-fA-F][0-9a-fA-F]\(:[0-9a-fA-F][0-9a-fA-F]\)\{5\}\)$/\1/p' | tr 'A-F' 'a-f')
+		[ -n "$m" ] || break
+		case "$out" in *"[WDS]"*|*"wds_sta_ifname="*) echo "$m 1" ;; *) echo "$m 0" ;; esac
+		out=$(hap "$ifn" STA-NEXT "$m"); n=$((n + 1))
+	done
+}
+
+# at time $1: mark the stations of this pass; a hold on one goes at once
+nosteer_scan() {
+	local t=$1 bh ifs ifn n mac w f m y
+	[ -s "$SD/bsses" ] || return 0
+	bh=$(awk '$1 == "backhaul" && $4 ~ /^[A-Za-z0-9_.-]+$/ { print $4 }' "$PLAN" 2>/dev/null)
+	for ifn in $bh; do
+		[ -f "${PLAN%/*}/accept-$ifn" ] || continue
+		tr 'A-F' 'a-f' < "${PLAN%/*}/accept-$ifn" | while read -r mac _; do nosteer_mark "$mac" leaf; done
+	done
+	# the backhaul BSS, and every BSS with a 4-address station (an AP_VLAN)
+	ifs=$bh
+	for n in "$SYSNET"/*.sta[0-9]*; do
+		[ -e "$n" ] || continue
+		n=${n##*/}; ifs="$ifs ${n%.sta*}"
+	done
+	for ifn in $(for n in $ifs; do echo "$n"; done | sort -u); do
+		sta_walk "$ifn" | while read -r mac w; do
+			if [ "$w" = 1 ]; then nosteer_mark "$mac" 4addr
+			else case " $bh " in *" $ifn "*) nosteer_mark "$mac" multiap ;; esac; fi
+		done
+	done
+	for f in "$SD"/a.*; do
+		[ -f "$f" ] || continue
+		m=${f##*/a.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
+		[ -f "$SD/x.$mac" ] && hold_release "$y" "$mac" backhaul "$t"
+	done
+	return 0
 }
 
 # ---- 3. band steering by silence (bsd's probe-response suppression) ----
@@ -634,6 +703,7 @@ band_hold() {
 		nh=$(ls "$SD" | grep -c "^a\.$y\.")
 		sort -u -k1,1 "$SD/heard" | while read -r mac sig x; do
 			[ -f "$SD/a.$y.$mac" ] && continue
+			[ -f "$SD/x.$mac" ] && continue	# a backhaul station (0.)
 			on=
 			for m in $(awk -v n="$net" '$1 == n { print $4 }' "$SD/bsses"); do
 				[ -f "$SD/seen.$m.$mac" ] && { on=$m; break; }
@@ -702,6 +772,7 @@ cmd_once() {
 	nbr_sync
 	t=$(now)
 	rm -f "$SD"/seen.*
+	nosteer_scan "$t"
 	util_sample
 	while read -r net st band ifn bssid; do
 		[ "$st" = 1 ] && steer_bss "$net" "$ifn" "$band" "$t"

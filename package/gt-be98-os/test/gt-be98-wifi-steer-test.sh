@@ -16,7 +16,9 @@
 #       answers OK; TRACK_STA_LIST prints $T/hap/IF.track; DENY_ACL
 #       ADD_MAC/DEL_MAC/SHOW/CLEAR edit $T/hap/IF.deny. Every command is
 #       logged to $T/cmds as "IF CMD ...". A BSS with $T/hap/IF.down does
-#       not answer (not running)
+#       not answer (not running). STA-FIRST / STA-NEXT <mac> walk the
+#       stations listed in $T/hap/IF.stas (each: its mac, then flags=)
+#   $T/sysnet                            the network interfaces (AP_VLANs)
 #   iw dev IF station dump               prints $T/iw/IF
 #   iw dev IF survey dump                prints $T/iw/IF.survey
 # Each check is two-way: what must happen, and what must not.
@@ -35,7 +37,7 @@ check() {
 mkdir -p "$T/bin" "$T/hap" "$T/iw" "$T/run/gt-be98-wifi/gen" "$T/confd"
 export FAKE="$T" GT_BE98_RUN="$T/run" GT_BE98_CONFD="$T/confd" GT_BE98_UPTIME="$T/uptime" \
 	GT_BE98_HOSTAPD_CLI="$T/bin/hostapd_cli" GT_BE98_IW="$T/bin/iw" GT_BE98_LOGGER="$T/bin/logger" \
-	GT_BE98_SLEEP=true
+	GT_BE98_SLEEP=true GT_BE98_SYSNET="$T/sysnet"
 cat > "$T/bin/hostapd_cli" <<'X'
 #!/bin/sh
 ifn=
@@ -51,6 +53,10 @@ REMOVE_NEIGHBOR) if grep -q "^$2 " "$db"; then grep -v "^$2 " "$db" > "$db.n"; m
 STA) if [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
 	echo "ext_capab=$(cat "$FAKE/hap/sta.$2")"; cat "$FAKE/hap/sta.$2.x" 2>/dev/null; else echo FAIL; fi ;;
 STA) ;;
+STA-FIRST|STA-NEXT) l=$FAKE/hap/$ifn.stas; [ -f "$l" ] || exit 0
+	if [ "$1" = STA-FIRST ]; then m=$(head -n1 "$l"); else m=$(grep -A1 -x "$2" "$l" | sed -n 2p); fi
+	[ -n "$m" ] || exit 0
+	echo "$m"; echo "flags=$(cat "$FAKE/hap/sta.$m.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')" ;;
 GET_CONFIG) echo "bssid=$(awk -v i="$ifn" '$1 == "bss" && $3 == i { print $7 }' "$FAKE/run/gt-be98-wifi/gen/plan")"
 	km=$(sed -n 's/^wpa_key_mgmt=//p' "$FAKE/run/gt-be98-wifi/gen/bss-$ifn.conf" 2>/dev/null)
 	if [ -n "$km" ]; then echo wpa=2; printf 'key_mgmt='; for k in $km; do printf '%s ' "$k"; done; echo; else echo wpa=0; fi ;;
@@ -309,6 +315,37 @@ timeout 10 $SH "$S" run; r=$?
 check "run: a leftover 2.4 GHz deny list is cleared at start (and the run exits: pid file)" "0 1 0" \
 	"$r $(grep -c "^STEER-HOLD clear if=$A2 rc=OK" "$T/log") $(wc -l < "$T/hap/$A2.deny" | tr -d ' ')"
 rm -f "$T/hap/$A5.track" "$T/hap/$A6.track" "$T/run/gt-be98-wifi-steer.pid"
+
+# ---- 2d. never a backhaul station (q700: the leaf's backhaul radio held at
+# -24 dBm): not the configured leaf=, not a station of the backhaul BSS (a
+# Multi-AP element in its association request), not a 4-address station ----
+: > "$T/log"; rm -f "$T"/hap/*.deny "$T"/run/gt-be98-wifi-steer/a.* "$T"/run/gt-be98-wifi-steer/x.*
+LF=00:00:5e:00:53:6a MA=00:00:5e:00:53:6c W4=00:00:5e:00:53:6b HE=00:00:5e:00:53:4e
+{ SEC=psk2sae net 1 one password1 "2g 5gl 6g" 1; printf 'kv=1\nsteer=1\n'; net 2 two password2 "2g 5gl" 2; printf 'kv=1\n'
+  net 3 three password3 2g 3; printf 'backhaul=5gl\nssid=mesh-bh\npassphrase=password44\nleaf=%s\n' "$(echo $LF | tr a-f A-F)"; } > "$T/nets"
+GT_BE98_KV=1 $SH "$G" -n "$T/nets" -o "$T/run/gt-be98-wifi/gen" -s "$T/slots" -m "$M" 2> "$T/generr"
+BH=$(awk '$1 == "backhaul" { print $4 }' "$P")
+check "backhaul: the plan has a 5gl backhaul BSS, its leaf in accept-<if>, the steer BSSes unchanged" "yes yes $A2 $A5" \
+	"$([ -n "$BH" ] && echo yes || echo no) $(grep -qix $LF "$T/run/gt-be98-wifi/gen/accept-$BH" && echo yes || echo no) $(bss 1 bcawl3) $(bss 1 bcawl0)"
+# all four heard on 5gl, strong; MA associated to the backhaul BSS; W4 associated
+# to network 2's 5gl BSS, its 4-address AP_VLAN not there yet
+printf '%s 1 -24\n%s 1 -30\n%s 1 -40\n%s 1 -50\n' $LF $MA $W4 $HE > "$T/hap/$A5.track"
+echo $MA > "$T/hap/$BH.stas"; echo $W4 > "$T/hap/$B5.stas"; echo '[AUTH][ASSOC][AUTHORIZED][WDS]' > "$T/hap/sta.$W4.flags"
+mkdir -p "$T/sysnet"; touch "$T/sysnet/$A5" "$T/sysnet/$B5"
+fill; tick
+check "backhaul: the leaf (-24) and the backhaul BSS's station not held; W4 (no AP_VLAN yet) and E held" \
+	"$(srt $W4 $HE)" "$(srt $(cat "$T/hap/$A2.deny"))"
+check "backhaul: said once each (leaf, multiap), and never a DENY_ACL ADD of LF or MA" \
+	"STEER-SKIP reason=backhaul by=leaf sta=$LF|STEER-SKIP reason=backhaul by=multiap sta=$MA|0" \
+	"$(grep '^STEER-SKIP reason=backhaul' "$T/log" | tr '\n' '|')$(grep -c "DENY_ACL ADD_MAC \($LF\|$MA\)" "$T/cmds")"
+touch "$T/sysnet/$B5.sta1"; fill; tick
+check "4addr: W4's AP_VLAN appears: marked, its hold released (backhaul) at once, E still held" \
+	"1 1 $HE" \
+	"$(grep -c "^STEER-SKIP reason=backhaul by=4addr sta=$W4$" "$T/log") $(grep -c "^STEER-HOLD release reason=backhaul if=$A2 sta=$W4 " "$T/log") $(cat "$T/hap/$A2.deny")"
+fill; tick
+check "backhaul: none held again, nothing said again (marks kept)" "0 3" \
+	"$(grep -c "DENY_ACL ADD_MAC" "$T/cmds") $(grep -c '^STEER-SKIP reason=backhaul' "$T/log")"
+rm -rf "$T/sysnet" "$T/hap/$BH.stas" "$T/hap/$B5.stas" "$T/hap/sta.$W4.flags" "$T/hap/$A5.track"
 
 # ---- 3. a BSS leaves the network: its entries are removed from the siblings ----
 : > "$T/log"
