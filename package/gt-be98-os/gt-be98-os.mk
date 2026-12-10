@@ -154,6 +154,9 @@ define GT_BE98_OS_BOARD_FINALIZE
 	sed -i 's#^WIFI_NETWORKS=$$#WIFI_NETWORKS=/etc/hostapd/networks.conf#' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	grep -qx 'WIFI_NETWORKS=/etc/hostapd/networks.conf' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	sed -i 's/^LAN_PORT_rnr3=""$$/LAN_PORT_rnr3="native=10 tagged=none enabled=1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
+	# idempotent (target-finalize runs again on an incremental build)
+	sed -i -e '/^# RT-BE86U: its jacks labelled 3, 2, 1/d' -e '/^# jack 4 (rnr3); first boot: all four/d' \
+		-e '/^LAN_PORT_rnr[456]=/d' $(TARGET_DIR)/etc/conf.d/gt-be98-lan
 	printf '%s\n' '# RT-BE86U: its jacks labelled 3, 2, 1 (rnr4, rnr5, rnr6), bare ports as' \
 		'# jack 4 (rnr3); first boot: all four on the client bridge (network 1)' \
 		'LAN_PORT_rnr4="native=10 tagged=none enabled=1"' \
