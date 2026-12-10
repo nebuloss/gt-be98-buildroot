@@ -4,13 +4,16 @@
  * syntax), with one GT-BE98 guard.
  *
  *   devmem ADDRESS [WIDTH [VALUE]]      WIDTH: 8, 16, 32 (default) or 64
+ *   devmem --boot-once
  *
- * Guard: 0xff802628 is the boot-state register. Bits [15:0] hold the boot
- * reason; setting the "boot once" request there would make every reset boot
- * the trial image again, so the mainline OS may only ever change bits
- * [31:24] (the post-code byte). A write to that word (or any write that
- * overlaps it) that would change bits [23:0] is refused. --force does not
- * exist on purpose.
+ * Guard: 0xff802628 is the boot-state register (devmem_guard.h). A write to
+ * that word (or any write that overlaps it) that would change bits [23:0]
+ * is refused: only the post-code byte [31:24] may be written. The single
+ * exception (owner, 2026-12-10) is --boot-once: it sets the boot reason
+ * [7:0] to the one-shot request 0x01, keeps every other bit, and takes no
+ * address or value. The next reset then boots the slot with the higher
+ * sequence number once (use gt-be98-boot-other-slot, which checks that).
+ * --force does not exist on purpose.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -22,12 +25,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#define BOOTSTATE_REG	0xff802628ULL
-#define BOOTSTATE_KEEP	0x00ffffffU
+#include "devmem_guard.h"
 
 static void usage(void)
 {
 	fprintf(stderr, "usage: devmem ADDRESS [WIDTH [VALUE]]\n"
+		"       devmem --boot-once\n"
 		"  WIDTH: 8, 16, 32 (default) or 64 bits\n");
 	exit(2);
 }
@@ -41,6 +44,42 @@ static int parse_u64(const char *s, uint64_t *v)
 	return errno || *end || end == s ? -1 : 0;
 }
 
+/* --boot-once: the one write of bits [23:0] this tool makes */
+static int boot_once(void)
+{
+	long pg = sysconf(_SC_PAGESIZE);
+	off_t base = (off_t)(BOOTSTATE_REG & ~((uint64_t)pg - 1));
+	size_t off = BOOTSTATE_REG - (uint64_t)base;
+	volatile uint32_t *r;
+	uint32_t cur, next, after;
+	void *map;
+	int fd;
+
+	fd = open("/dev/mem", O_RDWR | O_SYNC);
+	if (fd < 0) {
+		perror("devmem: /dev/mem");
+		return 1;
+	}
+	map = mmap(NULL, off + 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, base);
+	if (map == MAP_FAILED) {
+		perror("devmem: mmap");
+		return 1;
+	}
+	r = (volatile uint32_t *)((volatile uint8_t *)map + off);
+	cur = *r;
+	next = bootstate_once_value(cur);
+	*r = next;
+	after = *r;
+	munmap(map, off + 4);
+	close(fd);
+	printf("0x%08X -> 0x%08X\n", cur, after);
+	if ((after & BOOTSTATE_REASON) != BOOTSTATE_ONCE) {
+		fprintf(stderr, "devmem: --boot-once did not read back\n");
+		return 1;
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	uint64_t addr, val = 0, width = 32;
@@ -52,6 +91,8 @@ int main(int argc, char **argv)
 	off_t base;
 	size_t off;
 
+	if (argc == 2 && !strcmp(argv[1], "--boot-once"))
+		return boot_once();
 	if (argc < 2 || argc > 4 || parse_u64(argv[1], &addr))
 		usage();
 	if (argc >= 3 && parse_u64(argv[2], &width))
@@ -85,20 +126,23 @@ int main(int argc, char **argv)
 	}
 	p = (volatile uint8_t *)map + off;
 
-	if (wr && addr < BOOTSTATE_REG + 4 && addr + bytes > BOOTSTATE_REG) {
-		uint32_t cur, next;
+	if (wr) {
+		uint32_t cur = 0;
+		int g;
 
-		if (addr != BOOTSTATE_REG || width != 32) {
+		if (addr == BOOTSTATE_REG && width == 32)
+			cur = *(volatile uint32_t *)p;
+		g = bootstate_write_ok(addr, (unsigned int)width, cur, val);
+		if (g == -1) {
 			fprintf(stderr, "devmem: refused: 0x%llx may only be written "
 				"as one 32-bit word\n", BOOTSTATE_REG);
 			return 1;
 		}
-		cur = *(volatile uint32_t *)p;
-		next = (uint32_t)val;
-		if ((cur ^ next) & BOOTSTATE_KEEP) {
+		if (g) {
 			fprintf(stderr, "devmem: refused: 0x%llx bits [23:0] must not "
 				"change (now 0x%08x, asked 0x%08x); only the post-code "
-				"byte [31:24] may be written\n", BOOTSTATE_REG, cur, next);
+				"byte [31:24] may be written (the one-shot request: "
+				"--boot-once)\n", BOOTSTATE_REG, cur, (uint32_t)val);
 			return 1;
 		}
 	}

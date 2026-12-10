@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-boot-other-slot [--check] [--reboot]: from our OS, boot the OTHER
+# flash slot (stock) ONCE at the next reset (owner, 2026-12-10; needed when
+# our slot is committed, docs/RT-BE86U-DAY1.md section 14).
+#
+# The loader's one-shot request (boot-state register 0xff802628, boot reason
+# 0x01, `devmem --boot-once`) boots the slot with the HIGHER sequence number,
+# not "the other one". So this script first reads both copies of the slot
+# metadata (UBI volumes metadata1/metadata2, read-only: "COMMITTED=n",
+# "SEQ=a,b"), finds the slot we booted (/etc/gt-be98-boot-info
+# BOOT_ROOT_SOURCE=ubi:rootfs1|rootfs2) and refuses unless the other slot's
+# sequence number is the higher one. Measured on the RT-BE86U: that stock
+# boot then commits its own slot again (back to option A).
+#   --check   everything but the write
+#   --reboot  reboot after the write
+# Exit: 0 armed (or --check passed), 1 refused, 2 usage.
+set -u
+export LC_ALL=C	# the metadata record has non-UTF-8 bytes before COMMITTED=
+R=${GT_BE98_ROOT:-}
+DEVMEM=${GT_BE98_DEVMEM:-devmem}
+check=0 boot=0
+for a in "$@"; do
+	case "$a" in
+	--check) check=1 ;;
+	--reboot) boot=1 ;;
+	*) echo "usage: gt-be98-boot-other-slot [--check] [--reboot]" >&2; exit 2 ;;
+	esac
+done
+no() { echo "gt-be98-boot-other-slot: refused: $*" >&2; exit 1; }
+src=$(sed -n 's/^BOOT_ROOT_SOURCE=//p' "$R/etc/gt-be98-boot-info" 2>/dev/null | head -1)
+case "$src" in
+ubi:rootfs1) me=1 other=2 ;;
+ubi:rootfs2) me=2 other=1 ;;
+*) no "booted from '${src:-unknown}', not from a flash slot (ubi:rootfs1/2)" ;;
+esac
+meta() {	# volume name -> "COMMITTED SEQ" of its first record
+	local v d
+	for v in "$R"/sys/class/ubi/ubi0_*; do
+		[ "$(cat "$v/name" 2>/dev/null)" = "$1" ] || continue
+		d=$R/dev/$(basename "$v")
+		head -c 1280 "$d" 2>/dev/null | tr '\000' '\n' | awk '
+			/COMMITTED=[0-9]+$/ { sub(/.*COMMITTED=/, ""); c = $0 }
+			/^SEQ=[0-9]+,[0-9]+$/ && s == "" { s = substr($0, 5) }
+			END { if (c != "" && s != "") print c, s }'
+		return
+	done
+}
+m1=$(meta metadata1); m2=$(meta metadata2)
+[ -n "$m1" ] || no "slot metadata (metadata1) unreadable"
+[ "$m1" = "$m2" ] || no "the two metadata copies differ ('$m1' / '${m2:-unreadable}')"
+set -- $m1
+committed=$1 seq=$2
+s1=${seq%,*} s2=${seq#*,}
+if [ $me = 1 ]; then sm=$s1 so=$s2; else sm=$s2 so=$s1; fi
+echo "booted slot $me, committed $committed, sequence numbers $s1,$s2"
+[ "$so" -gt "$sm" ] || no "slot $other's sequence number ($so) is not above slot $me's ($sm): the one-shot would boot slot $me again"
+[ $check = 1 ] && { echo "check: slot $other would boot once (nothing written)"; exit 0; }
+"$DEVMEM" --boot-once || no "devmem --boot-once failed"
+echo "armed: the next reset boots slot $other once"
+[ $boot = 1 ] && reboot
+exit 0
