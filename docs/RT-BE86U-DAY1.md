@@ -728,20 +728,24 @@ raised either (it read 3,4 again on the next stock boot).
 - **From stock** (stock running, for instance after the way back below):
   `bcm_bootstate +2`, then `bcm_bootstate`: `committed 2`. Every reset then
   boots stock again (option A: section 6's one-shot boots our OS once).
-- **One-shot into stock**: stock's `bcm_bootstate 3` (NEW_IMAGE_ONCE) sets
-  `reset_reason` to 1 and boots the slot with the **higher sequence
-  number**, slot 2 here (4 against 3). Measured 2026-12-10 with slot 1
-  committed: that boot came up on stock, and stock had committed slot 2
-  again by itself (`committed 2`). So after a one-shot into stock the
-  unit is back to option A until `bcm_bootstate +1` is run again. Check
-  the sequence numbers first: if slot 1's is ever the higher, the
-  one-shot boots slot 1.
+- **The one-shot request boots the NON-COMMITTED slot** (boot reason
+  0x01, `reset_reason` 1), whatever the sequence numbers. Measured
+  2026-12-10, sequence numbers 3,4 throughout: with slot 1 committed,
+  stock's `bcm_bootstate 3` (13:24) and our `devmem --boot-once` (14:41)
+  each booted slot 2; with slot 2 committed and our OS on the helper's
+  one-shot trial in slot 1, `devmem --boot-once` booted slot 1 again
+  (14:55). Stock reached this way had committed slot 2 again by itself
+  (`committed 2`), so the unit is back to option A until `bcm_bootstate
+  +1` is run again. (Day 1's `bcm_bootstate 3` with slot 2 committed
+  booted slot 2: stock's tool may write more than the register; the
+  helper's `bcm_bootstate 6` does.)
 - **From our OS** (owner approval 2026-12-10): `gt-be98-boot-other-slot
   --check`, then `gt-be98-boot-other-slot --reboot`. It reads both copies
   of the slot metadata (UBI volumes `metadata1`/`metadata2`, read-only:
-  `COMMITTED=`, `SEQ=`), refuses unless the other slot has the higher
-  sequence number (and when the copies differ or the boot was not from a
-  flash slot), then runs `devmem --boot-once`: the boot reason [7:0] of
+  `COMMITTED=`, `SEQ=`), refuses unless the booted slot is the committed
+  one (and when the copies differ or the boot was not from a flash slot;
+  on a one-shot trial a plain `reboot` returns to the committed slot),
+  then runs `devmem --boot-once`: the boot reason [7:0] of
   `0xff802628` becomes the one-shot request 0x01, every other bit kept.
   This is the one write of bits [23:0] our `devmem` makes. Stock comes up
   and commits slot 2 again; `bcm_bootstate +1` then `reboot` returns to our

@@ -339,22 +339,24 @@ keeps option A. Measured on the unit the same day
   boot slot 1;
 - **the way back, from stock**: `bcm_bootstate +2` (commit slot 2), then
   `reboot`;
-- **the way back, from our OS**: there is no software path yet. A reset of
-  any kind boots slot 1 again, and our OS can neither write the slot
-  metadata (the UBI write fence admits `jffs2` only) nor arm a one-shot
-  (its `devmem` refuses bits [23:0] of `0xff802628`) — with one exception
-  the owner approved on 2026-12-10: `gt-be98-boot-other-slot`, below.
-  The one-shot request (`reset_reason` 1, what stock's `bcm_bootstate 3`
-  leaves) boots the slot with the higher sequence number, slot 2 here, and
-  that stock boot commits slot 2 again by itself (measured: one such boot
-  ended `committed 2`);
-- **the way back, from our OS**:
+- **the one-shot request** (boot reason 0x01 in `0xff802628`) boots the
+  slot that is **not committed**, whatever the sequence numbers. Measured
+  on the unit on 2026-12-10, sequence numbers 3,4 both times: committed 1
+  -> slot 2 (stock) booted; committed 2 with our OS on a one-shot trial
+  in slot 1 -> slot 1 booted again. Stock reached this way commits slot 2
+  again by itself (`committed 2`). A reset of any other kind boots the
+  committed slot. Our OS cannot write the slot metadata (the UBI write
+  fence admits `jffs2` only) and its `devmem` refuses bits [23:0] of
+  `0xff802628`, with the one exception the owner approved on 2026-12-10:
+- **the way back, from our OS** (our slot committed):
 
   ```sh
-  gt-be98-boot-other-slot --check     # reads both metadata copies; refuses unless the other slot's sequence number is higher
+  gt-be98-boot-other-slot --check     # reads both metadata copies; refuses unless the booted slot is the committed one
   gt-be98-boot-other-slot --reboot    # devmem --boot-once (boot reason := 0x01, every other bit kept), then reboot
   ```
 
+  On a one-shot trial (our slot not committed) it refuses: a plain
+  `reboot` already returns to the committed slot.
   On stock afterwards: `bcm_bootstate` shows which slot is committed;
   `bcm_bootstate +1` and `reboot` return to our OS. `devmem --boot-once`
   is the only write of bits [23:0] our `devmem` makes; any other is still
