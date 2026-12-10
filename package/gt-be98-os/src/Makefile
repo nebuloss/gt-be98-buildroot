@@ -2,7 +2,7 @@
 CFLAGS ?= -O2
 CFLAGS += -Wall -Wextra
 all: devmem nandtool
-devmem: devmem.c
+devmem: devmem.c devmem_guard.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 clean:
 	rm -f devmem nandtool

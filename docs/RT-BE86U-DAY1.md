@@ -497,7 +497,8 @@ In order, each only if the previous did not bring stock back:
 
 ## 10. Do not
 
-- write bits [23:0] of `0xff802628`; `bcm_bootstate +1` (commit slot 1)
+- write bits [23:0] of `0xff802628` by hand (only `devmem --boot-once`
+  through `gt-be98-boot-other-slot`); `bcm_bootstate +1` (commit slot 1)
   only as section 14 (owner approval of 2026-12-10, this unit);
 - arm slot 1 with `bcm_bootstate 3` by hand after a stock update: it boots
   the higher sequence number (slot 2 then); use the helper (it picks 6);
@@ -735,12 +736,17 @@ raised either (it read 3,4 again on the next stock boot).
   unit is back to option A until `bcm_bootstate +1` is run again. Check
   the sequence numbers first: if slot 1's is ever the higher, the
   one-shot boots slot 1.
-- **From our OS**: no software path yet. Our OS cannot write the slot
-  metadata (the fence admits `jffs2` only) and its `devmem` refuses bits
-  [23:0] of `0xff802628`, where the one-shot request lives. A reviewed
-  exception that sets only the one-shot request (the same value stock's
-  `bcm_bootstate 3` leaves, `reset_reason` 1), refused when slot 1 has the
-  higher sequence number, is the proposed next step; not built.
+- **From our OS** (owner approval 2026-12-10): `gt-be98-boot-other-slot
+  --check`, then `gt-be98-boot-other-slot --reboot`. It reads both copies
+  of the slot metadata (UBI volumes `metadata1`/`metadata2`, read-only:
+  `COMMITTED=`, `SEQ=`), refuses unless the other slot has the higher
+  sequence number (and when the copies differ or the boot was not from a
+  flash slot), then runs `devmem --boot-once`: the boot reason [7:0] of
+  `0xff802628` becomes the one-shot request 0x01, every other bit kept.
+  This is the one write of bits [23:0] our `devmem` makes. Stock comes up
+  and commits slot 2 again; `bcm_bootstate +1` then `reboot` returns to our
+  OS. Our OS still cannot write the slot metadata (the fence admits
+  `jffs2` only).
 - **Our OS does not come up**: a slot-1 FIT that does not load makes the
   loader try slot 2 (section 13.3); a kernel or userspace failure ends in
   watchdog resets back into slot 1. Then section 9 step 5, the ASUS rescue

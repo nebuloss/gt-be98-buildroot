@@ -342,13 +342,23 @@ keeps option A. Measured on the unit the same day
 - **the way back, from our OS**: there is no software path yet. A reset of
   any kind boots slot 1 again, and our OS can neither write the slot
   metadata (the UBI write fence admits `jffs2` only) nor arm a one-shot
-  (its `devmem` refuses bits [23:0] of `0xff802628`). If our OS still
-  answers, the one-shot written by stock's `bcm_bootstate 3`
-  (`reset_reason` 1) boots the slot with the higher sequence number, slot 2
-  here, and that stock boot commits slot 2 again by itself (measured: one
-  such boot ended `committed 2`). Writing that request from our OS needs
-  a dedicated, reviewed exception in the `devmem` guard: proposed, not
-  built;
+  (its `devmem` refuses bits [23:0] of `0xff802628`) — with one exception
+  the owner approved on 2026-12-10: `gt-be98-boot-other-slot`, below.
+  The one-shot request (`reset_reason` 1, what stock's `bcm_bootstate 3`
+  leaves) boots the slot with the higher sequence number, slot 2 here, and
+  that stock boot commits slot 2 again by itself (measured: one such boot
+  ended `committed 2`);
+- **the way back, from our OS**:
+
+  ```sh
+  gt-be98-boot-other-slot --check     # reads both metadata copies; refuses unless the other slot's sequence number is higher
+  gt-be98-boot-other-slot --reboot    # devmem --boot-once (boot reason := 0x01, every other bit kept), then reboot
+  ```
+
+  On stock afterwards: `bcm_bootstate` shows which slot is committed;
+  `bcm_bootstate +1` and `reboot` return to our OS. `devmem --boot-once`
+  is the only write of bits [23:0] our `devmem` makes; any other is still
+  refused (`package/gt-be98-os/test/devmem-guard-test.sh`, with mutants);
 - if our OS does not come up, the loader tries slot 2 only when slot 1's
   FIT fails to load. A userspace failure ends in watchdog resets back into
   slot 1, and the last resort is the ASUS rescue mode (section 7 step 5),
