@@ -497,12 +497,14 @@ In order, each only if the previous did not bring stock back:
 
 ## 10. Do not
 
-- `bcm_bootstate +1` (commit slot 1), or write bits [23:0] of `0xff802628`;
+- write bits [23:0] of `0xff802628`; `bcm_bootstate +1` (commit slot 1)
+  only as section 14 (owner approval of 2026-12-10, this unit);
 - arm slot 1 with `bcm_bootstate 3` by hand after a stock update: it boots
   the higher sequence number (slot 2 then); use the helper (it picks 6);
 - flash slot 2, the metadata volumes or the loader partition;
-- build an RT-BE86U image with `NAND` other than `off` (post-image refuses)
-  until step 2's layout is confirmed equal to the GT-BE98's and recorded;
+- build an RT-BE86U image with `NAND=rw-jffs` without the write fence
+  (`/etc/conf.d/gt-be98-jffs` `FENCE_VOLUMES=jffs2`): the layout is
+  recorded in section 14 and post-image accepts `rw-jffs` since 2026-12-10;
 - run anything written for the GT-BE98's GPIOs on this board (its LED map:
   GPIO 43 = the GT-BE98's red WAN LED = this board's 2.4 GHz radio supply;
   the RT-BE86U image installs no LED service);
@@ -675,4 +677,80 @@ stays intact.
 5. Back to stock: `reboot`, a power cycle, or wait (watchdog, ≤ ~10 min);
    if slot 1's FIT does not load, the loader tries the other slot. Last
    resort: the rescue mode with the official `.pkgtb` (section 9).
+
+## 14. Our OS as the default boot: slot 1 committed (owner, 2026-12-10)
+
+The owner chose option C of `docs/FLASHING.md` ("Making the mainline OS the
+default boot") for this unit on 2026-12-10: our OS in slot 1, committed;
+stock 39444 stays in slot 2 as the fallback. Buildroot
+`br-rtbe86u-bridge-2026-12-10`.
+
+### 14.1 The image: `NAND=rw-jffs`, the bridge baked in
+
+- `/jffs` read on the unit (our OS, read-only, 2026-12-10): UBI vol 13
+  `jffs2`, 413 LEBs, ubifs, 45 MB (42 MB free); volume ids 1, 2, 3, 4, 5,
+  6, 10, 11, 13 as on the GT-BE98; 328 free LEBs. `NAND=rw-jffs` uses the
+  GT-BE98's write fence unchanged (`FENCE_VOLUMES=jffs2`, `JFFS_MODE=rw`):
+  only vol 13 and free PEBs are written. Settings the web UI or the
+  scripts change are saved to `/jffs/mainline-os` (autosave) and restored
+  at boot. The read-only `crashlog` partition is kept.
+- The lab's bridge settings are baked in at build time, never in git: the
+  build host's lab configuration (mode 600) sets `BRIDGE_SSID`,
+  `BRIDGE_SECURITY=sae`, `BRIDGE_PASSPHRASE` and `LAB_OVERLAY`, a directory
+  whose files replace the image defaults: `/etc/gt-be98-networks.conf`
+  (SERVER 10, USER 20, DEV 50), `/etc/hostapd/networks.conf` (station
+  `repeater=multiap trunk=1 carry=10,20,50 mgmt_vid=10`) and
+  `/etc/conf.d/gt-be98-lan` (jacks rnr3 and rnr4 native 10, rnr5 native 20,
+  rnr6 native 50). The generated station is SAE only with
+  `ieee80211w=2` (PMF required) and `sae_pwe=2`.
+- The radio MAC comes from the unit (open-wifi `74b1afde`,
+  MAC-FROM-BOARD), so no module or script is bind-mounted any more.
+
+### 14.2 Flash and commit (on stock)
+
+1. Our OS: `reboot` (the old one-shot ends; stock comes up from slot 2).
+2. Stock: the kit to `/tmp/gtb` (section 5), `status`, `flash --check`,
+   `flash` (FLASH-OK).
+3. A one-shot trial first (`boot --clear-postcode`): our OS must come up,
+   with `/jffs` mounted `rw` and the DT build id of the kit's
+   `ml-bootfs.info`. Then `reboot` (back to stock).
+4. Stock: `bcm_bootstate +1`, then `bcm_bootstate`: `committed 1`, slot 2
+   commit flag 0. `reboot`: our OS comes up from slot 1 (about 70 s).
+
+Measured 2026-12-10: before the commit `committed 2 valid 1,2 seq 3,4`;
+after it `committed 1 valid 1,2 seq 3,4`; the sequence numbers did not
+change. The helper's one-shot did not leave slot 1's sequence number
+raised either (it read 3,4 again on the next stock boot).
+
+### 14.3 The way back to stock
+
+- **From stock** (stock running, for instance after the way back below):
+  `bcm_bootstate +2`, then `bcm_bootstate`: `committed 2`. Every reset then
+  boots stock again (option A: section 6's one-shot boots our OS once).
+- **One-shot into stock**: stock's `bcm_bootstate 3` (NEW_IMAGE_ONCE) sets
+  `reset_reason` to 1 and boots the slot with the **higher sequence
+  number**, slot 2 here (4 against 3). Measured 2026-12-10 with slot 1
+  committed: that boot came up on stock, and stock had committed slot 2
+  again by itself (`committed 2`). So after a one-shot into stock the
+  unit is back to option A until `bcm_bootstate +1` is run again. Check
+  the sequence numbers first: if slot 1's is ever the higher, the
+  one-shot boots slot 1.
+- **From our OS**: no software path yet. Our OS cannot write the slot
+  metadata (the fence admits `jffs2` only) and its `devmem` refuses bits
+  [23:0] of `0xff802628`, where the one-shot request lives. A reviewed
+  exception that sets only the one-shot request (the same value stock's
+  `bcm_bootstate 3` leaves, `reset_reason` 1), refused when slot 1 has the
+  higher sequence number, is the proposed next step; not built.
+- **Our OS does not come up**: a slot-1 FIT that does not load makes the
+  loader try slot 2 (section 13.3); a kernel or userspace failure ends in
+  watchdog resets back into slot 1. Then section 9 step 5, the ASUS rescue
+  mode (reset button held at power-on, Firmware Restoration or TFTP to
+  192.168.1.1, the official 39444 file), untested on this unit, followed
+  by `bcm_bootstate` on stock to check which slot is committed.
+
+### 14.4 What a stock update does now
+
+An ASUS firmware update made from stock writes the slot that is not
+running and commits it. Run from stock in slot 2, it overwrites our OS in
+slot 1. Re-run section 14.2 afterwards.
 

@@ -316,7 +316,7 @@ should apply one by hand.
 |---|---|---|---|
 | A. One-shot (today) | step 5 after every reset | none known; the box returns to stock after every reset, including a power cut | this release |
 | B. Stock arms mainline at every boot | a stock-side `/jffs` boot script runs step 5 automatically. It stops after N failed mainline boots, counted with the post-code byte (`fb` = healthy, `fd`/`e*`/`00` = failed). An escape file stops it | every boot passes through stock first (2 to 3 min, stock radios up briefly with stock's own settings); depends on stock's JFFS scripts option and on stock behaviour that an ASUS update can change; first boot after a power cut needs an extra stock reboot (`reset_reason` not 34, see step 5) | design only (`board/gt-be98-mainline/PERSISTENCE.md`, "Promotion", item 2); the recommended next step |
-| C. Commit slot 1 | `bcm_bootstate +1` on stock | every reset, including a watchdog reset of a hung mainline, boots mainline again. The mainline OS cannot switch back by itself (it never writes the slot metadata or bits [23:0] of the boot-state register), and the bootloader has no boot counter (`CONFIG_BCM_BOOTSTATE_FALLBACK_SUPPORT` and `BOOTCOUNT` are not built in), so a bad image loops until the ASUS rescue mode, which is untested on this unit | **do not**; acceptable only with a tested way back that needs no running OS |
+| C. Commit slot 1 | `bcm_bootstate +1` on stock | every reset, including a watchdog reset of a hung mainline, boots mainline again. The mainline OS cannot switch back by itself (it never writes the slot metadata or bits [23:0] of the boot-state register), and the bootloader has no boot counter (`CONFIG_BCM_BOOTSTATE_FALLBACK_SUPPORT` and `BOOTCOUNT` are not built in), so a bad image loops until the ASUS rescue mode, which is untested on this unit | **do not** on the GT-BE98; acceptable only with a tested way back that needs no running OS. **RT-BE86U: approved by the owner on 2026-12-10** (one unit, see below and `docs/RT-BE86U-DAY1.md` section 14) |
 | D. Change the bootloader (boot counter, A/B fallback) | rebuild and flash the loader partition | a failed loader write leaves the box unbootable without serial/JTAG, which this box does not expose | out of scope |
 
 For a product, mainline should eventually boot by default. With the
@@ -326,12 +326,41 @@ test: cold start, failed-boot counter, escape file, and an ASUS update with
 the script installed. Option C would require a tested independent recovery
 first (`PERSISTENCE.md`, "Promotion", item 1).
 
+### RT-BE86U: option C approved (owner, 2026-12-10)
+
+For the RT-BE86U only, the owner approved option C on 2026-12-10: our OS
+in slot 1, committed (`bcm_bootstate +1` on stock), stock 39444 kept in
+slot 2. This overrides the "do not" above for that box only; the GT-BE98
+keeps option A. Measured on the unit the same day
+(`docs/RT-BE86U-DAY1.md` section 14):
+
+- after `bcm_bootstate +1`: `committed 1`, slot 2 commit flag 0, sequence
+  numbers unchanged (slot 1 = 3, slot 2 = 4); `reboot` and `reboot -f`
+  boot slot 1;
+- **the way back, from stock**: `bcm_bootstate +2` (commit slot 2), then
+  `reboot`;
+- **the way back, from our OS**: there is no software path yet. A reset of
+  any kind boots slot 1 again, and our OS can neither write the slot
+  metadata (the UBI write fence admits `jffs2` only) nor arm a one-shot
+  (its `devmem` refuses bits [23:0] of `0xff802628`). If our OS still
+  answers, the one-shot written by stock's `bcm_bootstate 3`
+  (`reset_reason` 1) boots the slot with the higher sequence number, slot 2
+  here, and that stock boot commits slot 2 again by itself (measured: one
+  such boot ended `committed 2`). Writing that request from our OS needs
+  a dedicated, reviewed exception in the `devmem` guard: proposed, not
+  built;
+- if our OS does not come up, the loader tries slot 2 only when slot 1's
+  FIT fails to load. A userspace failure ends in watchdog resets back into
+  slot 1, and the last resort is the ASUS rescue mode (section 7 step 5),
+  untested on this unit.
+
 ## Do not
 
 - write bits [23:0] of `0xff802628`, by hand or from a script. A stray
   one-shot bit there makes the box boot slot 1 after every reset, and only
   a power cycle ends that.
-- `bcm_bootstate +1` (commit slot 1): see option C.
+- `bcm_bootstate +1` (commit slot 1): see option C (RT-BE86U: approved
+  on 2026-12-10, that unit only).
 - flash slot 2, the metadata volumes or the loader partition: the way back
   depends on them.
 - leave the lab trial markers `/data/open_enet` or `/data/.trial-armed` on
