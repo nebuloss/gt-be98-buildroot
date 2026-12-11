@@ -94,7 +94,9 @@
 # om-kthread-stop-lock cb8ef3d3 (int lane, RC17.1): b40f1242 + KTHR-LOCK (rx_poll / evwr kthreads started and stopped
 #  under a per-radio mutex: ndo_stop and the rebind work no longer both kthread_stop() the same thread, the q731 wedge)
 #  + 86264627, a BCA_BENCH_PARAMS-only debugfs command (the shipped kos of 86264627 and b40f1242 are byte-identical)
-GT_BE98_OPEN_WIFI_VERSION = cb8ef3d3edaae457d0e41f6f683180b0be2cc173
+# om-rc17.2-6g-chan 93a3484c (int lane, RC17.2): cb8ef3d3 + 6G-CHAN (the 6 GHz channels the firmware's locale refuses are
+#  DISABLED in the wiphy, as UNII-3 already was: in the EU locale 6 GHz above 6425 MHz; host test tools/fwchan-filter-check.py)
+GT_BE98_OPEN_WIFI_VERSION = 93a3484ca222746b7b9e67a4e802aba3d9fa8fde
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
