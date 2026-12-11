@@ -147,6 +147,8 @@
 #       and station trunk=1: the mesh leaf; buildroot docs/MESH-BACKHAUL-
 #       DESIGN.md §3.4 C0); feature wds (the network key wds=: 4-address clients);
 #       feature shared_vlan (several SSIDs on one VLAN, one bridge: -L).
+#       feature mesh_bh_carry (the backhaul= block's carry= [BH-CARRY]: the web
+#       UI writes it only with this; an older generator refuses the key).
 #
 # REGULATORY (q505: 5gh 132/80 in DE was accepted, saved, and hostapd could
 # not start the radio: the 80 MHz block of 132 is 132-144, and 144 is not a
@@ -1066,6 +1068,15 @@
 #                                   MESH-BACKHAUL-DRIVER.md §2b: before it
 #                                   the 4-way stalled, hence the old fixed
 #                                   0). Default none (multi_ap_vlanid=0)
+#     carry=V[,V...]                [BH-CARRY 12-09] the backhaul VIDs the
+#                                   leaf gets (a network's vlan=, or the
+#                                   bhvid= of a gateway network), 1..4094,
+#                                   each once; primary_vid= one of them. The
+#                                   other networks' bridges never reach the
+#                                   backhaul (gt-be98-l2 trunk-add). Set it
+#                                   to the leaf's own VLAN list (its
+#                                   station carry= and vlan= networks).
+#                                   Default: every network (as before 12-09)
 #
 # Schedules (radio= and network= blocks): WINDOWS is 1-32 windows
 # separated by blanks or commas, each DAYS@HH:MM-HH:MM in local time; DAYS
@@ -1156,7 +1167,8 @@
 #   carry <vid> <bridge>                       (a carry= VID of a live leaf station
 #                                               that no rendered vlan= network carries:
 #                                               a bridge with no BSS on bhs.<vid>)
-#   backhaul <band> <dev> <ifname> <bssid>     (the backhaul= BSS, on a live radio;
+#   backhaul <band> <dev> <ifname> <bssid> <carry>  (the backhaul= BSS, on a live radio;
+#                                               <carry>: its carry= list, else all;
 #                                               its bss line has bridge -; its leaf in
 #                                               OUTDIR/accept-<ifname>)
 #   monitor <band> <dev> <MHz> <width> <centre MHz>   (monitor=1 radios)
@@ -1308,6 +1320,7 @@ features() {
 	feature wds 1
 	feature mesh 1
 	feature mesh_carry 1
+	feature mesh_bh_carry 1
 	feature station 1
 	feature routed 1
 	feature repeater 1
@@ -2012,7 +2025,7 @@ k == "network" {
 k == "backhaul" {
 	if (!validband(v) || v == "5gh") { err("line " FNR ": backhaul 2g|5gl|6g (5gh: every channel is DFS)"); cur = "x"; next }
 	if (bhi) { err("backhaul " v ": one backhaul= block only (backhaul " bhband " is listed)"); cur = "x"; next }
-	newnet(BHID); cur = "b"; bhi = ci; bhband = v; bhen = 1; nbhleaf = 0; bhpvid = ""
+	newnet(BHID); cur = "b"; bhi = ci; bhband = v; bhen = 1; nbhleaf = 0; bhpvid = ""; bhcarry = ""
 	bh[ci] = 1; hid[ci] = 1; sec[ci] = "sae"; nb[ci] = 1; hasb[ci, v] = 1
 	next
 }
@@ -2080,6 +2093,8 @@ cur == "b" {
 	# [multiap 12-08] the profile-2 primary VLAN (header primary_vid=)
 	else if (k == "primary_vid" && isnum(v) && v + 0 >= 1 && v + 0 <= 4094) bhpvid = v + 0
 	else if (k == "primary_vid") nerrf(bhi, "backhaul " bhband ": primary_vid=" v " refused (a VLAN id 1..4094)")
+	# [BH-CARRY] the backhaul VIDs the leaf gets (header carry=)
+	else if (k == "carry") bhcarry = v
 	else nerrf(bhi, "backhaul " bhband ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2268,6 +2283,17 @@ END {
 			if (bhpvid != "") {
 				for (j = 1; j <= nnet; j++) if (!bh[j] && !rep[j] && rtd[j] == "" && isnum(vlan[j]) && vlan[j] + 0 == bhpvid + 0) break
 				if (j > nnet) nerrf(i, tag ": primary_vid=" bhpvid " is not the vlan= of a network of the list (the backhaul trunk carries those VLANs, tagged)")
+			}
+			# [BH-CARRY] carry=: backhaul VIDs 1..4094, each once; primary_vid one of them
+			if (bhcarry != "") {
+				split("", bcseen)
+				nc = split(bhcarry, ct, ",")
+				for (j = 1; j <= nc; j++) {
+					if (!isnum(ct[j]) || ct[j] !~ /^[1-9][0-9]*$/ || ct[j] + 0 > 4094) { nerrf(i, tag ": carry=" bhcarry " refused (VLAN ids 1..4094, comma-separated)"); break }
+					if ((ct[j] + 0) in bcseen) { nerrf(i, tag ": carry=" bhcarry ": VLAN " ct[j] " listed twice"); break }
+					bcseen[ct[j] + 0] = 1
+				}
+				if (j > nc && bhpvid != "" && !((bhpvid + 0) in bcseen)) nerrf(i, tag ": primary_vid=" bhpvid " is not in carry=" bhcarry " (the leaf would never get its primary VLAN)")
 			}
 			continue
 		}
@@ -3351,7 +3377,7 @@ END {
 		if (mlk[i] || mlph[i]) continue
 		if (bh[i]) {
 			for (k = 0; k < cap; k++) if (used[bhband, k] == i) break
-			print "backhaul " bhband " " dev[bhband] " " (k == 0 ? dev[bhband] : dev[bhband] "-" k) " " bssid(bhband, mi[bhband, net[i]]) > plan
+			print "backhaul " bhband " " dev[bhband] " " (k == 0 ? dev[bhband] : dev[bhband] "-" k) " " bssid(bhband, mi[bhband, net[i]]) " " (bhcarry != "" ? bhcarry : "all") > plan
 			continue
 		}
 		if (rep[i]) print "repeated " net[i] " brwifi" net[i] " " iso[i] > plan
@@ -3477,7 +3503,7 @@ while read -r t a b c d e f g h; do
 	mld)	echo "$t $a $b $c $d $e${f:+ $f}" >> "$OUT/plan" ;;	# [MLO-3LINK-2G4] $f: the 2.4 GHz link dev
 	net|routed) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	repeated|repeater) echo "$t $a $b $c" >> "$OUT/plan" ;;
-	backhaul) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
+	backhaul) echo "$t $a $b $c $d $e" >> "$OUT/plan" ;;	# [BH-CARRY] $e: the carry list
 	bhtrunk|bhmgmt|carry|staband) echo "$t $a $b" >> "$OUT/plan" ;;
 	station) # station <band> <dev> <conf> <first AP ifname or ->
 		echo "station $a $b $c $(sum "$c") $d" >> "$OUT/plan" ;;

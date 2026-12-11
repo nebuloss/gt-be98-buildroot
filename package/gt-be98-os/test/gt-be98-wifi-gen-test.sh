@@ -1955,7 +1955,7 @@ rm -f "$T/slots"
 gen "$T/bh1"; check "backhaul=5gl: accepted" 0 $?
 check "backhaul: a BSS of 5gl at slot 1 (index 1), no bridge (-)" "bcawl0 bcawl0-1 1 100000 1 -" \
 	"$(awk '$1 == "bss" && $5 == 100000 { print $2, $3, $4, $5, $6, $8 }' "$T/o/plan")"
-check "backhaul: plan line <band> <dev> <ifname> <bssid>" "backhaul 5gl bcawl0 bcawl0-1 $(bssid_of bcawl0-1)" "$(grep '^backhaul ' "$T/o/plan")"
+check "backhaul: plan line <band> <dev> <ifname> <bssid> <carry>: no carry= = all" "backhaul 5gl bcawl0 bcawl0-1 $(bssid_of bcawl0-1) all" "$(grep '^backhaul ' "$T/o/plan")"
 check "backhaul: no net line, no brwifi100000" "0 0" "$(grep -c '^net 100000' "$T/o/plan") $(grep -c brwifi100000 "$T/o/plan")"
 check "backhaul: hidden, multi_ap=1 wds_sta=1 profile 2 vlanid 0, no bridge=, no rnr" "yes yes yes yes yes no no" \
 	"$(has bcawl0-1 ignore_broadcast_ssid=1) $(has bcawl0-1 multi_ap=1) $(has bcawl0-1 wds_sta=1) $(has bcawl0-1 multi_ap_profile=2) $(has bcawl0-1 multi_ap_vlanid=0) $(grep -q '^bridge=' "$T/o/sec-bcawl0-1" && echo yes || echo no) $(has bcawl0-1 rnr=1)"
@@ -2007,6 +2007,15 @@ gen "$T/mp1"; check "primary_vid=10 (network 1's vlan=): accepted, multi_ap_vlan
 conf_ok "primary_vid"
 stref "primary_vid not a network VLAN" "backhaul 5gl: primary_vid=30 is not the vlan= of a network" $(nl "$N1") $(nl "$BH") primary_vid=30
 stref "primary_vid out of range" "backhaul 5gl: primary_vid=4095 refused (a VLAN id 1..4094)" $(nl "$N1") $(nl "$BH") primary_vid=4095
+# [BH-CARRY] carry=: the backhaul VIDs the leaf gets, the plan line's 6th field
+rm -f "$T/slots"
+{ net 1 a sae password1 "2g 5gl" 10; nl "$BH|carry=10,20,50|primary_vid=10"; } > "$T/bc1"
+gen "$T/bc1"; check "backhaul carry=10,20,50: accepted, plan field 10,20,50" "0 10,20,50" "$? $(awk '$1 == "backhaul" { print $6 }' "$T/o/plan")"
+stref "backhaul carry= malformed" "backhaul 5gl: carry=10,,20 refused (VLAN ids 1..4094" $(nl "$N1") $(nl "$BH") carry=10,,20
+stref "backhaul carry= out of range" "backhaul 5gl: carry=10,4095 refused" $(nl "$N1") $(nl "$BH") carry=10,4095
+stref "backhaul carry= leading zero" "backhaul 5gl: carry=010 refused" $(nl "$N1") $(nl "$BH") carry=010
+stref "backhaul carry= twice" "backhaul 5gl: carry=10,10: VLAN 10 listed twice" $(nl "$N1") $(nl "$BH") carry=10,10
+stref "backhaul primary_vid not carried" "backhaul 5gl: primary_vid=10 is not in carry=20" $(nl "$N1") $(nl "$BH") carry=20 primary_vid=10
 # [multiap 12-08] onboarding: a wps=1 network hands a Multi-AP backhaul STA the backhaul credentials
 BHP='backhaul=5gl|ssid=mesh-bh|security=psk2sae|passphrase=SECRETpass1|leaf=02:00:00:00:00:0A'
 rm -f "$T/slots"
@@ -2079,6 +2088,7 @@ stref "carry not a number" "carry=20,x refused" station=5gh repeater=multiap tru
 stref "carry twice" "VLAN 20 listed twice" station=5gh repeater=multiap trunk=1 carry=20,20 $(nl "$N1")
 stref "mgmt_vid neither a network nor carried" "nor a carry= VLAN" station=5gh repeater=multiap trunk=1 carry=20 mgmt_vid=30 $(nl "$N1")
 check "-F: feature mesh_carry 1" yes "$($SH "$G" -F 2>/dev/null | grep -qx 'feature mesh_carry 1' && echo yes || echo no)"
+check "-F: feature mesh_bh_carry 1" yes "$($SH "$G" -F 2>/dev/null | grep -qx 'feature mesh_bh_carry 1' && echo yes || echo no)"
 
 # ---- WPS (network wps=1): off by default, push-button + enrollee PIN, never a
 # static AP PIN, never on a WPA3-only BSS, one network per list ----

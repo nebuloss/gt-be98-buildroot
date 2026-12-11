@@ -732,6 +732,26 @@ net_up() {
 	grep -qx "$1" "$STATE/l2nets" 2>/dev/null || echo "$1" >> "$STATE/l2nets"
 }
 
+# [L2-VLAN-MOVE] the held bridges WIFI_BRIDGES no longer lists whose VLAN a
+# listed bridge wants: let go (before the new ones' net_up)
+net_yield() {
+	local b n v ov
+	# shellcheck disable=SC2013 # one validated name per line
+	for b in $(cat "$STATE/l2nets" 2>/dev/null); do
+		case " ${WIFI_BRIDGES:-} " in *" $b "*) continue ;; esac
+		ov=$("$WIFI_L2" vid "$b" 2>/dev/null) || continue
+		for n in ${WIFI_BRIDGES:-}; do
+			v=$(br_vid "$n") || continue
+			[ "$v" = "$ov" ] || continue
+			"$WIFI_L2" down wifi "$b" || break
+			grep -vx "$b" "$STATE/l2nets" > "$STATE/l2nets.new" 2>/dev/null
+			mv -f "$STATE/l2nets.new" "$STATE/l2nets"
+			break
+		done
+	done
+	return 0
+}
+
 net_prune() {
 	local b
 	# shellcheck disable=SC2013 # one validated name per line
@@ -2121,6 +2141,11 @@ apply_hostapd() {
 	fi
 	vlan_prune "$subs"
 	subs=
+	# [L2-VLAN-MOVE] a VLAN moving to another bridge (a mesh leaf's carry=
+	# bridge brwifi<200000+V> yielding to the bridge of a network that now
+	# has V, or back): the old bridge lets go FIRST, else gt-be98-l2 refuses
+	# the new one (one bridge per VLAN of a trunk) until a restart
+	net_yield
 	# bridges and their trunk VLANs first: hostapd must find them
 	for b in ${WIFI_BRIDGES:-}; do
 		case " $brs " in *" $b "*) continue ;; esac
