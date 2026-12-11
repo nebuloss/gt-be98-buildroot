@@ -72,5 +72,7 @@ mutant "netguard: a trunk jack's <jack>.<vid> off the leaf uplink" $NG gt-be98-l
 mutant "netguard: porttag lines not read" $NG gt-be98-lan-test.sh 's/			porttag) case "$p" in rnr\[2-6\])/			porttag) case "$p" in rnrX)/'
 mutant "netguard: the loop guard misses rnr3.<vid>" $NG gt-be98-lan-test.sh 's/iifname "rnr3\*" counter name loop_rnr3/iifname "rnr3" counter name loop_rnr3/'
 mutant "netguard: an old loop guard table adopted" $NG gt-be98-lan-test.sh 's/	grep -q -F "ether saddr $1 iifname \\"rnr2\*\\""/	grep -q -F "ether saddr $1"/'
+mutant "lan: features never says leaf" $LAN gt-be98-lan-test.sh 's/	\[ "$("$LANTOOL" leaf 2>\/dev\/null)" = yes \] \&\& l=" leaf"/	:/'
+mutant "lan: features always says leaf" $LAN gt-be98-lan-test.sh 's/	\[ "$("$LANTOOL" leaf 2>\/dev\/null)" = yes \] \&\& l=" leaf"/	l=" leaf"/'
 echo "leaf LAN (rnr0) mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
