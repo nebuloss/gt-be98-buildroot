@@ -768,8 +768,8 @@ linkwatch() {
 	st=$(wpa_state "$d"); t=$(now)
 	case "$st" in
 	COMPLETED)
-		step=$(lw_get "$d" step)
-		[ -n "$step" ] && [ "$step" != 0 ] && log "$d: linkwatch: associated again (after step $step)"
+		step=$(num "$(lw_get "$d" step)" 0); svc=$(num "$(lw_get "$d" svc)" 0)
+		[ "$step" != 0 ] || [ "$svc" != 0 ] && log "$d: linkwatch: associated again (last step $step$([ "$svc" != 0 ] && echo ", a service restart at $svc"))"
 		rm -f "$S/$d.lw"
 		return 0 ;;
 	SCANNING|DISCONNECTED|INACTIVE|'') ;;

@@ -386,16 +386,16 @@ rm -f "$T/signal-bcawl0"
 # ---- the link watchdog: linkwatch (a station idle and not associated is escalated) ----
 LW="$S/bcawl0.lw"
 lwsup() { sleep 1000 & echo $! > "$S/bcawl0.wpa.pid"; }
-echo 'STA_WAIT=1' > "$T/confd"; rm -f "$LW"; scan; lwsup
+echo 'STA_WAIT=1' > "$T/confd"; rm -f "$LW" "$T/assoc"; scan; lwsup
 GT_BE98_NOW=10000 run linkwatch bcawl0 "$T/sta.conf" sumlw
-check "linkwatch: first idle sight: the period starts, nothing done" "0 10000 0 " "$rc $(sed -n 's/^since //p' "$LW") $(sed -n 's/^step //p' "$LW") $(log 'enable_network|reassociate|wpa_supplicant -B|rc-service')"
+check "linkwatch: first idle sight: the period starts, nothing done" "0 10000 0 " "$rc $(sed -n 's/^since //p' "$LW") $(sed -n 's/^step //p' "$LW") $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
 GT_BE98_NOW=10059 run linkwatch bcawl0 "$T/sta.conf" sumlw
-check "linkwatch: 59 s idle (STA_LINK_IDLE 60): nothing" "" "$(log 'enable_network|reassociate|wpa_supplicant -B|rc-service')"
+check "linkwatch: 59 s idle (STA_LINK_IDLE 60): nothing" "" "$(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
 GT_BE98_NOW=10060 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "linkwatch: 60 s idle: step 1 = enable_network all + reassociate, to syslog" "wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate yes 1" \
-	"$(log 'enable_network|reassociate') $(grep -q 'logger.*linkwatch.*step 1' "$T/log" && echo yes || echo no) $(sed -n 's/^step //p' "$LW")"
+	"$(log '^wpa_cli.*(enable_network|reassociate)') $(grep -q 'logger.*linkwatch.*step 1' "$T/log" && echo yes || echo no) $(sed -n 's/^step //p' "$LW")"
 GT_BE98_NOW=10119 run linkwatch bcawl0 "$T/sta.conf" sumlw
-check "linkwatch: 59 s after step 1: nothing" "" "$(log 'enable_network|reassociate|wpa_supplicant -B|rc-service')"
+check "linkwatch: 59 s after step 1: nothing" "" "$(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
 GT_BE98_NOW=10120 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "linkwatch: 60 s after step 1: step 2 = wpa_supplicant restarted, to syslog" "yes yes 2 " \
 	"$(grep -q '^wpa_supplicant -B -i bcawl0' "$T/log" && echo yes || echo no) $(grep -q 'logger.*linkwatch.*step 2' "$T/log" && echo yes || echo no) $(sed -n 's/^step //p' "$LW") $(log 'rc-service')"
@@ -405,11 +405,11 @@ check "linkwatch: 60 s after step 2: step 3 = gt-be98-wifi restarted, to syslog,
 lwsup; GT_BE98_NOW=10240 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=10300 run linkwatch bcawl0 "$T/sta.conf" sumlw
 lwsup; GT_BE98_NOW=10360 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "linkwatch: step 3 again 180 s later (gap 1200): rate-limited, step 1 instead, to syslog" "|wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate yes" \
-	"$(log 'rc-service')|$(log 'enable_network|reassociate') $(grep -q 'logger.*linkwatch.*rate-limited' "$T/log" && echo yes || echo no)"
+	"$(log 'rc-service')|$(log '^wpa_cli.*(enable_network|reassociate)') $(grep -q 'logger.*linkwatch.*rate-limited' "$T/log" && echo yes || echo no)"
 printf 'wpa_state=ASSOCIATING\n' > "$T/wpa-state-bcawl0"; GT_BE98_NOW=10400 run linkwatch bcawl0 "$T/sta.conf" sumlw
 scan; GT_BE98_NOW=10459 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "control: ASSOCIATING is working on it: the idle period restarts (59 s later: nothing), the service gap kept" "10400 1200 " \
-	"$(sed -n 's/^since //p' "$LW") $(sed -n 's/^gap //p' "$LW") $(log 'enable_network|reassociate|wpa_supplicant -B|rc-service')"
+	"$(sed -n 's/^since //p' "$LW") $(sed -n 's/^gap //p' "$LW") $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
 GT_BE98_NOW=11380 run linkwatch bcawl0 "$T/sta.conf" sumlw; lwsup; GT_BE98_NOW=11440 run linkwatch bcawl0 "$T/sta.conf" sumlw
 GT_BE98_NOW=11500 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "linkwatch: the gap doubles up to STA_LINK_SVC_MAX (1200 -> 2400 at the 2nd service restart)" "rc-service gt-be98-wifi restart 2400" "$(log 'rc-service') $(sed -n 's/^gap //p' "$LW")"
@@ -420,7 +420,7 @@ check "linkwatch: associated: state forgotten, the recovery said to syslog" "no 
 	"$([ -f "$LW" ] && echo yes || echo no) $(grep -q 'logger.*linkwatch: associated again' "$T/log" && echo yes || echo no)"
 printf 'STA_WAIT=1\nSTA_LINKWATCH=0\n' > "$T/confd"; scan
 GT_BE98_NOW=30000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=30100 run linkwatch bcawl0 "$T/sta.conf" sumlw
-check "STA_LINKWATCH=0: off, nothing done, no state" "no " "$([ -f "$LW" ] && echo yes || echo no) $(log 'enable_network|reassociate|wpa_supplicant -B|rc-service')"
+check "STA_LINKWATCH=0: off, nothing done, no state" "no " "$([ -f "$LW" ] && echo yes || echo no) $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
 printf 'STA_WAIT=1\nSTA_LINK_IDLE=30\n' > "$T/confd"; rm -f "$LW"
 GT_BE98_NOW=40000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=40030 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "STA_LINK_IDLE=30 (conf.d): step 1 after 30 s" "1" "$(sed -n 's/^step //p' "$LW")"
