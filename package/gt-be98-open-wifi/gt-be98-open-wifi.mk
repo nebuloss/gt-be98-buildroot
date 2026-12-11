@@ -110,7 +110,8 @@
 # om-scan-stall-rtbe86u-2026-12-11 0b3c97cb: 74b1afde + SCAN-STALL (leaf, 2026-12-11): a backstopped or firmware-ended
 #  scan completes as not aborted (wpa_supplicant no longer waits forever for its scan result); a join aborts our own
 #  escan first. No param.
-GT_BE98_OPEN_WIFI_VERSION = 0b3c97cbGT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
+GT_BE98_OPEN_WIFI_VERSION = 0b3c97cbf9a21d05db63c78abd35df83dd1e7d3a
+GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
 GT_BE98_OPEN_WIFI_MODULE_SUBDIRS = driver
