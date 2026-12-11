@@ -91,7 +91,10 @@
 # om-mlo-rc17d-2026-12-08 b40f1242 (int lane 18d, RC17 d): d7402ec5 + PMF-DEAUTH-ORDER on an MLD (q532 C6U: no firmware
 #  DEAUTHORIZE before the deauth of an MLD station) + bca_wait_abort aborts a wait on a FATAL signal only; b40f1242 adds
 #  gate declarations
-GT_BE98_OPEN_WIFI_VERSION = b40f1242d29f5c2085903d866a8a088c67018c7b
+# om-kthread-stop-lock cb8ef3d3 (int lane, RC17.1): b40f1242 + KTHR-LOCK (rx_poll / evwr kthreads started and stopped
+#  under a per-radio mutex: ndo_stop and the rebind work no longer both kthread_stop() the same thread, the q731 wedge)
+#  + 86264627, a BCA_BENCH_PARAMS-only debugfs command (the shipped kos of 86264627 and b40f1242 are byte-identical)
+GT_BE98_OPEN_WIFI_VERSION = cb8ef3d3edaae457d0e41f6f683180b0be2cc173
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
