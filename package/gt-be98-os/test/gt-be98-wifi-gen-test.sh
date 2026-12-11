@@ -1846,7 +1846,7 @@ rm -f "$T/slots"
 gen "$T/bh1"; check "backhaul=5gl: accepted" 0 $?
 check "backhaul: a BSS of 5gl at slot 1 (index 1), no bridge (-)" "bcawl0 bcawl0-1 1 100000 1 -" \
 	"$(awk '$1 == "bss" && $5 == 100000 { print $2, $3, $4, $5, $6, $8 }' "$T/o/plan")"
-check "backhaul: plan line <band> <dev> <ifname> <bssid>" "backhaul 5gl bcawl0 bcawl0-1 $(bssid_of bcawl0-1)" "$(grep '^backhaul ' "$T/o/plan")"
+check "backhaul: plan line <band> <dev> <ifname> <bssid> <carry>: no carry= = all" "backhaul 5gl bcawl0 bcawl0-1 $(bssid_of bcawl0-1) all" "$(grep '^backhaul ' "$T/o/plan")"
 check "backhaul: no net line, no brwifi100000" "0 0" "$(grep -c '^net 100000' "$T/o/plan") $(grep -c brwifi100000 "$T/o/plan")"
 check "backhaul: hidden, multi_ap=1 wds_sta=1 profile 2 vlanid 0, no bridge=, no rnr" "yes yes yes yes yes no no" \
 	"$(has bcawl0-1 ignore_broadcast_ssid=1) $(has bcawl0-1 multi_ap=1) $(has bcawl0-1 wds_sta=1) $(has bcawl0-1 multi_ap_profile=2) $(has bcawl0-1 multi_ap_vlanid=0) $(grep -q '^bridge=' "$T/o/sec-bcawl0-1" && echo yes || echo no) $(has bcawl0-1 rnr=1)"
