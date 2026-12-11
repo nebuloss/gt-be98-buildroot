@@ -1,5 +1,4 @@
 #!/bin/sh
-# [BH-CARRY-PATCH 2] lab patch (bridge-root-bhcarry.py), not the image's own script
 # shellcheck shell=busybox
 # SPDX-License-Identifier: GPL-2.0
 # gt-be98-mesh: the Wi-Fi mesh backhaul of the OS (buildroot

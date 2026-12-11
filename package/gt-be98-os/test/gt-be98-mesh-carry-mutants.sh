@@ -25,6 +25,19 @@ mutant() {	# name sed-expression (the generator)
 		echo "killed   $1 ($(grep -c '^FAIL' "$T/log") FAIL)"; killed=$((killed + 1))
 	fi
 }
+mutant_l2() {	# name sed-expression (gt-be98-l2, killed by test/gt-be98-l2-test.sh)
+	rm -rf "$T/p"; mkdir -p "$T/p/src/sbin" "$T/p/test"
+	cp -R "$src/src/." "$T/p/src/"; cp "$here/gt-be98-l2-test.sh" "$T/p/test/"
+	sed "$2" "$src/src/sbin/gt-be98-l2" > "$T/p/src/sbin/gt-be98-l2"
+	if cmp -s "$src/src/sbin/gt-be98-l2" "$T/p/src/sbin/gt-be98-l2"; then
+		echo "BAD  $1: the expression changed nothing"; survived=$((survived + 1)); return
+	fi
+	if sh "$T/p/test/gt-be98-l2-test.sh" > "$T/log" 2>&1; then
+		echo "SURVIVED $1"; survived=$((survived + 1))
+	else
+		echo "killed   $1 ($(grep -c '^FAIL' "$T/log") FAIL)"; killed=$((killed + 1))
+	fi
+}
 mutant_svc() {	# name sed-expression (the service)
 	sed "$2" "$src/src/init.d/gt-be98-wifi" > "$T/svc"
 	if cmp -s "$src/src/init.d/gt-be98-wifi" "$T/svc"; then
@@ -47,6 +60,7 @@ mutant "management never on a carry VLAN" 's/			if (!mgi) for (j = 1; j <= ncarr
 mutant "the plan rewrite drops carry lines" 's/	bhtrunk|bhmgmt|carry) echo/	bhtrunk|bhmgmt) echo/'
 mutant "no feature mesh_carry" 's/^	feature mesh_carry 1$/	feature mesh_carry 0/'
 mutant "no feature mesh_bh_carry" 's/^	feature mesh_bh_carry 1$/	feature mesh_bh_carry 0/'
+mutant_l2 "a recorded backhaul member the kernel deleted is trusted (q749)" '/\[RC17.2 q749\] a recorded member/,+2{/\[ -e "\$SYSNET\/\$s" \]/d}'
 mutant_svc "the service ignores carry lines" 's/^		carry)	case " $net_br "/		carry_ignored)	case " $net_br "/'
 echo "mesh carry= mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
