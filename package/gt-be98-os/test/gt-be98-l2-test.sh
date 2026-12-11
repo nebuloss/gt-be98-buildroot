@@ -249,6 +249,18 @@ L trunk-add bcawl0-1.sta2 - 33,,4 > /dev/null; check "a malformed list refused (
 L trunk-add bcawl0-1.sta2 - 5000 > /dev/null; check "a VID out of range refused" 1 $?
 L down wifi brwifi55; L trunk-add bcawl0-1.sta2 > /dev/null
 check "trunk-add without a list = all (as before)" "brwifi31 brwifi41 carry all" "$(master bh1.33) $(master bh1.444) $(grep '^carry' "$T/run/gt-be98-l2/trunks/bh1")"
+# [RC17.2 q749] the LIVE carry after a reload: hostapd restarts the backhaul BSS, the kernel deletes the AP_VLAN and
+# with it every bh1.<vid> (gt-be98-l2's records stay), the hook misses WDS-STA-INTERFACE-REMOVED and the AP_VLAN
+# comes back under the SAME name; gt-be98-mesh sync then re-runs trunk-add. Every carried VID must be live again.
+L trunk-add bcawl0-1.sta2 - 33,444 > /dev/null
+kdel() { rm -rf "${N:?}/$1"; grep -v "^$1 |" "$T/vlancfg" > "$T/v.new"; mv "$T/v.new" "$T/vlancfg"; for b in "$N"/*/brif/"$1"; do [ -L "$b" ] && rm -f "$b"; done; }
+for d in bh1.33 bh1.444; do kdel $d; done; kdel bcawl0-1.sta2; port bcawl0-1.sta2
+check "precondition: the kernel took bh1.33 and bh1.444, the records still name them" "no no yes" "$(ex bh1.33) $(ex bh1.444) $(grep -q 'bh1.33' "$T/run/gt-be98-l2/brwifi31" && echo yes || echo no)"
+L trunk-add bcawl0-1.sta2 - 33,444 > /dev/null; check "trunk-add after the AP_VLAN came back: rc 0" 0 $?
+check "... bh1.33 and bh1.444 LIVE again (VLAN of the new AP_VLAN, in their bridges)" "brwifi31 brwifi41 yes yes" \
+	"$(master bh1.33) $(master bh1.444) $(grep -qx 'bh1.33 | 33 | bcawl0-1.sta2' "$T/vlancfg" && echo yes || echo no) $(grep -qx 'bh1.444 | 444 | bcawl0-1.sta2' "$T/vlancfg" && echo yes || echo no)"
+kdel bh1.33; L up lan brwifi31 rnr0 33; check "a bridge's own up re-creates a recorded-but-gone bh1.33 too" "0 brwifi31" "$? $(master bh1.33)"
+L trunk-add bcawl0-1.sta2 > /dev/null
 # the leaf's bridges (uplink bhs) never get a downlink: no loop on a box
 port bcawl1
 L up wifi brwifi131 bhs 33; check "up on bhs without an uplink: refused" 1 $?

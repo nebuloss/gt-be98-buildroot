@@ -419,6 +419,9 @@ bh_attach() {
 	o=$(master_of "$s")
 	[ -z "$o" ] || [ "$o" = "$b" ] || { err "$s is a port of $o: $b not carried over the backhaul"; return 1; }
 	[ -e "$SYSNET/$T_DEV" ] || { err "backhaul link $T_DEV ($a) not present: $b not carried"; return 1; }
+	# [RC17.2 q749] a recorded member the kernel deleted (its AP_VLAN went with a hostapd restart; the
+	# REMOVED event missed, the AP_VLAN back under the same name): the record goes, the member is made again
+	case " $S_BH " in *" $s:"*) [ -e "$SYSNET/$s" ] || { w=; for o in $S_BH; do [ "${o%%:*}" = "$s" ] || w="$w $o"; done; S_BH=$w; st_write "$b"; } ;; esac
 	case " $S_BH " in *" $s:"*) made=${S_BH#*" $s:"}; made=${made%% *} ;; *)
 		if [ -e "$SYSNET/$s" ]; then
 			vlan_is "$s" "$T_DEV" "$BHV" || { err "$s exists and is not VLAN $BHV of $T_DEV"; return 1; }
