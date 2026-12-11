@@ -453,6 +453,7 @@ GT_BE98_NOW=40000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=40030 ru
 check "STA_LINK_IDLE=30 (conf.d): step 1 after 30 s" "1" "$(sed -n 's/^step //p' "$LW")"
 run linkwatch eth0 "$T/sta.conf" sumlw
 check "linkwatch eth0: refused" 1 "$rc"
+check "the monitor clears the link watchdog state when it starts (no idle period spans two monitors)" yes "$(sed -n '/^monitor()/,/while :; do/p' "$H" | grep -q 'rm -f "$S"/\*.lw' && echo yes || echo no)"
 check "the monitor runs linkwatch for every station" yes "$(sed -n '/^monitor()/,/^}/p' "$H" | grep -q 'linkwatch "$d" "$c" "$s"' && echo yes || echo no)"
 : > "$T/confd"; kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; rm -f "$LW"
 
