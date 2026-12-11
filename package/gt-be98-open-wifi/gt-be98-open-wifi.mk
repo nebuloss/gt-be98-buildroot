@@ -102,7 +102,7 @@
 #  (with d225b952, the iovar table back in order), the iovar census in gate G6, G2 RED-known on an inherited
 #  base RED, gate declarations (tools/om/declared/dev-int3-2026-12-08.txt) and the param census of the merged
 #  make bench (395+4). Driver identical to df6e5ae4 (tools only since).
-GT_BE98_OPEN_WIFI_VERSION = ae9c698760adf8127ce79151a97bd28e9ea56961
+GT_BE98_OPEN_WIFI_VERSION = 84e0ea7fa5cbd6320229cd2374838ae905892403
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
