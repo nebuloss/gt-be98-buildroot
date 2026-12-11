@@ -181,9 +181,16 @@ extra_started_commands="reroute reload"
 GW_FOLLOW=${GT_BE98_GW_FOLLOW-rc-service --ifstarted gt-be98-gw reload}
 # features: what this service takes, for the web UI (a line "features <word>..."):
 # tagged = LAN_JACK_<n> tagged=all|<list>; networks = a VLAN of a network
-# without an SSID (NETWORKS_FILE) is a port's network too
+# without an SSID (NETWORKS_FILE) is a port's network too; leaftrunk = a mesh
+# leaf's bare jacks (and rnr0) take a trunk profile (native=<vid>|none
+# tagged=<vid>[,<vid>...]); leaf = this box is a mesh leaf now (`gt-be98-lan
+# leaf`), so its bare jacks take one
 extra_commands="features"
-features() { echo "features tagged networks netbridges"; }
+features() {
+	local l=
+	[ "$("$LANTOOL" leaf 2>/dev/null)" = yes ] && l=" leaf"
+	echo "features tagged networks netbridges leaftrunk$l"
+}
 
 depend() {
 	need gt-be98-netguard

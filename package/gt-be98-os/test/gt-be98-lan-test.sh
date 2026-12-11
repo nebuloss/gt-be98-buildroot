@@ -849,11 +849,17 @@ r=$(netl "brwifi7:921" eval 'JT=; jack_tagged 6 930 all; echo "$JT"'); [ "$r" = 
 mv "$T/nets.conf" "$T/nets.off"
 r=$(netl "brwifi7:921" lan_net_bridge 930 || echo none); [ "$r" = none ] && ok "control: without the networks file VLAN 930 has no network" || ko "control 930 -> $r"
 mv "$T/nets.off" "$T/nets.conf"
-r=$(
-	eerror() { :; }; LAN_CONF_FILE="$T/lan.conf"; . "$SRC/init.d/gt-be98-lan"
+featq() { (
+	eerror() { :; }; LAN_CONF_FILE="$T/lan.conf"; GT_BE98_LANTOOL="$1"; . "$SRC/init.d/gt-be98-lan"
 	echo "$extra_commands|$(features)"
-)
-[ "$r" = "features|features tagged networks netbridges" ] && ok "rc-service gt-be98-lan features (an extra command: answers when stopped too): features tagged networks netbridges" || ko "features: [$r]"
+); }
+printf '#!/bin/sh\n[ "$1" = leaf ] && echo no\n' > "$T/lt-no"; printf '#!/bin/sh\n[ "$1" = leaf ] && echo yes\n' > "$T/lt-yes"; chmod +x "$T/lt-no" "$T/lt-yes"
+r=$(featq "$T/lt-no")
+[ "$r" = "features|features tagged networks netbridges leaftrunk" ] && ok "rc-service gt-be98-lan features (an extra command: answers when stopped too): features tagged networks netbridges leaftrunk" || ko "features: [$r]"
+r=$(featq "$T/lt-yes")
+[ "$r" = "features|features tagged networks netbridges leaftrunk leaf" ] && ok "features on a mesh leaf: ... leaftrunk leaf" || ko "features leaf: [$r]"
+r=$(featq "$T/absent-tool")
+[ "$r" = "features|features tagged networks netbridges leaftrunk" ] && ok "features control: no leaf tool answer: no leaf word" || ko "features no tool: [$r]"
 # the service: a jack on a network without an SSID, and one tagged with one
 printf 'WIFI_TRUNK="rnr0"\nWIFI_VLANS="brwifi9:921"\n' > "$T/svc/l2.conf"
 printf 'LAN_PORT_rnr1=""\nLAN_JACK_4="native=930"\nLAN_JACK_6="native=921 tagged=940"\n' > "$T/lan.conf"
