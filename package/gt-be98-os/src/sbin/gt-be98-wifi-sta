@@ -813,7 +813,11 @@ linkwatch() {
 monitor() {
 	local b d c s f fr af now last
 	trap 'exit 0' TERM INT
-	log "monitor: every ${STA_POLL}s (processes, channel follow)"
+	# [STA-LINKWATCH] an idle period never spans two monitors: a state file left by an earlier
+	# one (a service restart while not associated) would date the period from then and escalate
+	# at once, skipping steps (leaf q728: "not associated for 509s", step 2 at the first poll)
+	rm -f "$S"/*.lw 2>/dev/null
+	log "monitor: every ${STA_POLL}s (processes, channel follow, link watchdog)"
 	while :; do
 		sleep "$STA_POLL" &
 		wait $!

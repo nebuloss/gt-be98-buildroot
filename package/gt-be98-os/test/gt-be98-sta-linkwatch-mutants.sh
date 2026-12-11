@@ -35,5 +35,6 @@ mutant "association does not reset" 's/^		rm -f "$S\/$d.lw"$/		:/'
 mutant "escalations not logged" 's/log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, /echo "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, /'
 mutant "STA_LINKWATCH=0 ignored" 's/^	\[ "$STA_LINKWATCH" = 1 \] || return 0$/	:/'
 mutant "the monitor does not run it" 's/^			linkwatch "$d" "$c" "$s"$/			:/'
+mutant "a stale state file survives a monitor restart" 's/^	rm -f "$S"\/\*.lw 2>\/dev\/null$/	:/'
 echo "linkwatch mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
