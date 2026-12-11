@@ -383,12 +383,21 @@ nbr_merge() {	# <band> <new records> <now>
 	mv "$sd/nbr.n" "$sd/nbr"
 }
 
-# the scan list of band $1 on dev $2: enabled channels (6 GHz: PSCs + ours)
+# the scan list of band $1 on dev $2: enabled channels OF THAT BAND (6 GHz:
+# PSCs + ours). Every radio's wiphy lists all three bands (the BCM6726 is
+# tri-band silicon), but its firmware serves one: a channel of another band is
+# refused (BADCHAN, then -EINVAL from the driver), so an unfiltered list made
+# most of the 5/6 GHz round-robin steps fail (RC17.1 syslog: rc=234 -22).
+# Ranges: 2g < 3000 MHz, 5gl 5150..5350, 5gh 5470..5895, 6g >= 5925.
 scan_list() {
 	local op
 	op=$(op_read "$2")
 	phy_channels "$2" | awk -v b="$1" -v of="${op%% *}" '
 		$3 == 1 { next }
+		b == "2g" && $1 >= 3000 { next }
+		b == "5gl" && ($1 < 5150 || $1 > 5350) { next }
+		b == "5gh" && ($1 < 5470 || $1 > 5895) { next }
+		b == "6g" && $1 < 5925 { next }
 		b == "6g" && ($2 - 5) % 16 != 0 && $1 != of { next }
 		$5 == "unavailable" { next }
 		{ printf "%s%s", (n++ ? " " : ""), $1 }
