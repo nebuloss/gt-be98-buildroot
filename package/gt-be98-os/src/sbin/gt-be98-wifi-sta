@@ -80,6 +80,26 @@
 #   gt-be98-wifi-sta repeater DEV   the station's repeater mode and bridge
 #                                   ("4addr|multiap <bridge or ->", from the
 #                                   plan; nothing, exit 1: not a repeater)
+#   gt-be98-wifi-sta linkwatch DEV CONF SUM  one step of the LINK WATCHDOG
+#                                   (2026-12-11; the monitor runs it every
+#                                   STA_POLL s): a station that is not
+#                                   associated and not working on it
+#                                   (wpa_state SCANNING, DISCONNECTED,
+#                                   INACTIVE or none) for STA_LINK_IDLE s
+#                                   (60) is escalated, one step per idle
+#                                   period: 1 enable_network all +
+#                                   reassociate (a scan the supplicant asked
+#                                   for itself), 2 wpa_supplicant restarted,
+#                                   3 gt-be98-wifi restarted, at most once
+#                                   per STA_LINK_SVC_MIN s (600), the gap
+#                                   doubling up to STA_LINK_SVC_MAX s (3600)
+#                                   while it stays down (rate-limited: step
+#                                   1 instead). Every escalation goes to
+#                                   syslog. Association resets it. Why: a
+#                                   scan the driver ends as aborted leaves
+#                                   wpa_supplicant 2.12 with no next scan
+#                                   (leaf 2026-12-11, 16 min off the bridge).
+#                                   State $S/<dev>.lw. STA_LINKWATCH=0 off
 #   gt-be98-wifi-sta monitor        the daemon (gt-be98-wifi starts it):
 #                                   every STA_POLL s, a dead wpa_supplicant
 #                                   or DHCP client is restarted, and when the
@@ -161,6 +181,11 @@ STA_FOLLOW_MIN=$(num "$(setting STA_FOLLOW_MIN 120)" 120)
 STA_DEFAULT_ROUTE=$(setting STA_DEFAULT_ROUTE 1)
 STA_DHCP=$(setting STA_DHCP 1)
 STA_BRIDGE_WAIT=$(num "$(setting STA_BRIDGE_WAIT 60)" 60)
+# the link watchdog (header linkwatch)
+STA_LINKWATCH=$(setting STA_LINKWATCH 1)
+STA_LINK_IDLE=$(num "$(setting STA_LINK_IDLE 60)" 60)
+STA_LINK_SVC_MIN=$(num "$(setting STA_LINK_SVC_MIN 600)" 600)
+STA_LINK_SVC_MAX=$(num "$(setting STA_LINK_SVC_MAX 3600)" 3600)
 STA_REBRIDGE=$(num "$(setting STA_REBRIDGE 600)" 600)
 # the band order (header bandstep)
 STA_BAND_WAIT=$(num "$(setting STA_BAND_WAIT 90)" 90)
@@ -726,10 +751,70 @@ fbcheck() {
 	unbridged_set "$d" "$br"
 }
 
+# the link watchdog (header linkwatch): $S/<dev>.lw "since <epoch>" (start of
+# the current idle period), "step <0-2>" (the last step taken), "svc <epoch>"
+# (the last service restart), "gap <s>" (the next minimum service gap)
+lw_get() { sed -n "s/^$2 //p" "$S/$1.lw" 2>/dev/null | head -n1; }
+lw_put() {	# dev since step svc gap
+	printf 'since %s\nstep %s\nsvc %s\ngap %s\n' "$2" "$3" "$4" "$5" > "$S/$1.lw.new" && mv "$S/$1.lw.new" "$S/$1.lw"
+}
+linkwatch() {
+	local d=$1 c=$2 sum=$3 st t since step svc gap next
+	[ "$STA_LINKWATCH" = 1 ] || return 0
+	state_dir
+	st=$(wpa_state "$d"); t=$(now)
+	case "$st" in
+	COMPLETED)
+		step=$(num "$(lw_get "$d" step)" 0); svc=$(num "$(lw_get "$d" svc)" 0)
+		[ "$step" != 0 ] || [ "$svc" != 0 ] && log "$d: linkwatch: associated again (last step $step$([ "$svc" != 0 ] && echo ", a service restart at $svc"))"
+		rm -f "$S/$d.lw"
+		return 0 ;;
+	SCANNING|DISCONNECTED|INACTIVE|'') ;;
+	*)	# AUTHENTICATING, ASSOCIATING, the handshakes: it is working on it
+		svc=$(lw_get "$d" svc); gap=$(lw_get "$d" gap)
+		lw_put "$d" "$t" 0 "${svc:-0}" "${gap:-$STA_LINK_SVC_MIN}"
+		return 0 ;;
+	esac
+	since=$(lw_get "$d" since); step=$(lw_get "$d" step); svc=$(lw_get "$d" svc); gap=$(lw_get "$d" gap)
+	since=$(num "$since" ""); step=$(num "$step" 0); svc=$(num "$svc" 0); gap=$(num "$gap" "$STA_LINK_SVC_MIN")
+	if [ -z "$since" ]; then
+		lw_put "$d" "$t" 0 "$svc" "$gap"
+		return 0
+	fi
+	[ $((t - since)) -ge "$STA_LINK_IDLE" ] || return 0
+	next=$((step + 1))
+	if [ $next -ge 3 ]; then
+		if [ $((t - svc)) -ge "$gap" ]; then
+			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
+			lw_put "$d" "$t" 0 "$t" $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))
+			rc-service gt-be98-wifi restart > /dev/null 2>&1
+			return 0
+		fi
+		log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3 rate-limited ($((svc + gap - t))s left): step 1 again"
+		next=1
+	fi
+	if [ $next = 1 ]; then
+		[ $step = 2 ] || log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 1, enable_network all + reassociate"
+		lw_put "$d" "$t" 1 "$svc" "$gap"
+		wcli "$d" enable_network all > /dev/null
+		wcli "$d" reassociate > /dev/null
+		return 0
+	fi
+	log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 2, wpa_supplicant restarted"
+	lw_put "$d" "$t" 2 "$svc" "$gap"
+	stop_pid "$S/$d.wpa.pid"
+	up "$d" "$c" "$sum" > /dev/null 2>&1
+	return 0
+}
+
 monitor() {
 	local b d c s f fr af now last
 	trap 'exit 0' TERM INT
-	log "monitor: every ${STA_POLL}s (processes, channel follow)"
+	# [STA-LINKWATCH] an idle period never spans two monitors: a state file left by an earlier
+	# one (a service restart while not associated) would date the period from then and escalate
+	# at once, skipping steps (leaf q728: "not associated for 509s", step 2 at the first poll)
+	rm -f "$S"/*.lw 2>/dev/null
+	log "monitor: every ${STA_POLL}s (processes, channel follow, link watchdog)"
 	while :; do
 		sleep "$STA_POLL" &
 		wait $!
@@ -751,6 +836,8 @@ monitor() {
 			fi
 			# the band order (generator fallback=)
 			bandstep "$d"
+			# the link watchdog: a station idle and not associated is escalated
+			linkwatch "$d" "$c" "$s"
 			if [ -n "$(find "$LOGDIR/wpa_supplicant-$d.log" -size +1024k 2>/dev/null)" ]; then
 				: > "$LOGDIR/wpa_supplicant-$d.log"
 			fi
@@ -785,6 +872,7 @@ repeater) [ $# = 1 ] || die "repeater DEV"; need_dev "$1"; repeater "$1" ;;
 bridged) [ $# = 1 ] || die "bridged DEV"; need_dev "$1"; bridged "$1" ;;
 fbcheck) [ $# = 3 ] || die "fbcheck DEV CONF SUM"; need_dev "$1"; fbcheck "$@" ;;
 bandstep) [ $# = 1 ] || die "bandstep DEV"; need_dev "$1"; bandstep "$1" ;;
+linkwatch) [ $# = 3 ] || die "linkwatch DEV CONF SUM"; need_dev "$1"; linkwatch "$@" ;;
 band)	band ;;
 monitor) monitor ;;
 *)	sed -n '/^#   gt-be98-wifi-sta up/,/^#   (no argument/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
