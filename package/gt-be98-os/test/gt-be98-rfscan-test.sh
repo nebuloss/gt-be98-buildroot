@@ -384,6 +384,25 @@ if [ $PY = 1 ]; then
 		"$(jget "$O" "(lambda k: (k[1] > k[6] > 0, k[1] > 0.5, k[11]))({c['ch']: c['nbr'] for c in j['candidates']})")"
 fi
 
+# ---- T16 every wiphy lists all three bands (the BCM6726): each radio scans its OWN band only ----
+tri() {	# the full tri-band table, as the real phys print it
+	echo "Band 1:"; for c in 1 5 6 13; do printf '\t* %d MHz [%d] \n' $((2407 + 5 * c)) $c; done
+	echo "Band 2:"; for c in 36 64; do printf '\t* %d MHz [%d] \n' $((5000 + 5 * c)) $c; done
+	for c in 100 144; do printf '\t* %d MHz [%d] \n' $((5000 + 5 * c)) $c; done
+	echo "Band 4:"; for c in 5 21 33; do printf '\t* %d MHz [%d] \n\t  No IR\n' $((5950 + 5 * c)) $c; done
+}
+tri > "$T/iw/phy0.channels"; tri > "$T/iw/phy2.channels"; tri > "$T/iw/phy3.channels"
+printf 'Interface bcawl2\n\ttype AP\n\tchannel 33 (6115 MHz), width: 160 MHz, center1: 6185 MHz\n' > "$T/iw/info.bcawl2"
+for bd in "5gl bcawl0" "6g bcawl2" "2g bcawl3"; do set -- $bd; : > "$T/cmds"; $SH "$S" scan $1 > /dev/null; eval "L_$1=\"\$(sed -n 's/^$2 scan //p' \"\$T/cmds\")\""; done
+check "T16 tri-band wiphy, 5gl: 5180 5320 only" "5180 5320" "$L_5gl"
+check "T16b tri-band wiphy, 6g: PSC 5975 6055 + our 6115, no 2432 (ch 5 of 2.4 GHz)" "5975 6055 6115" "$L_6g"
+check "T16c tri-band wiphy, 2g: 2412 2432 2437 2472 only" "2412 2432 2437 2472" "$L_2g"
+rm -f "$T/iw/info.bcawl2"	# 6g back to not serving (T15b)
+# T16d the NOP rule inside the band (T5's NOP channel 100 is out of 5gl's band now, so it no longer probes the rule)
+{ tri; } | awk '/\[64\]/ { print "\t* 5260 MHz [52] "; print "\t  Radar detection"; print "\t  DFS state: unavailable (for 10 sec)"; print "\t  DFS CAC time: 60000 ms" } { print }' > "$T/iw/phy0.channels"
+: > "$T/cmds"; $SH "$S" scan 5gl > /dev/null
+check "T16d 5gl channel 52 in NOP is left out of the in-band list" "5180 5320" "$(sed -n 's/^bcawl0 scan //p' "$T/cmds")"
+
 # ---- T15 usage ----
 $SH "$S" scan 7g > "$O"; rc=$?
 check "T15 a bad band: exit 2, a JSON error, no I/O" "2 error" "$rc $(sed -n 's/^{"\(error\)".*/\1/p' "$O")"
