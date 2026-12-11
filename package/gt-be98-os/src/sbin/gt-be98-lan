@@ -3,6 +3,9 @@
 # gt-be98-lan detect <port> <seconds> : Detect VLANs on one wired port (owner 11-23).
 # gt-be98-lan detect-status <port>    : the last/current result of that port (JSON).
 # gt-be98-lan rnr0-role               : "lan" or "uplink": THE ONE DECISION of rnr0's role.
+# gt-be98-lan leaf                    : "yes" on a mesh leaf (a station block with trunk=1 in the
+#                                       Wi-Fi network list), else "no": the leaf's bare jacks
+#                                       rnr2..rnr6 may then be LAN trunk ports too (tagged VLANs).
 #
 # rnr0's ROLE (owner 2026-12-07, the RT-BE86U bridge box): rnr0 is the box's uplink and
 # management port (DHCP client, the WAN, the web UI's default), EXCEPT on a mesh LEAF whose
@@ -66,11 +69,10 @@ conf_get() {
 }
 
 WIFI_CONFS=${GT_BE98_WIFI_CONFS:-/etc/conf.d/gt-be98-wifi-ap /etc/conf.d/gt-be98-wifi}
-# rnr0's role (header): "lan" or "uplink" on stdout
-rnr0_role() {
-	local v f nl
-	v=$(conf_get LAN_PORT_rnr0 'a-z0-9=, ')
-	case " $v " in "  "|*" enabled=0 "*) echo uplink; return 0 ;; esac
+# rc 0 when the box is a mesh LEAF: a station block of the Wi-Fi network list
+# with trunk=1 (the configuration only, as rnr0's role)
+is_leaf() {
+	local f nl
 	nl=
 	for f in $WIFI_CONFS; do
 		[ -f "$f" ] || continue
@@ -83,10 +85,17 @@ rnr0_role() {
 		/^station=/ { st = 1; next }
 		st && /^trunk=1[ \t]*$/ { leaf = 1 }
 		END { exit !leaf }' "$nl"; then
-		echo lan
-	else
-		echo uplink
+		return 0
 	fi
+	return 1
+}
+
+# rnr0's role (header): "lan" or "uplink" on stdout
+rnr0_role() {
+	local v
+	v=$(conf_get LAN_PORT_rnr0 'a-z0-9=, ')
+	case " $v " in "  "|*" enabled=0 "*) echo uplink; return 0 ;; esac
+	if is_leaf; then echo lan; else echo uplink; fi
 }
 
 rtl_dir() {
@@ -304,5 +313,6 @@ case "${1:-}" in
 detect) shift; detect "$@" ;;
 detect-status) shift; detect_status "$@" ;;
 rnr0-role) rnr0_role ;;
-*) say "usage: gt-be98-lan detect <4..7|rnr0|rnr2..rnr6> <$SECS_MIN..$SECS_MAX> | detect-status <port> | rnr0-role"; exit 2 ;;
+leaf) if is_leaf; then echo yes; else echo no; fi ;;
+*) say "usage: gt-be98-lan detect <4..7|rnr0|rnr2..rnr6> <$SECS_MIN..$SECS_MAX> | detect-status <port> | rnr0-role | leaf"; exit 2 ;;
 esac

@@ -35,7 +35,7 @@
 #   - the bare ports (GT-BE98: rnr2, rnr3; RT-BE86U: rnr3..rnr6 = the
 #     jacks labelled 4..1): LAN_PORT_<port>="native=<vid> tagged=none",
 #     the port itself in the bridge (tagged=none only: a bare port carries
-#     its native VLAN alone).
+#     its native VLAN alone) — except on a mesh leaf, below.
 #   - rnr0 on a MESH LEAF only (owner 2026-12-07, the RT-BE86U bridge box:
 #     `gt-be98-lan rnr0-role` = lan, a station trunk=1 in the Wi-Fi network
 #     list): LAN_PORT_rnr0="native=<vid>|none tagged=none|<vid>[,<vid>...]",
@@ -49,6 +49,14 @@
 #     service after its own apply). The BPDU guard covers rnr0 and every
 #     rnr0.<vid> (one latch, "rnr0": the whole port), and gt-be98-netguard's
 #     backhaul loop guard too.
+#   - a mesh leaf's bare jacks (2026-12-11; `gt-be98-lan leaf` = yes, a
+#     station trunk=1, no LAN_PORT_rnr0 needed): LAN_PORT_rnrN takes the
+#     same trunk profile as rnr0 (tagged VLANs, native=<vid>|none), each
+#     jack a LAN trunk of its own: <jack>.<vid> in each tagged VID's
+#     network bridge, the native one bare. Same rules as rnr0: only while
+#     the leaf's uplink runs, one guard latch per jack (the BPDU guard and
+#     the backhaul loop guard both match the jack and every <jack>.<vid>).
+#     A box that is no leaf refuses a tagged bare jack, as before.
 # A port's network may be any network of the web UI's list,
 # /etc/gt-be98-networks.conf (saved to /jffs), with or without an SSID: its
 # bridge is brwifi<100000 + its id> (gt-be98-net holds it; the SSIDs bound to
@@ -259,12 +267,20 @@ vports_conf() {
 	local p t
 	VPORTS=
 	t=$(wifi_trunk)
-	R0_NATIVE= R0_TAGGED= R0_ON=
+	R0_NATIVE= R0_TAGGED= R0_ON= TPORTS=
 	for p in rnr0 $BARE_PORTS; do
-		if [ "$p" = rnr0 ]; then
-			rnr0_conf || return 1
-			[ -n "$R0_NATIVE" ] || continue
-			VPORTS="${VPORTS:+$VPORTS }rnr0"; VNATIVE_rnr0=$R0_NATIVE
+		# rnr0 always, a bare port whose profile is a trunk's (tagged VLANs, or
+		# native=none): a mesh leaf's LAN trunk port (trunkport_conf)
+		if [ "$p" = rnr0 ] || trunk_profile "$p"; then
+			[ "$p" = rnr0 ] || [ "$p" != "$t" ] || { eerror "$p is the Wi-Fi trunk port (WIFI_TRUNK): refused as a LAN trunk"; return 1; }
+			trunkport_conf "$p" || return 1
+			[ "$p" != rnr0 ] || { R0_NATIVE=$TP_NATIVE R0_TAGGED=$TP_TAGGED R0_ON=$TP_ON; }
+			[ -n "$TP_ON" ] || continue
+			if [ -n "$TP_TAGGED" ]; then
+				TPORTS="${TPORTS:+$TPORTS }$p"; eval "TTAG_$p=\$TP_TAGGED"
+			fi
+			[ -n "$TP_NATIVE" ] || continue
+			VPORTS="${VPORTS:+$VPORTS }$p"; eval "VNATIVE_$p=\$TP_NATIVE"
 			continue
 		fi
 		profile_parse "LAN_PORT_$p" || { eerror "$P_ERR"; return 1; }
@@ -277,56 +293,73 @@ vports_conf() {
 	return 0
 }
 
-# a mesh leaf's rnr0 as its LAN trunk (header): LAN_PORT_rnr0 into R0_ON (1:
-# applied now), R0_NATIVE ("" = no untagged network) and R0_TAGGED (VIDs).
-# rc 1 (refused, the whole service) when rnr0 is not a leaf's LAN port or the
-# profile is malformed; rc 0 with R0_ON empty when the leaf's uplink does not
-# run yet (gt-be98-wifi's reload applies it later)
-rnr0_conf() {
+# is LAN_PORT_$1 (a bare port) a trunk's profile: tagged VLANs, or native=none?
+trunk_profile() {
+	local w
+	for w in $(conf_get "LAN_PORT_$1" 'a-z0-9=, '); do
+		case "$w" in tagged=none) ;; tagged=*|native=none) return 0 ;; esac
+	done
+	return 1
+}
+
+# a mesh leaf's LAN trunk port $1 (header: rnr0, and the leaf's bare jacks
+# rnr2..rnr6 with a trunk's profile): LAN_PORT_$1 into TP_ON (1: applied now),
+# TP_NATIVE ("" = no untagged network) and TP_TAGGED (VIDs). rc 1 (refused,
+# the whole service) when the box is no mesh leaf (rnr0: rnr0 is not the
+# leaf's LAN port) or the profile is malformed; rc 0 with TP_ON empty when
+# the leaf's uplink does not run yet (gt-be98-wifi's reload applies it later)
+trunkport_conf() {
+	local P=$1
 	local v w k native= tagged=none enabled=1 t n=0
-	v=$(conf_get LAN_PORT_rnr0 'a-z0-9=, ')
+	TP_NATIVE= TP_TAGGED= TP_ON=
+	v=$(conf_get LAN_PORT_$P 'a-z0-9=, ')
 	if [ -z "$v" ]; then
-		[ -z "$(conf_get LAN_PORT_rnr0 '^"')" ] && return 0
-		eerror "LAN_PORT_rnr0 refused (native=<vid>|none tagged=none|<vid>[,<vid>...] [enabled=0|1])"; return 1
+		[ -z "$(conf_get LAN_PORT_$P '^"')" ] && return 0
+		eerror "LAN_PORT_$P refused (native=<vid>|none tagged=none|<vid>[,<vid>...] [enabled=0|1])"; return 1
 	fi
 	for w in $v; do
 		k=${w%%=*}
 		case "$k=" in
 		native=) native=${w#*=} ;; tagged=) tagged=${w#*=} ;; enabled=) enabled=${w#*=} ;;
-		*) eerror "LAN_PORT_rnr0: '$w' refused (native=, tagged=, enabled=)"; return 1 ;;
+		*) eerror "LAN_PORT_$P: '$w' refused (native=, tagged=, enabled=)"; return 1 ;;
 		esac
 	done
-	case "$enabled" in 0) return 0 ;; 1) ;; *) eerror "LAN_PORT_rnr0: enabled=$enabled refused (0|1)"; return 1 ;; esac
-	if [ "$("$LANTOOL" rnr0-role 2>/dev/null)" != lan ]; then
+	case "$enabled" in 0) return 0 ;; 1) ;; *) eerror "LAN_PORT_$P: enabled=$enabled refused (0|1)"; return 1 ;; esac
+	if [ "$P" = rnr0 ] && [ "$("$LANTOOL" rnr0-role 2>/dev/null)" != lan ]; then
 		eerror "rnr0 is the uplink and management port: never a LAN port (LAN_PORT_rnr0 refused)"
 		eerror "(only a mesh leaf's rnr0 is: a station block with trunk=1 in the Wi-Fi network list)"
 		return 1
 	fi
+	if [ "$P" != rnr0 ] && [ "$("$LANTOOL" leaf 2>/dev/null)" != yes ]; then
+		eerror "LAN_PORT_$P: tagged=$tagged native=${native:-?} refused: a bare port carries its native VLAN only (tagged=none)"
+		eerror "(tagged VLANs on a bare port: only on a mesh leaf, a station block with trunk=1 in the Wi-Fi network list)"
+		return 1
+	fi
 	case "$native" in
 	none|'') native= ;;
-	*) valid_vid "$native" && [ "$native" != 1 ] || { eerror "LAN_PORT_rnr0: native=$native refused (none, or a VLAN id 2-4094)"; return 1; } ;;
+	*) valid_vid "$native" && [ "$native" != 1 ] || { eerror "LAN_PORT_$P: native=$native refused (none, or a VLAN id 2-4094)"; return 1; } ;;
 	esac
 	case "$tagged" in
 	none) tagged= ;;
-	''|,*|*,|*,,*) eerror "LAN_PORT_rnr0: tagged=$tagged refused (none or <vid>[,<vid>...])"; return 1 ;;
+	''|,*|*,|*,,*) eerror "LAN_PORT_$P: tagged=$tagged refused (none or <vid>[,<vid>...])"; return 1 ;;
 	*)	v=
 		for w in $(echo "$tagged" | tr , ' '); do
 			if ! valid_vid "$w" || [ "$w" = 1 ] || [ "$w" = "$native" ]; then
-				eerror "LAN_PORT_rnr0: tagged VLAN '$w' refused (2-4094, not 1, not the native VLAN)"; return 1
+				eerror "LAN_PORT_$P: tagged VLAN '$w' refused (2-4094, not 1, not the native VLAN)"; return 1
 			fi
-			case " $v " in *" $w "*) eerror "LAN_PORT_rnr0: tagged VLAN $w listed twice"; return 1 ;; esac
+			case " $v " in *" $w "*) eerror "LAN_PORT_$P: tagged VLAN $w listed twice"; return 1 ;; esac
 			v="${v:+$v }$w"; n=$((n + 1))
 		done
-		[ $n -le $JACK_TAGGED_MAX ] || { eerror "LAN_PORT_rnr0: $n tagged VLANs refused (at most $JACK_TAGGED_MAX)"; return 1; }
+		[ $n -le $JACK_TAGGED_MAX ] || { eerror "LAN_PORT_$P: $n tagged VLANs refused (at most $JACK_TAGGED_MAX)"; return 1; }
 		tagged=$v ;;
 	esac
-	[ -n "$native$tagged" ] || { eerror "LAN_PORT_rnr0: native=none and tagged=none carry nothing (enabled=0 to turn it off)"; return 1; }
+	[ -n "$native$tagged" ] || { eerror "LAN_PORT_$P: native=none and tagged=none carry nothing (enabled=0 to turn it off)"; return 1; }
 	t=$(wifi_trunk)
 	if [ "$t" != bhs ]; then
-		ewarn "rnr0 (LAN_PORT_rnr0): the mesh leaf's uplink is not running (trunk $t): rnr0 is bridged once gt-be98-wifi brings it up"
+		ewarn "$P (LAN_PORT_$P): the mesh leaf's uplink is not running (trunk $t): $P is bridged once gt-be98-wifi brings it up"
 		return 0
 	fi
-	R0_NATIVE=$native R0_TAGGED=$tagged R0_ON=1
+	TP_NATIVE=$native TP_TAGGED=$tagged TP_ON=1
 }
 
 # the four 2.5G jacks of the RTL8372 (switch ports 4..7) into JACKS ("4 6":
@@ -495,7 +528,7 @@ load_conf() {
 		*) eerror "LAN port '$p' refused: rnr1..rnr6 only"; return 1 ;;
 		esac
 		[ "$p" != "$t" ] || { eerror "$p is the Wi-Fi trunk port (WIFI_TRUNK): refused"; return 1; }
-		case " $VPORTS " in *" $p "*) eerror "$p has a VLAN profile (LAN_PORT_$p) and is in LAN_PORTS: one or the other"; return 1 ;; esac
+		case " $VPORTS ${TPORTS:-} " in *" $p "*) eerror "$p has a VLAN profile (LAN_PORT_$p) and is in LAN_PORTS: one or the other"; return 1 ;; esac
 		# rnr1 in LAN_PORTS: all four jacks untagged on bare rnr1 (VLAN 1)
 		if [ "$p" = rnr1 ] && [ -n "$JACKS" ]; then
 			eerror "rnr1 is in LAN_PORTS (the routed LAN: the four 2.5G jacks untagged on bare rnr1, VLAN 1) and jack(s) $JACKS have an enabled VLAN profile (LAN_JACK_<n>, or LAN_PORT_rnr1): one or the other"
@@ -697,8 +730,9 @@ guard_nft_text() {
 	echo "		type filter hook prerouting priority -200; policy accept;"
 	echo "		iifname @tripped drop"
 	for p in $1; do
-		# a leaf's rnr0 trunk: the bare port and every rnr0.<vid>
-		if [ "$p" = rnr0 ]; then i='"rnr0*"'; else i="\"$p\""; fi
+		# a leaf's trunk port (rnr0, a bare jack with tagged VLANs): the bare
+		# port and every <port>.<vid>
+		case "$p ${TPORTS:-}" in rnr0\ *|*" $p"|*" $p "*) i="\"$p*\"" ;; *) i="\"$p\"" ;; esac
 		echo "		iifname $i ether daddr 01:80:c2:00:00:00 add @tripped { iifname } counter name \"bpdu_in_$p\" drop"
 	done
 	for p in ${4:-}; do
@@ -867,25 +901,27 @@ vports_apply() {
 		want="$want $p:$b:$v"; ports="$ports $p"
 		case " $subs " in *" $t.$v "*) ;; *) subs="$subs $t.$v" ;; esac
 	done
-	# a leaf's rnr0 trunk: each tagged VID's network bridge gets rnr0.<vid>
-	# (gt-be98-l2's wired member); latched as a whole port
-	if [ -n "${R0_ON:-}" ] && [ -n "$R0_TAGGED" ]; then
-		if grep -qx rnr0 "$TRIPPED" 2>/dev/null; then
-			ewarn "rnr0: latched off by a guard, its tagged VLANs not bridged (rc-service gt-be98-lan restart clears it)"
-		elif ! iface_wait rnr0; then
-			ewarn "rnr0: no such interface, its tagged VLANs skipped"; rc=1
+	# a leaf's LAN trunk ports (rnr0, its bare jacks with a trunk's profile):
+	# each tagged VID's network bridge gets <port>.<vid> (gt-be98-l2's wired
+	# member); latched as a whole port
+	for p in ${TPORTS:-}; do
+		eval "tg=\$TTAG_$p"
+		if grep -qx "$p" "$TRIPPED" 2>/dev/null; then
+			ewarn "$p: latched off by a guard, its tagged VLANs not bridged (rc-service gt-be98-lan restart clears it)"
+		elif ! iface_wait "$p"; then
+			ewarn "$p: no such interface, its tagged VLANs skipped"; rc=1
 		else
-			for v in $R0_TAGGED; do
+			for v in $tg; do
 				if ! b=$(lan_net_bridge "$v"); then
-					eerror "LAN_PORT_rnr0: tagged VLAN $v has no network (the Wi-Fi network list / its carry=): not carried"
+					eerror "LAN_PORT_$p: tagged VLAN $v has no network (the Wi-Fi network list / its carry=): not carried"
 					rc=1; continue
 				fi
-				want="$want trnr0:$b:$v"
+				want="$want t$p:$b:$v"
 				case " $subs " in *" $t.$v "*) ;; *) subs="$subs $t.$v" ;; esac
-				subs="$subs rnr0.$v"
+				subs="$subs $p.$v"
 			done
 		fi
-	fi
+	done
 	# rnr0 as a leaf's LAN port carries no address and no DHCP client
 	# (dhcpcd's config denies it from its next start: this covers the running one)
 	if [ -n "${R0_ON:-}" ] && ! grep -qx rnr0lan $APPLIED 2>/dev/null; then
@@ -939,7 +975,7 @@ vports_apply() {
 		case " $subs " in *" $t.$v "*) ;; *) subs="$subs $t.$v" ;; esac
 	done
 	# the ports and jacks applied before and no longer wanted as they were
-	old=$(sed -n 's/^vport \([a-z0-9]*\) \([a-z0-9]*\) \([0-9]*\)$/\1:\2:\3/p; s/^jack \([4-7]\) \([a-z0-9]*\) \([0-9]*\)$/jack\1:\2:\3/p; s/^jacktag \([4-7]\) \([a-z0-9]*\) \([0-9]*\)$/tjack\1:\2:\3/p; s/^porttag \(rnr0\) \([a-z0-9]*\) \([0-9]*\)$/t\1:\2:\3/p' $APPLIED 2>/dev/null)
+	old=$(sed -n 's/^vport \([a-z0-9]*\) \([a-z0-9]*\) \([0-9]*\)$/\1:\2:\3/p; s/^jack \([4-7]\) \([a-z0-9]*\) \([0-9]*\)$/jack\1:\2:\3/p; s/^jacktag \([4-7]\) \([a-z0-9]*\) \([0-9]*\)$/tjack\1:\2:\3/p; s/^porttag \(rnr[0-6]\) \([a-z0-9]*\) \([0-9]*\)$/t\1:\2:\3/p' $APPLIED 2>/dev/null)
 	k=
 	for w in $old; do
 		case " $want " in *" $w "*) continue ;; esac
@@ -953,11 +989,11 @@ vports_apply() {
 	# then the bridges nothing wanted uses (the last user deletes them)
 	for b in $k; do "$L2" down lan "$b"; done
 	sed -i '/^vport /d; /^jack /d; /^jacktag /d; /^porttag /d' $APPLIED 2>/dev/null
-	# the guard's bare ports: a leaf's rnr0 trunk counts as one (its rule
-	# matches rnr0 and every rnr0.<vid>)
-	if [ -n "${R0_ON:-}" ] && [ -n "$R0_TAGGED" ]; then
-		case " $ports " in *" rnr0 "*) ;; *) ports="$ports rnr0" ;; esac
-	fi
+	# the guard's bare ports: each leaf trunk port counts as one (its rule
+	# matches the port and every <port>.<vid>)
+	for p in ${TPORTS:-}; do
+		case " $ports " in *" $p "*) ;; *) ports="$ports $p" ;; esac
+	done
 	# the guard (none wanted and none loaded: nothing to do, no command)
 	if [ -n "$ports$jvids" ] || grep -qx guard $APPLIED 2>/dev/null; then
 		# shellcheck disable=SC2086 # word lists
@@ -974,8 +1010,10 @@ vports_apply() {
 		done_b="$done_b $b"
 		wired=
 		case " $want " in *" jack"[4-7]":$b:$v "*|*" tjack"[4-7]":$b:$v "*) wired=rnr1 ;; esac
-		case " $want " in *" trnr0:$b:$v "*) wired="${wired:+$wired }rnr0" ;; esac
-		# shellcheck disable=SC2086 # $wired: empty, rnr1, rnr0 or both
+		for p in ${TPORTS:-}; do
+			case " $want " in *" t$p:$b:$v "*) wired="${wired:+$wired }$p" ;; esac
+		done
+		# shellcheck disable=SC2086 # $wired: empty, rnr1 and/or the leaf's trunk ports
 		"$L2" up lan "$b" "$t" "$v" $wired || {
 			eerror "the network bridge $b (VLAN $v on $t${wired:+, $wired.$v}) is not available"
 			bad="$bad $b"; rc=1
@@ -991,8 +1029,8 @@ vports_apply() {
 		tjack*)	echo "jacktag ${p#tjack} $b $v" >> $APPLIED
 			einfo "jack ${p#tjack}: tagged VLAN $v (rnr1.$v), bridge $b"
 			continue ;;
-		trnr0)	echo "porttag rnr0 $b $v" >> $APPLIED
-			einfo "rnr0: tagged VLAN $v (rnr0.$v), bridge $b"
+		trnr[0-6])	echo "porttag ${p#t} $b $v" >> $APPLIED
+			einfo "${p#t}: tagged VLAN $v (${p#t}.$v), bridge $b"
 			continue ;;
 		esac
 		if [ "$(master_of "$p")" != "$b" ]; then
@@ -1054,13 +1092,13 @@ start_locked() {
 	load_conf || return 1
 	: > $APPLIED
 	rm -f "$TRIPPED" "$TRIPPED.src" "$TRIPPED.loop"
-	if [ -z "$LAN_PORTS" ] && [ -z "$VPORTS" ] && [ -z "$JACKS" ] && [ -z "$R0_TAGGED" ]; then
+	if [ -z "$LAN_PORTS" ] && [ -z "$VPORTS" ] && [ -z "$JACKS" ] && [ -z "$TPORTS" ]; then
 		einfo "Wired LAN: nothing configured (LAN_PORTS, LAN_PORT_<port>, LAN_JACK_<n>): the jacks stay off"
 		return 0
 	fi
 	if [ -n "$LAN_PORTS" ]; then brlan_start || return 1; fi
-	if [ -n "$VPORTS$JACKS$R0_TAGGED" ]; then
-		ebegin "Wired LAN: VLAN jacks ${VPORTS:-none}, 2.5G jacks ${JACKS:-none}${R0_TAGGED:+, rnr0 tagged $R0_TAGGED}"
+	if [ -n "$VPORTS$JACKS$TPORTS" ]; then
+		ebegin "Wired LAN: VLAN jacks ${VPORTS:-none}, 2.5G jacks ${JACKS:-none}${TPORTS:+, LAN trunk ports $TPORTS}"
 		# a jack that cannot be bridged yet (its network not configured)
 		# leaves the service started: a Wi-Fi reload re-runs this
 		vports_apply; eend $? "a VLAN jack is not bridged (above)"
@@ -1186,7 +1224,7 @@ stop_locked() {
 		while read -r k v w x; do
 			[ "$k" = bridge ] && ip link del "$v" 2>/dev/null
 		done < $APPLIED
-		for w in $(sed -n 's/^vport [a-z0-9]* \([a-z0-9]*\) [0-9]*$/\1/p; s/^jack [4-7] \([a-z0-9]*\) [0-9]*$/\1/p; s/^jacktag [4-7] \([a-z0-9]*\) [0-9]*$/\1/p; s/^porttag rnr0 \([a-z0-9]*\) [0-9]*$/\1/p' $APPLIED | sort -u); do
+		for w in $(sed -n 's/^vport [a-z0-9]* \([a-z0-9]*\) [0-9]*$/\1/p; s/^jack [4-7] \([a-z0-9]*\) [0-9]*$/\1/p; s/^jacktag [4-7] \([a-z0-9]*\) [0-9]*$/\1/p; s/^porttag rnr[0-6] \([a-z0-9]*\) [0-9]*$/\1/p' $APPLIED | sort -u); do
 			"$L2" down lan "$w"
 		done
 		rm -f $APPLIED
