@@ -412,7 +412,9 @@ rm -f "$T/signal-bcawl0"
 
 # ---- the link watchdog: linkwatch (a station idle and not associated is escalated) ----
 LW="$S/bcawl0.lw"
-lwsup() { sleep 1000 & echo $! > "$S/bcawl0.wpa.pid"; }
+# a fresh fake supplicant; the previous one is killed first, or it outlives the test as an orphan
+# that holds the caller's stdout pipe open (a `| tail` never returned)
+lwsup() { [ -s "$S/bcawl0.wpa.pid" ] && kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; sleep 1000 & echo $! > "$S/bcawl0.wpa.pid"; }
 echo 'STA_WAIT=1' > "$T/confd"; rm -f "$LW" "$T/assoc"; scan; lwsup
 GT_BE98_NOW=10000 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "linkwatch: first idle sight: the period starts, nothing done" "0 10000 0 " "$rc $(sed -n 's/^since //p' "$LW") $(sed -n 's/^step //p' "$LW") $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
