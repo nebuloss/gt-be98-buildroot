@@ -1129,6 +1129,7 @@ selftest() {
 	tcheck keep   rnr3.20 brwifi200020 "${B}wired lan rnr3.20 1\n" " rnr3" rnr4	# control: another jack latched
 	tcheck detach rnr3.20 br-lan "" " rnr3"						# never outside brwifi
 	LT=rnr2 tcheck detach rnr3.20 brwifi200020 "${B}wired lan rnr3.20 1\n" " rnr3"	# no leaf uplink (trunk rnr2)
+	LT=rnr0 tcheck detach rnr3.20 brwifi200020 'trunk rnr0\nuplink rnr0\nvid 20\nmade_bridge 1\nmade_vlan 1\nuser wifi\nuser lan\nwired lan rnr3.20 1\n' " rnr3"	# a bridge on a wired trunk: never a trunk jack (a stale porttag)
 	tcheck keep   rnr6.20 brwifi200020 "${B}wired lan rnr6.20 1\n" " rnr6"		# the last jack (rnr6) too
 	TPORTS_APPLIED= TRIP_LIST=$NL; LT=
 	# the loop guard's rule set: every bare jack's rule matches its VLAN sub-interfaces too

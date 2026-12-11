@@ -1228,6 +1228,8 @@ tp_case 1 'LAN_PORT_rnr3="tagged=all"'
 tp_case 1 'LAN_PORT_rnr3="native=none tagged=20"\nLAN_PORTS="rnr3"'				# never in the routed br-lan too
 TRUNK=rnr0 tp_case 0 'LAN_PORT_rnr3="native=none tagged=20"' "ports=[] tports=[] t3="		# leaf uplink not up yet: later
 LEAF=no tp_case 1 'LAN_PORT_rnr3="native=none tagged=20"'					# control: not a leaf: refused
+TRUNK=rnr3 tp_case 1 'LAN_PORT_rnr3="tagged=20"'						# the Wi-Fi trunk port itself: refused (not deferred)
+TRUNK=rnr3 tp_case 0 'LAN_PORT_rnr4="tagged=20"' "ports=[] tports=[] t3="			# control: another jack on that box: deferred
 LEAF=no tp_case 1 'LAN_PORT_rnr3="native=20 tagged=30"'						# ... a tagged VLAN too
 LEAF=no tp_case 0 'LAN_PORT_rnr3="native=20 tagged=none"' "ports=[rnr3] tports=[] t3="		# control: the access jack everywhere
 # the guard rule of a leaf trunk jack: the bare jack and every rnr3.<vid>, one counter; an access jack: exact
@@ -1258,6 +1260,12 @@ seq0 | grep -q 'l2 up lan brwifi200020 bhs 20 rnr0 rnr3 rnr4|' && seq0 | grep -q
 check_applied "guard|rnr0lan|porttag rnr0 brwifi200020 20|porttag rnr3 brwifi200020 20|porttag rnr3 brwifi200030 30|porttag rnr4 brwifi200020 20|"
 unset ROLE
 # back to rnr3 alone: rnr0 and rnr4 dropped from VLAN 20's wired members
+printf 'LAN_PORT_rnr3="native=none tagged=20,30"\n' > "$T/lan.conf"; svc0 reload > /dev/null
+# VLAN 30 gone from the trunk jack: its bridge, wanted by nothing else, let go
+printf 'LAN_PORT_rnr3="native=none tagged=20"\n' > "$T/lan.conf"
+: > "$T/svc/seq"; svc0 reload
+seq0 | grep -q 'l2 down lan brwifi200030|' && seq0 | grep -q 'l2 up lan brwifi200020 bhs 20 rnr3|' &&
+	ok "leaf: tagged 30 dropped from rnr3: lan lets brwifi200030 go (the old porttag rnr3 record read)" || ko "leaf trunk jack VLAN gone: [$(seq0)]"
 printf 'LAN_PORT_rnr3="native=none tagged=20,30"\n' > "$T/lan.conf"
 : > "$T/svc/seq"; svc0 reload
 seq0 | grep -q 'l2 up lan brwifi200020 bhs 20 rnr3|' && ! grep -q 'porttag rnr4' "$T/svc/applied" &&
