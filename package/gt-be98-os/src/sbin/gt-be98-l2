@@ -138,10 +138,10 @@ TR=$L2/trunks
 # trunk alias $1 into T_DEV T_ROLE T_PEER (rc 1: none)
 tr_read() {
 	local k v
-	T_DEV= T_ROLE= T_PEER=-
+	T_DEV= T_ROLE= T_PEER=- T_CARRY=all
 	[ -f "$TR/$1" ] || return 1
 	while read -r k v _; do
-		case "$k" in dev) T_DEV=$v ;; role) T_ROLE=$v ;; peer) T_PEER=$v ;; esac
+		case "$k" in dev) T_DEV=$v ;; role) T_ROLE=$v ;; peer) T_PEER=$v ;; carry) T_CARRY=$v ;; esac
 	done < "$TR/$1"
 	[ -n "$T_DEV" ]
 }
@@ -398,7 +398,10 @@ bh_attach() {
 	local b=$1 a=$2 s w k= made=1 o
 	[ "$S_UPLINK" != bhs ] && [ -n "$S_VID" ] || return 0
 	tr_read "$a" && [ "$T_ROLE" = down ] || return 0
-	bh_vid "$S_VID"; s=$a.${BHV:--}
+	bh_vid "$S_VID"
+	# [BH-CARRY] a VID the root's carry= list leaves out is not carried
+	[ -z "$BHV" ] || [ "$T_CARRY" = all ] || case ",$T_CARRY," in *",$BHV,"*) ;; *) BHV= ;; esac
+	s=$a.${BHV:--}
 	# the alias's member of another VID (bhvid= moved or gone) goes first
 	for w in ${S_BH:-}; do
 		if [ "${w%%.*}" = "$a" ] && [ "${w%%:*}" != "$s" ]; then
@@ -442,10 +445,18 @@ bh_attach_all() {
 	return $r
 }
 cmd_trunk_add() {
-	local d=$1 p=${2:-} a= k f b r=0
+	local d=$1 p=${2:-} c=${3:-all} a= k f b r=0
 	valid_link "$d" || { err "backhaul link '$d' refused"; return 1; }
 	[ -e "$SYSNET/$d" ] || { err "backhaul link $d not present"; return 1; }
+	[ "$p" = - ] && p=
 	p=$(echo "$p" | tr 'A-F' 'a-f')
+	# [BH-CARRY] the carry list: all, or VIDs 1..4094, comma-separated
+	if [ "$c" != all ]; then
+		case "$c" in ''|,*|*,|*,,*) err "backhaul link $d: carry list '$c' refused"; return 1 ;; esac
+		for k in $(echo "$c" | tr , ' '); do
+			valid_vid "$k" || { err "backhaul link $d: carry list '$c' refused"; return 1; }
+		done
+	fi
 	[ -z "$p" ] || valid_mac "$p" || { err "backhaul link $d: peer '$p' refused"; return 1; }
 	mkdir -p "$TR" || return 1
 	for f in "$TR"/bh[0-7]; do
@@ -455,7 +466,7 @@ cmd_trunk_add() {
 		for k in 0 1 2 3 4 5 6 7; do [ -f "$TR/bh$k" ] || { a=bh$k; break; }; done
 		[ -n "$a" ] || { err "backhaul link $d refused: 8 links already (bh0..bh7)"; return 1; }
 	fi
-	printf 'dev %s\nrole down\npeer %s\n' "$d" "${p:--}" > "$TR/$a.new" && mv -f "$TR/$a.new" "$TR/$a" || return 1
+	printf 'dev %s\nrole down\npeer %s\ncarry %s\n' "$d" "${p:--}" "$c" > "$TR/$a.new" && mv -f "$TR/$a.new" "$TR/$a" || return 1
 	for f in "$L2"/brwifi*; do
 		[ -f "$f" ] || continue
 		b=${f##*/}; case "$b" in *.new) continue ;; esac
@@ -723,7 +734,7 @@ mode)	[ $# = 1 ] || [ $# = 2 ] || { err "usage: mode <vid> [<bridge>]"; exit 2; 
 	valid_vid "$1" || exit 2
 	vid_mode "$1" "${2:-}"; echo "$MODE" ;;
 sync)	lock || exit 1; cmd_sync; r=$?; unlock; exit $r ;;
-trunk-add) [ $# = 1 ] || [ $# = 2 ] || { err "usage: trunk-add <dev> [<peer MAC>]"; exit 2; }
+trunk-add) [ $# -ge 1 ] && [ $# -le 3 ] || { err "usage: trunk-add <dev> [<peer MAC>]"; exit 2; }
 	lock || exit 1; cmd_trunk_add "$@"; r=$?; unlock; exit $r ;;
 trunk-del) [ $# = 1 ] || { err "usage: trunk-del <dev>"; exit 2; }
 	lock || exit 1; cmd_trunk_del "$@"; r=$?; unlock; exit $r ;;

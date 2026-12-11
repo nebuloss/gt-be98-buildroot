@@ -80,6 +80,12 @@ H bcawl0-1 WDS-STA-INTERFACE-ADDED ifname=bcawl0-1.sta2 sta_addr=nonsense
 check "a bad sta_addr: ignored" "no" "$(ex bh1.30)"
 check "status (root): role, backhaul, the link" "role root|backhaul 5gl bcawl0-1 aa:00:00:00:00:19 leaves=02:00:00:00:00:0a|link bh0 bcawl0-1.sta1 02:00:00:00:00:0a vids=30,444|refused 02:00:00:00:00:99" \
 	"$(H status | tr '\n' '|' | sed 's/|$//')"
+# [BH-CARRY] the plan's carry list (6th field): a sync (every apply) re-states it
+printf 'backhaul 5gl bcawl0 bcawl0-1 aa:00:00:00:00:19 30\n' > "$PLAN"; : > "$T/log"
+H sync; check "carry 30: sync keeps bh0.30, removes bh0.444 (VID not listed)" "brwifi3 no" "$(master bh0.30) $(ex bh0.444)"
+check "... MESH-LINK-UP logs vids=30" yes "$(grep -q 'MESH-LINK-UP bh0 dev=bcawl0-1.sta1 peer=02:00:00:00:00:0a vids=30$' "$T/log" && echo yes || echo no)"
+printf 'backhaul 5gl bcawl0 bcawl0-1 aa:00:00:00:00:19\n' > "$PLAN"
+H sync; check "control: an older plan line (no carry field) = all: bh0.444 back" "brwifi3 brwifi4" "$(master bh0.30) $(master bh0.444)"
 # no accept file (a hand-made BSS): no leaf known, nobody gets a trunk
 rm -f "${PLAN%/plan}/accept-bcawl0-1"
 H bcawl0-1 WDS-STA-INTERFACE-ADDED ifname=bcawl0-1.sta2 sta_addr=02:00:00:00:00:0a

@@ -46,6 +46,7 @@ mutant "a VID an SSID already carries gets a carry line too" 's/for (j = 1; j <=
 mutant "management never on a carry VLAN" 's/			if (!mgi) for (j = 1; j <= ncarry; j++) if (stmgmt == "" || carryv\[j\] == stmgmt + 0) { mgc = carryv\[j\]; break }/			mgc = 0/'
 mutant "the plan rewrite drops carry lines" 's/	bhtrunk|bhmgmt|carry) echo/	bhtrunk|bhmgmt) echo/'
 mutant "no feature mesh_carry" 's/^	feature mesh_carry 1$/	feature mesh_carry 0/'
+mutant "no feature mesh_bh_carry" 's/^	feature mesh_bh_carry 1$/	feature mesh_bh_carry 0/'
 mutant_svc "the service ignores carry lines" 's/^		carry)	case " $net_br "/		carry_ignored)	case " $net_br "/'
 echo "mesh carry= mutants: $killed killed, $survived survived"
 [ $survived = 0 ]

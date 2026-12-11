@@ -1182,5 +1182,27 @@ hap_down_all; mon_prune "" > /dev/null 2>&1
 for p in 0 1 2 3; do echo "phy$p" > "$T/net/bcawl$p/phy80211/name"; done
 rm -f "$T/iw-phy9"
 
+# [L2-VLAN-MOVE] the RT-BE86U leaf, 12-09: a reload that gave VLAN 10 a network
+# (bridge brwifi100001) while the carry bridge brwifi200010 held bhs.10: gt-be98-l2
+# refused the new bridge ("bhs.10 is bridged in brwifi200010 already") until a restart
+cat > "$T/bin/fake-l2y" <<'X'
+#!/bin/sh
+echo "$*" >> "$FAKE/l2y"
+case "$1 $2" in vid\ brwifi200010) echo 10 ;; vid\ brwifi200020) echo 20 ;; vid\ *) exit 1 ;; esac
+exit 0
+X
+chmod +x "$T/bin/fake-l2y"; : > "$T/l2y"
+mkdir -p "$T/run/gt-be98-wifi"; printf 'brwifi200010\nbrwifi200020\nbrwifi100003\n' > "$T/run/gt-be98-wifi/l2nets"
+( WIFI_L2="$T/bin/fake-l2y" WIFI_BRIDGES=" brwifi100001 brwifi200020 brwifi100003" VLANS_OK=" brwifi100001:10 brwifi200020:20 brwifi100003:50"; net_yield )
+check "VLAN 10 moves to brwifi100001: the old carry bridge lets go first; another VLAN's and the listed ones stay" \
+	"down wifi brwifi200010|brwifi200020 brwifi100003" "$(grep '^down' "$T/l2y" | tr '\n' '|')$(tr '\n' ' ' < "$T/run/gt-be98-wifi/l2nets" | sed 's/ $//')"
+: > "$T/l2y"; printf 'brwifi200010\n' > "$T/run/gt-be98-wifi/l2nets"
+( WIFI_L2="$T/bin/fake-l2y" WIFI_BRIDGES=" brwifi100001" VLANS_OK=" brwifi100001:30"; net_yield )
+check "control: no listed bridge wants its VLAN: kept (net_prune's, after the new ones)" "|brwifi200010" \
+	"$(grep '^down' "$T/l2y" | tr '\n' '|')|$(cat "$T/run/gt-be98-wifi/l2nets")"
+check "apply calls net_yield before the first net_up" yes \
+	"$(awk '/^\tnet_yield$/ { y = NR } /net_up "\$b" "\$t" "\$v"/ && !u { u = NR } END { print (y && y < u) ? "yes" : "no" }' "$here/../src/init.d/gt-be98-wifi")"
+rm -f "$T/run/gt-be98-wifi/l2nets"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; cat "$T/out"; fi
 exit $fail

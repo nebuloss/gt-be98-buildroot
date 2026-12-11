@@ -1888,6 +1888,18 @@ stref "backhaul with two leaf= (one leaf per backhaul BSS)" "one leaf= only" bac
 stref "backhaul bad leaf" "backhaul 5gl: leaf=01:00:00:00:00:01: a unicast MAC" backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=01:00:00:00:00:01
 stref "backhaul unknown key (no value echoed)" "backhaul 5gl: unknown key vlan" backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=02:00:00:00:00:01 vlan=SECRETpass1
 stref "backhaul on the station radio" "the radio of the station=" station=5gl ssid=up security=sae passphrase=saepassword1 $(nl "$N1") backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=02:00:00:00:00:01
+# [BH-CARRY] carry=: the backhaul VIDs the leaf gets, the plan line's 6th field (RC17.2: br-bh-carry bf94d89, no primary_vid=)
+rm -f "$T/slots"
+{ net 1 a sae password1 "2g 5gl" 10; nl "$BH|carry=10,20,50"; } > "$T/bc1"
+gen "$T/bc1"; check "backhaul carry=10,20,50: accepted, plan field 10,20,50" "0 10,20,50" "$? $(awk '$1 == "backhaul" { print $6 }' "$T/o/plan")"
+rm -f "$T/slots"
+{ net 1 a sae password1 "2g 5gl" 10; nl "$BH"; } > "$T/bc0"
+gen "$T/bc0"; check "control: no carry= -> plan field all" "0 all" "$? $(awk '$1 == "backhaul" { print $6 }' "$T/o/plan")"
+stref "backhaul carry= malformed" "backhaul 5gl: carry=10,,20 refused (VLAN ids 1..4094" $(nl "$N1") $(nl "$BH") carry=10,,20
+stref "backhaul carry= out of range" "backhaul 5gl: carry=10,4095 refused" $(nl "$N1") $(nl "$BH") carry=10,4095
+stref "backhaul carry= leading zero" "backhaul 5gl: carry=010 refused" $(nl "$N1") $(nl "$BH") carry=010
+stref "backhaul carry= twice" "backhaul 5gl: carry=10,10: VLAN 10 listed twice" $(nl "$N1") $(nl "$BH") carry=10,10
+check "-F: feature mesh_bh_carry 1" yes "$($SH "$G" -F 2>/dev/null | grep -qx 'feature mesh_bh_carry 1' && echo yes || echo no)"
 { stab 5gl ssid=up security=sae passphrase=saepassword1 enabled=0; nl 'network=1|ssid=a|security=sae|passphrase=password1|bands=2g|vlan=1'; nl "$BH"; } > "$T/bh8"
 gen "$T/bh8"; check "control: the station of that radio disabled: the backhaul accepted" 0 $?
 # -S: a bad backhaul is skipped, the networks run

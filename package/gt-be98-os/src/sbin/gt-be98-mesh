@@ -1,4 +1,5 @@
 #!/bin/sh
+# [BH-CARRY-PATCH 2] lab patch (bridge-root-bhcarry.py), not the image's own script
 # shellcheck shell=busybox
 # SPDX-License-Identifier: GPL-2.0
 # gt-be98-mesh: the Wi-Fi mesh backhaul of the OS (buildroot
@@ -112,12 +113,14 @@ lower() { echo "$1" | tr 'A-F' 'a-f'; }
 # (the generator's accept-<ifname>, hostapd's accept_mac_file) into B_LEAVES
 # (rc 1: no backhaul)
 bh_plan() {
-	local t a b c d l
-	B_BAND= B_DEV= B_IF= B_BSSID= B_LEAVES=
+	local t a b c d e l
+	B_BAND= B_DEV= B_IF= B_BSSID= B_LEAVES= B_CARRY=all
 	[ -r "$PLAN" ] || return 1
-	while read -r t a b c d _; do
+	while read -r t a b c d e _; do
 		[ "$t" = backhaul ] || continue
 		B_BAND=$a B_DEV=$b B_IF=$c B_BSSID=$d
+		# [BH-CARRY] the 6th field
+		B_CARRY=${e:-all}
 		if [ -r "${PLAN%/plan}/accept-$c" ]; then
 			while read -r l _; do
 				l=$(lower "$l"); valid_mac "$l" && B_LEAVES="${B_LEAVES:+$B_LEAVES,}$l"
@@ -173,7 +176,7 @@ link_up() {
 		return 1
 	fi
 	refused_del "$p"
-	a=$("$L2" trunk-add "$d" "$p") || { log "MESH-LINK-FAILED dev=$d peer=$p: gt-be98-l2 trunk-add failed${a:+ ($a)}"; return 1; }
+	a=$("$L2" trunk-add "$d" "$p" "${B_CARRY:-all}") || { log "MESH-LINK-FAILED dev=$d peer=$p: gt-be98-l2 trunk-add failed${a:+ ($a)}"; return 1; }
 	log "MESH-LINK-UP $a dev=$d peer=$p vids=$(vids_of "$a")"
 }
 link_down() {
