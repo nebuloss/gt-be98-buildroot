@@ -147,6 +147,8 @@
 #       and station trunk=1: the mesh leaf; buildroot docs/MESH-BACKHAUL-
 #       DESIGN.md §3.4 C0); feature wds (the network key wds=: 4-address clients);
 #       feature shared_vlan (several SSIDs on one VLAN, one bridge: -L).
+#       feature mesh_bh_carry (the backhaul= block's carry= [BH-CARRY]: the web
+#       UI writes it only with this; an older generator refuses the key).
 #
 # REGULATORY (q505: 5gh 132/80 in DE was accepted, saved, and hostapd could
 # not start the radio: the 80 MHz block of 132 is 132-144, and 144 is not a
@@ -1318,6 +1320,7 @@ features() {
 	feature wds 1
 	feature mesh 1
 	feature mesh_carry 1
+	feature mesh_bh_carry 1
 	feature station 1
 	feature routed 1
 	feature repeater 1

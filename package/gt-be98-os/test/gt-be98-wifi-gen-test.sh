@@ -2088,6 +2088,7 @@ stref "carry not a number" "carry=20,x refused" station=5gh repeater=multiap tru
 stref "carry twice" "VLAN 20 listed twice" station=5gh repeater=multiap trunk=1 carry=20,20 $(nl "$N1")
 stref "mgmt_vid neither a network nor carried" "nor a carry= VLAN" station=5gh repeater=multiap trunk=1 carry=20 mgmt_vid=30 $(nl "$N1")
 check "-F: feature mesh_carry 1" yes "$($SH "$G" -F 2>/dev/null | grep -qx 'feature mesh_carry 1' && echo yes || echo no)"
+check "-F: feature mesh_bh_carry 1" yes "$($SH "$G" -F 2>/dev/null | grep -qx 'feature mesh_bh_carry 1' && echo yes || echo no)"
 
 # ---- WPS (network wps=1): off by default, push-button + enrollee PIN, never a
 # static AP PIN, never on a WPA3-only BSS, one network per list ----
