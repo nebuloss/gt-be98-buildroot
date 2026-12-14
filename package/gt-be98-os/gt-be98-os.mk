@@ -14,7 +14,7 @@ GT_BE98_OS_LOCAL_CONF = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF))
 # the board (Config.in choice): GT-BE98 (default) or RT-BE86U
 GT_BE98_OS_BOARD = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_BOARD))
 
-GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
+GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-resets gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
 	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr gt-be98-buttons \
 	sshd dhcpcd chronyd \
@@ -95,7 +95,7 @@ define GT_BE98_OS_FINALIZE
 	if [ -L $(TARGET_DIR)/var/log ]; then rm -f $(TARGET_DIR)/var/log; fi
 	mkdir -p $(TARGET_DIR)/var/log
 	mkdir -p $(TARGET_DIR)/etc/runlevels/boot $(TARGET_DIR)/etc/runlevels/default
-	for s in gt-be98-watchdog gt-be98-netguard gt-be98-persist gt-be98-jffs gt-be98-hostkeys syslogd; do \
+	for s in gt-be98-watchdog gt-be98-netguard gt-be98-persist gt-be98-jffs gt-be98-resets gt-be98-hostkeys syslogd; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/boot/$$s; done
 	# gt-be98-netconsole does nothing until /etc/conf.d/gt-be98-netconsole
 	# names a target

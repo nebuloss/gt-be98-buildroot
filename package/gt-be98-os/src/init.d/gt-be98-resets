@@ -1,0 +1,53 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0
+# Reset log (defect D3, docs/WATCHDOG-DESIGN.md 3c): the kernel's be98pc
+# early console reads the post-code byte the previous boot left (bits
+# [31:24] of the boot-state register, which survive a reset) and logs
+# "be98pc: previous boot: code xx, register 0x........". This service appends
+# one line per boot to /jffs/mainline-os/resets.log (last 64 kept), or to
+# /run/gt-be98-resets.log when /jffs is not writable, and leaves the last one
+# in /run/gt-be98-reset.last.
+description="Record why the previous boot ended (post-code byte) in a reset log"
+
+depend() {
+	after gt-be98-jffs
+	before gt-be98-drivers
+}
+
+resets_meaning() {
+	case "$1" in
+	00) echo "power-on, or the byte was cleared" ;;
+	e8) echo "kernel panic" ;;
+	e9) echo "kernel panic: soft lockup" ;;
+	ea) echo "kernel panic: hard lockup" ;;
+	eb) echo "kernel panic: oops (Fatal exception)" ;;
+	fb) echo "reset while healthy, no reason posted (hardware watchdog with the petter alive, or power loss)" ;;
+	fc) echo "watchdog petting stopped by request" ;;
+	fd) echo "health lost: watchdog reset" ;;
+	fe) echo "clean shutdown or reboot" ;;
+	f4|f5|f6|f7|e7|fa) echo "reset during service start-up (last milestone $1)" ;;
+	c[0-9a]|e[0-4]|ee|f[0-3]) echo "reset during /init or the rescue (last milestone $1)" ;;
+	*) echo "no milestone: kernel line counter, or a lane breadcrumb" ;;
+	esac
+}
+
+start() {
+	local line code reg bid log=/jffs/mainline-os/resets.log entry
+	line=$(dmesg | grep -m1 'be98pc: previous boot: code ')
+	if [ -z "$line" ]; then
+		ewarn "no be98pc previous-boot line in the kernel log"
+		return 0
+	fi
+	code=$(echo "$line" | sed -n 's/.*previous boot: code \([0-9a-f][0-9a-f]\),.*/\1/p')
+	reg=$(echo "$line" | sed -n 's/.*register \(0x[0-9a-f]*\).*/\1/p')
+	bid=$(tr -d '\0' < /proc/device-tree/gt-be98,build-id 2>/dev/null)
+	entry="$(date -u +%Y-%m-%dT%H:%M:%SZ) boot=${bid:-?} prev_code=${code:-?} reg=${reg:-?} $(resets_meaning "$code")"
+	echo "$entry" > /run/gt-be98-reset.last
+	if ! { [ -d /jffs/mainline-os ] && touch "$log" 2>/dev/null; }; then
+		log=/run/gt-be98-resets.log
+	fi
+	echo "$entry" >> "$log"
+	tail -n 64 "$log" > "$log.new" && mv "$log.new" "$log"
+	einfo "previous boot: $code ($(resets_meaning "$code"))"
+	return 0
+}
