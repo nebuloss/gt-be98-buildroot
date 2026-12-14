@@ -17,22 +17,24 @@ depend() {
 resets_meaning() {
 	case "$1" in
 	00) echo "power-on, or the byte was cleared" ;;
-	e8) echo "kernel panic" ;;
-	e9) echo "kernel panic: soft lockup" ;;
-	ea) echo "kernel panic: hard lockup" ;;
-	eb) echo "kernel panic: oops (Fatal exception)" ;;
+	cc) echo "kernel panic" ;;
+	cd) echo "kernel panic: soft lockup" ;;
+	ce) echo "kernel panic: hard lockup" ;;
+	cf) echo "kernel panic: oops (Fatal exception)" ;;
 	fb) echo "reset while healthy, no reason posted (hardware watchdog with the petter alive, or power loss)" ;;
 	fc) echo "watchdog petting stopped by request" ;;
 	fd) echo "health lost: watchdog reset" ;;
 	fe) echo "clean shutdown or reboot" ;;
 	f4|f5|f6|f7|e7|fa) echo "reset during service start-up (last milestone $1)" ;;
-	c[0-9a]|e[0-4]|ee|f[0-3]) echo "reset during /init or the rescue (last milestone $1)" ;;
-	*) echo "no milestone: kernel line counter, or a lane breadcrumb" ;;
+	c[0-9a]|ee|f[0-3]) echo "reset during /init or the rescue (last milestone $1)" ;;
+	e[0-9a-f]|d[0-9a-f]) echo "reset during /init or a Runner rmmod/quiesce step (last milestone $1)" ;;
+	[0-7][0-9a-f]|[89ab][0-9a-f]) echo "no milestone: a breadcrumb (devmem), or the kernel line counter (hang before /init)" ;;
+	*) echo "unknown code" ;;
 	esac
 }
 
 start() {
-	local line code reg bid log=/jffs/mainline-os/resets.log entry
+	local line code reg bid ts log=/jffs/mainline-os/resets.log entry
 	line=$(dmesg | grep -m1 'be98pc: previous boot: code ')
 	if [ -z "$line" ]; then
 		ewarn "no be98pc previous-boot line in the kernel log"
@@ -41,7 +43,11 @@ start() {
 	code=$(echo "$line" | sed -n 's/.*previous boot: code \([0-9a-f][0-9a-f]\),.*/\1/p')
 	reg=$(echo "$line" | sed -n 's/.*register \(0x[0-9a-f]*\).*/\1/p')
 	bid=$(tr -d '\0' < /proc/device-tree/gt-be98,build-id 2>/dev/null)
-	entry="$(date -u +%Y-%m-%dT%H:%M:%SZ) boot=${bid:-?} prev_code=${code:-?} reg=${reg:-?} $(resets_meaning "$code")"
+	# no RTC: the clock reads 1970 until chrony syncs, so the line carries
+	# this boot's id and uptime, and the date only when it is plausible
+	ts="up=$(cut -d. -f1 /proc/uptime)s boot_id=$(cut -c1-8 /proc/sys/kernel/random/boot_id)"
+	[ "$(date -u +%Y)" -ge 2025 ] && ts="$(date -u +%Y-%m-%dT%H:%M:%SZ) $ts"
+	entry="$ts image=${bid:-?} prev_code=${code:-?} reg=${reg:-?} $(resets_meaning "$code")"
 	echo "$entry" > /run/gt-be98-reset.last
 	if ! { [ -d /jffs/mainline-os ] && touch "$log" 2>/dev/null; }; then
 		log=/run/gt-be98-resets.log
