@@ -68,7 +68,7 @@ Three parts, cheapest first.
 
 1. **Reason byte, via the existing postcode register** (bits [31:24] of `0xff802628`):
    - Add a kernel panic notifier (in the be98pc earlycon patch, 0500) that writes a reason
-     code before the reset: `e8` panic, `e9` softlockup panic, `ea` hardlockup panic, `eb` oops.
+     code before the reset: `cc` panic, `cd` softlockup panic, `ce` hardlockup panic, `cf` oops (cb..cf were free; e0..ef are the Runner's rmmod steps). A foreign breadcrumb below 0xc0 is kept against milestones.
    - `gt-be98-wdtd` already writes `fd` before it stops petting (watchdog reset).
    - A hang with no code (the last milestone still `fb`) then reads as "the hardware watchdog
      fired on a box that looked healthy".
@@ -94,7 +94,7 @@ Three parts, cheapest first.
   On the box, `test_lockup` with `disable_preempt=0`, a busy-loop kthread, and
   `time_secs>CPU_STALL`.
 - **3c:**
-  - `echo c > /proc/sysrq-trigger` gives `e8` in `resets.log` (and the mtdoops text, once 3c.3
+  - `echo c > /proc/sysrq-trigger` gives `cf` in `resets.log` (and the mtdoops text, once 3c.3
     exists).
   - Stopping wdtd with `kill -STOP` gives a hardware reset with the last code `fb` or `fd`
     and a reset cause of "watchdog".
