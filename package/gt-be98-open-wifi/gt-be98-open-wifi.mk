@@ -106,8 +106,9 @@
 #  dev-int 84e0ea7f) + KTHR-LOCK hand-ported from RC17.1 cb8ef3d3 (rx_poll/evwr kthread start/stop under
 #  bd->kthr_lock) + the bench-only rebind downrace command (not in shipped builds).
 # dev-int 2026-12-12 (imgdev7): om-imgdev7-2026-12-12 45884c91 = imgdev6 11df8def + RINGDEL-ORDER 171e076f
+# imgdev8 2026-12-14: om-thermal-start-2026-12-14 33f610cb = imgdev7 45884c91 + THERMAL-START (thermal object started once the endpoint gate opens)
 #  (an AP stop deletes its peers' flow rings after the bss down) + 6G-CHAN from RC17.2 (93a3484c).
-GT_BE98_OPEN_WIFI_VERSION = 45884c9105e486d5c331b688acf68798320d7f02
+GT_BE98_OPEN_WIFI_VERSION = 33f610cb7aa1eeb3c446a71bb8cc7c6e6c2130c7
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
