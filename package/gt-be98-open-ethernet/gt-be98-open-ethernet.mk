@@ -89,7 +89,7 @@
 #  1400/1401 (1300-1302 = series.leds).
 # oe-rtbe86u-bridge-2026-12-08 eeb4053 (1bdf2a8 + 1402 completed): 5217041 + the RT-BE86U's LEDs (gpio-leds) and buttons (gpio-keys-polled) in
 #  rt-be86u-mlboot.dts and patch 1402 (series.rtbe86u): the RT-BE86U kernel series changed, linux-dirclean there.
-GT_BE98_OPEN_ETHERNET_VERSION = bb41ea1f586b14625c45c705e5366c5260d35c91
+GT_BE98_OPEN_ETHERNET_VERSION = 01ad93edd34c81476a4dc0438eaef4a58cb5ecef
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
