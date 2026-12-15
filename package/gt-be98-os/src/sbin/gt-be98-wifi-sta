@@ -99,7 +99,17 @@
 #                                   scan the driver ends as aborted leaves
 #                                   wpa_supplicant 2.12 with no next scan
 #                                   (leaf 2026-12-11, 16 min off the bridge).
-#                                   State $S/<dev>.lw. STA_LINKWATCH=0 off
+#                                   State $S/<dev>.lw. STA_LINKWATCH=0 off.
+#                                   The firmware's scan/join stall (D4, leaf
+#                                   q820 2026-12-14: after a deauth every
+#                                   directed join ends NO_NETWORKS and scans
+#                                   fail -16 until the driver reloads) goes
+#                                   straight to step 3, still rate-limited,
+#                                   when since the last link-up or driver
+#                                   start the kernel logged 3 NO_NETWORKS
+#                                   joins, or the supplicant 2 scans failed
+#                                   -16 since its last connection: steps 1
+#                                   and 2 cannot clear a firmware stall
 #   gt-be98-wifi-sta monitor        the daemon (gt-be98-wifi starts it):
 #                                   every STA_POLL s, a dead wpa_supplicant
 #                                   or DHCP client is restarted, and when the
@@ -758,8 +768,19 @@ lw_get() { sed -n "s/^$2 //p" "$S/$1.lw" 2>/dev/null | head -n1; }
 lw_put() {	# dev since step svc gap
 	printf 'since %s\nstep %s\nsvc %s\ngap %s\n' "$2" "$3" "$4" "$5" > "$S/$1.lw.new" && mv "$S/$1.lw.new" "$S/$1.lw"
 }
+# [D4] the firmware's scan/join stall: prints what was seen, 0 when it shows.
+# The kernel lines name the radio, not the station: one station (the backhaul).
+lw_stall() {
+	local d=$1 n e
+	n=$(dmesg 2>/dev/null | awk '/STA-LINK-UP:|FSCAN INIT -> RUNNING/ { c = 0 }
+		/STA-JOIN-FAILED: WLC_E_SET_SSID status=3 \(NO_NETWORKS\)/ { c++ } END { print c + 0 }')
+	e=$(awk '/CTRL-EVENT-CONNECTED/ { c = 0 } /CTRL-EVENT-SCAN-FAILED ret=-16/ { c++ } END { print c + 0 }' \
+		"$LOGDIR/wpa_supplicant-$d.log" 2>/dev/null)
+	[ "${n:-0}" -ge 3 ] || [ "${e:-0}" -ge 2 ] || return 1
+	echo "$n NO_NETWORKS joins, $e scans failed -16"
+}
 linkwatch() {
-	local d=$1 c=$2 sum=$3 st t since step svc gap next
+	local d=$1 c=$2 sum=$3 st t since step svc gap next sig
 	[ "$STA_LINKWATCH" = 1 ] || return 0
 	state_dir
 	st=$(wpa_state "$d"); t=$(now)
@@ -781,11 +802,16 @@ linkwatch() {
 		lw_put "$d" "$t" 0 "$svc" "$gap"
 		return 0
 	fi
-	[ $((t - since)) -ge "$STA_LINK_IDLE" ] || return 0
-	next=$((step + 1))
+	sig=$(lw_stall "$d") || sig=
+	if [ -n "$sig" ] && [ $((t - svc)) -ge "$gap" ]; then
+		next=3	# [D4] the firmware stall: straight to the service restart
+	else
+		[ $((t - since)) -ge "$STA_LINK_IDLE" ] || return 0
+		next=$((step + 1))
+	fi
 	if [ $next -ge 3 ]; then
 		if [ $((t - svc)) -ge "$gap" ]; then
-			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
+			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none})${sig:+, firmware scan/join stall ($sig)}: step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
 			lw_put "$d" "$t" 0 "$t" $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))
 			rc-service gt-be98-wifi restart > /dev/null 2>&1
 			return 0
