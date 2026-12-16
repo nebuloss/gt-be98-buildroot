@@ -88,7 +88,9 @@
 # oe-unified-2026-12-16 89cf9729 (be86u-bridge): oe-dev-int 7337cdef (above) + open-ethernet main 10c3d04
 #  (the RT-BE86U line: Kauai quad PHY, 10G-QXGMII, RT-BE86U egress, D1/D2 load) merged; patch 1400
 #  rebased over 0704. GT-BE98 egress rows identical to 7337cdef (tools/egress-board-check).
-GT_BE98_OPEN_ETHERNET_VERSION = 89cf97292b28ce1f8cf5e0b8cd74c9c554433f2f
+# oe-unified 9cfc14a0 (12-16): 89cf9729 + patch 1400 hunk 3 back to symmetric context (the
+#  RT-BE86U build failed it at fuzz 0); GT-BE98 does not carry 1400.
+GT_BE98_OPEN_ETHERNET_VERSION = 9cfc14a00485c9fce735c704d8feac63db5380a0
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
