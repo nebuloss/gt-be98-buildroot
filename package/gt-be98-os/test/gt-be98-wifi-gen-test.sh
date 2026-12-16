@@ -12,6 +12,8 @@
 # station config must parse with wpa_supplicant.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 G="$here/../src/sbin/gt-be98-wifi-gen"
 CONFCHECK=${1:-${HOSTAPD_CONFCHECK:-}}
 WPA_CONFCHECK=${WPA_CONFCHECK:-}
@@ -54,11 +56,23 @@ bssid_rules() {
 		function h(x) { return index("0123456789abcdef", tolower(x)) - 1 }
 		function byte(s) { return h(substr(s, 1, 1)) * 16 + h(substr(s, 2, 1)) }
 		{ base[$1] = $2 }
+		# is any of the 8 addresses of block (pfx, b5) a radio address or a
+		# BSSID of a radio other than d?
+		function taken(pfx, b5, d,    i, x) {
+			for (i = 0; i < 8; i++) {
+				x = pfx ":" sprintf("%02x", b5 + i)
+				for (r in bdev) if (bdev[r] == x) return 1
+				if ((x in bown) && bown[x] != d) return 1
+			}
+			return 0
+		}
 		END {
 			dev["2g"] = "bcawl3"; dev["5gl"] = "bcawl0"; dev["5gh"] = "bcawl1"; dev["6g"] = "bcawl2"
 			for (b in base) bdev[dev[b]] = base[b]
-			while ((getline l < plan) > 0) {
-				split(l, f, " "); if (f[1] != "bss") continue
+			while ((getline l < plan) > 0) { split(l, f, " "); if (f[1] == "bss") { L[++nl] = l; bown[f[7]] = f[2] } }
+			for (li = 1; li <= nl; li++) {
+				l = L[li]
+				split(l, f, " ")
 				m = bdev[f[2]]; a = f[7]; s = f[6]
 				split(m, mo, ":"); split(a, ao, ":")
 				if (s == 0) { if (a != m) print f[3] ":anchor!=radio"; continue }
@@ -66,7 +80,14 @@ bssid_rules() {
 				if (f[2] == "bcawl2") { if (ao[1] != mo[1]) print f[3] ":6g-octet0" }
 				else if (byte(ao[1]) % 4 != 2) print f[3] ":not-LA/unicast"
 				adj = (byte(mo[1]) == 96 && byte(mo[6]) % 15 == 0) ? 1 : 0
-				if (f[2] != "bcawl2" && byte(ao[1]) != (96 + ((byte(mo[6]) + adj) % 15) * 8) + 2) print f[3] ":octet0"
+				# [MAC-ALLOC] the stock prefix, or another stock LA prefix when
+				# the stock block holds a taken address (a radio address or a
+				# BSSID of another radio): a move must be justified
+				so = 96 + ((byte(mo[6]) + adj) % 15) * 8 + 2
+				if (f[2] != "bcawl2" && byte(ao[1]) != so) {
+					if ((byte(ao[1]) - 96) % 8 != 2 || byte(ao[1]) > 214) print f[3] ":octet0"
+					else if (!taken(sprintf("%02x", so) ":" mo[2] ":" mo[3] ":" mo[4] ":" mo[5], byte(mo[6]) - byte(mo[6]) % 8, f[2])) print f[3] ":octet0-moved-unjustified"
+				}
 				if (int(byte(ao[6]) / 8) != int(byte(mo[6]) / 8)) print f[3] ":block"
 				if (byte(ao[6]) % 8 != (byte(mo[6]) + s) % 8) print f[3] ":index"
 				if (byte(ao[6]) % 8 == byte(mo[6]) % 8) print f[3] ":anchor-index"
@@ -364,11 +385,17 @@ M="2g=60:00:00:00:00:00 5gl=02:00:00:00:00:01 5gh=6a:00:00:00:00:05 6g=02:00:00:
 for i in 1 2 3 4; do net $((200 + i)) "c$i" sae "password$i" "2g 5gl 5gh 6g" $((200 + i)); done > "$T/s4c"
 rm -f "$T/slots"; gen "$T/s4c" -C 4; check "colliding bases, 4 networks: accepted" 0 $?
 bssid_rules "colliding bases"
-check "collisions were avoided, not ignored" "yes" "$(plan_bss | awk '$1 ~ /^bcawl0-/ && $4 != $2 { x = 1 } END { print x ? "yes" : "no" }')"
+# [MAC-ALLOC] avoided by moving the blocks (gt-be98-macalloc), not by
+# sharing one: 2g's stock block 6a:..:00-07 holds 5gh's own address -> the
+# next prefix 72; 5gl's (also 6a) -> 7a (72 is 2g's now); 5gh keeps its own
+check "collisions were avoided by moving the blocks (2g 72, 5gl 7a, 5gh stock)" "72 7a" \
+	"$(bssid_of bcawl3-1 | cut -c1-2) $(bssid_of bcawl0-1 | cut -c1-2)"
+check "the moves were reported" "2" "$(grep -c 'gt-be98-macalloc: radio \(2g\|5gl\): .* is taken' "$T/err")"
 conf_ok "colliding bases"
 for i in 1 2 3 4 5 6 7 8; do net $((200 + i)) "c$i" sae "password$i" "2g 5gl 5gh 6g" $((200 + i)); done > "$T/s8c"
 rm -f "$T/slots"; gen "$T/s8c" -C 8
-check "colliding bases, 8 networks: refused (7 free BSSIDs in the shared block)" "1 yes" "$? $(grep -q 'no free BSSID' "$T/err" && echo yes || echo no)"
+check "colliding bases, 8 networks: accepted (each radio a block of its own)" "0 no" "$? $(grep -q 'no free BSSID' "$T/err" && echo yes || echo no)"
+bssid_rules "colliding bases, 8 networks"
 M="2g=00:00:5e:00:53:a0 5gl=00:00:5e:00:53:a4 5gh=00:00:5e:00:53:a8 6g=00:00:5e:00:53:ac"
 
 # ---- 9. Enterprise (802.1X, external RADIUS): RFC 5737/3849 addresses ----
@@ -1146,7 +1173,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 	"feature he 1|feature eht 1|feature twt_responder 1|feature zwdfs 1|feature monitor 1|feature led 1|" \
 	"$(for k in he eht twt_responder zwdfs monitor led; do grep "^feature $k " "$T/feat"; done | tr '\n' '|')"
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
-check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 sae" \
+check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
 check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae wpa2-eap wpa3-eap wpa2-wpa3-eap" \
 	"$(sed -n 's/^security //p' "$T/feat")"
@@ -1786,8 +1813,8 @@ N1='network=1|ssid=a|security=sae|passphrase=password1|bands=2g|vlan=1'
 nl() { echo "$1" | tr '|' '\n'; }
 stref "two station blocks" "one station= block only" station=2g station=5gl $(nl "$N1")
 stref "psk2 with both a quote and #" 'both a double quote and #' station=2g ssid=x security=psk2 'passphrase=sec"r#et-1' $(nl "$N1")
-stref "6g station psk2" "6 GHz needs WPA3 (security=sae)" station=6g ssid=x security=psk2 passphrase=SECRETpass $(nl "$N1")
-stref "station security owe" "security must be psk2 or sae" station=2g ssid=x security=owe $(nl "$N1")
+stref "6g station psk2" "6 GHz needs WPA3 (security=sae or psk2sae)" station=6g ssid=x security=psk2 passphrase=SECRETpass $(nl "$N1")
+stref "station security owe" "security must be psk2, psk2sae or sae" station=2g ssid=x security=owe $(nl "$N1")
 stref "short station passphrase" "8-63 printable" station=2g ssid=x security=sae passphrase=short $(nl "$N1")
 stref "passphrase without ssid" "without an ssid" station=2g passphrase=SECRETpass $(nl "$N1")
 stref "multicast bssid" "a unicast MAC address" station=2g ssid=x security=sae passphrase=SECRETpass bssid=01:00:5e:00:00:01 $(nl "$N1")
@@ -1886,6 +1913,14 @@ stref "backhaul ssid of a network" "backhaul 5gl: ssid also used by network 1" $
 stref "backhaul without leaf=" "backhaul 5gl: leaf=<the leaf station address> is required" backhaul=5gl ssid=x passphrase=SECRETpass1
 stref "backhaul with two leaf= (one leaf per backhaul BSS)" "one leaf= only" backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=02:00:00:00:00:01 leaf=02:00:00:00:00:02
 stref "backhaul bad leaf" "backhaul 5gl: leaf=01:00:00:00:00:01: a unicast MAC" backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=01:00:00:00:00:01
+# [BH-CARRY] carry=: the backhaul VIDs the leaf gets, the plan line's 6th field
+rm -f "$T/slots"
+{ net 1 a sae password1 "2g 5gl" 10; nl "$BH|carry=10,20,50"; } > "$T/bc1"
+gen "$T/bc1"; check "backhaul carry=10,20,50: accepted, plan field 10,20,50" "0 10,20,50" "$? $(awk '$1 == "backhaul" { print $6 }' "$T/o/plan")"
+stref "backhaul carry= malformed" "backhaul 5gl: carry=10,,20 refused (VLAN ids 1..4094" $(nl "$N1") $(nl "$BH") carry=10,,20
+stref "backhaul carry= out of range" "backhaul 5gl: carry=10,4095 refused" $(nl "$N1") $(nl "$BH") carry=10,4095
+stref "backhaul carry= leading zero" "backhaul 5gl: carry=010 refused" $(nl "$N1") $(nl "$BH") carry=010
+stref "backhaul carry= twice" "backhaul 5gl: carry=10,10: VLAN 10 listed twice" $(nl "$N1") $(nl "$BH") carry=10,10
 stref "backhaul unknown key (no value echoed)" "backhaul 5gl: unknown key vlan" backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=02:00:00:00:00:01 vlan=SECRETpass1
 stref "backhaul on the station radio" "the radio of the station=" station=5gl ssid=up security=sae passphrase=saepassword1 $(nl "$N1") backhaul=5gl ssid=x passphrase=SECRETpass1 leaf=02:00:00:00:00:01
 # [BH-CARRY] carry=: the backhaul VIDs the leaf gets, the plan line's 6th field (RC17.2: br-bh-carry bf94d89, no primary_vid=)
@@ -2209,6 +2244,82 @@ check "-Z: a sticky index on the old MLD address reallocated, warned" "0 no 1" \
 	"$? $(awk -v a="$ZM" '$7 == a' "$T/o/plan" | grep -q . && echo yes || echo no) $(grep -c 'warning: network .*an AP MLD address since the Wi-Fi module loaded (MLO-STALE-MLD-DELETE-TRAP): reallocated' "$T/err")"
 check "-Z: the other BSSIDs unique" "" "$(awk '$1 == "bss" { print $7 }' "$T/o/plan" | sort | uniq -d)"
 rm -f "$T/slots"; gen "$T/z2" -c -M 1 -Z "nonsense"; check "-Z malformed: refused" 1 $?
+
+# [RT-BE86U] a board with one radio: -d names only it (5gl=bcawl1); the others are not on the board
+{ stab 5gl ssid=mesh-bh security=sae passphrase=saepassword1 repeater=multiap trunk=1 carry=20,30 mgmt_vid=20; } > "$T/b86a"
+rm -f "$T/slots"; gen "$T/b86a" -d "5gl=bcawl1"
+check "one-radio board (-d 5gl only): the pure bridge leaf on bcawl1" "0 bhmgmt 20 brwifi200020|bhtrunk bcawl1 20,30|station 5gl bcawl1" \
+	"$? $(awk '$1 == "bhtrunk" || $1 == "bhmgmt" || $1 == "station" { print $1, $2, $3 }' "$T/o/plan" | sort | tr '\n' '|' | sed 's/|$//')"
+rm -f "$T/slots"; gen "$T/b86a"; check "control: the same list with the default -d (four radios): accepted, the station on bcawl0" "0 station 5gl bcawl0" \
+	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan")"
+{ stab 2g ssid=mesh-bh security=sae passphrase=saepassword1; } > "$T/b86b"
+rm -f "$T/slots"; gen "$T/b86b" -d "5gl=bcawl1"; check "one-radio board: a station on a radio not on the board is refused" "1 yes" \
+	"$? $(grep -q 'radio 2g: not on this board' "$T/err" && echo yes)"
+{ net 1 a sae password1 "2g 5gl" 10; } > "$T/b86c"
+rm -f "$T/slots"; gen "$T/b86c" -d "5gl=bcawl1"; check "one-radio board: a network on 2g+5gl renders on 5gl only, warned" "0 yes bcawl1" \
+	"$? $(grep -q 'radio 2g: not on this board (-d): its networks are not rendered there' "$T/err" && echo yes) $(awk '$1 == "bss" { print $2 }' "$T/o/plan" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+# ---- [STA-BRIDGE] the CLIENT Wi-Fi bridge (owner plan client bridge): psk2sae, roaming, the band order ----
+check "-F: station_fallback 1, station_roam 1" "feature station_fallback 1|feature station_roam 1" \
+	"$($SH "$G" -F | grep -E '^feature station_(fallback|roam) ' | tr '\n' '|' | sed 's/|$//')"
+stc() { grep -E "^	($2)=" "$T/o/sta-$1.conf" | tr '\n' '|' | sed 's/|$//'; }
+{ stab 5gl ssid=up security=psk2sae 'passphrase=pass word1'; net 1 a sae password1 2g 1; } > "$T/sb1"
+rm -f "$T/slots"; gen "$T/sb1"; check "station psk2sae: accepted" 0 $?
+check "station psk2sae: WPA-PSK + SAE, PMF optional, H2E or HnP, quoted psk, hex SAE password, bgscan" \
+	"	bgscan=\"simple:30:-70:3600\"|	key_mgmt=WPA-PSK SAE|	ieee80211w=1|	sae_pwe=2|	psk=\"pass word1\"|	sae_password=7061737320776f726431" \
+	"$(stc bcawl0 'bgscan|key_mgmt|ieee80211w|sae_pwe|psk|sae_password')"
+sta_ok "station psk2sae" "ctrl=/run/wpa_supplicant networks=1 up key_mgmt=0x402 pmf=1 sae_pwe=2 psk=10 sae_password=10 bssid=- scan_ssid=1"
+{ stab 6g ssid=up security=psk2sae passphrase=password9; net 1 a sae password1 2g 1; } > "$T/sb2"
+rm -f "$T/slots"; gen "$T/sb2"; check "6g station psk2sae: accepted, written as SAE (PMF required), no psk" "0 	key_mgmt=SAE|	ieee80211w=2 0" \
+	"$? $(stc bcawl2 'key_mgmt|ieee80211w') $(grep -c 'psk=' "$T/o/sta-bcawl2.conf")"
+{ stab 2g ssid=up security=sae passphrase=password9 bssid=02:00:5e:00:53:01; net 1 a sae password1 5gl 1; } > "$T/sb3"
+rm -f "$T/slots"; gen "$T/sb3"; check "bssid= pinned: no bgscan (no roaming)" "0 0" "$? $(grep -c bgscan "$T/o/sta-bcawl3.conf")"
+stref "psk2sae with a 64-hex PSK" "8-63 printable ASCII" station=2g ssid=x security=psk2sae passphrase=$(printf '%064d' 0) $(nl "$N1")
+stref "psk2sae with both a quote and #" "both a double quote and #" station=2g ssid=x security=psk2sae 'passphrase=sec"r#et-1' $(nl "$N1")
+# the band order: station=6g, fallback 5gh then 5gl, a 4-address bridge into the LAN network object (vlan=5, -L)
+SB='station=6g|ssid=up|security=sae|passphrase=password9|repeater=4addr|vlan=5|fallback=5gh 5gl'
+{ nl "$SB"; net 1 a sae password1 "2g 5gl 5gh 6g" 5; } > "$T/sb4"
+rm -f "$T/slots"; gen "$T/sb4" -L "$T/objs"; check "band order: accepted" 0 $?
+check "band order, no -Y: the station= band, plan staband (now, order), the repeater into the LAN bridge" \
+	"station 6g bcawl2|staband 6g 6g,5gh,5gl|repeater bcawl2 4addr brwifi100007" \
+	"$(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan")|$(grep '^staband ' "$T/o/plan")|$(grep '^repeater ' "$T/o/plan")"
+check "band order: the SSID roams (bgscan)" "1" "$(grep -c '^	bgscan=' "$T/o/sta-bcawl2.conf")"
+gen "$T/sb4" -L "$T/objs" -Y 5gh
+check "-Y 5gh: the station on 5gh (bcawl1), network 1 moves to slot 1 there, 6g has its anchor back" \
+	"0 station 5gh bcawl1|staband 5gh 6g,5gh,5gl|repeater bcawl1 4addr brwifi100007|bcawl1-1 1|bcawl2 0" \
+	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan")|$(grep '^staband ' "$T/o/plan")|$(grep '^repeater ' "$T/o/plan")|$(plan_bss | awk '$1 == "bcawl1-1" { print $1, $2 }')|$(plan_bss | awk '$1 == "bcawl2" { print $1, $2 }')"
+gen "$T/sb4" -L "$T/objs" -Y 2g
+check "-Y 2g (not in the order): the station= band, warned" "0 station 6g yes" \
+	"$? $(awk '$1 == "station" { print $1, $2 }' "$T/o/plan") $(grep -q 'warning: -Y 2g: not a band of the station (6g,5gh,5gl): the station runs on 6g' "$T/err" && echo yes || echo no)"
+gen "$T/sb4" -L "$T/objs" -Y 7g; check "-Y 7g: refused" 1 $?
+{ stab 5gl ssid=up security=sae passphrase=password9; net 1 a sae password1 2g 1; } > "$T/sb5"
+rm -f "$T/slots"; gen "$T/sb5"; check "no fallback=: no staband line" "0 0" "$? $(grep -c '^staband ' "$T/o/plan")"
+stref "fallback=7g" "fallback=7g refused" station=2g ssid=x security=sae passphrase=SECRETpass 'fallback=5gl 7g' $(nl "$N1")
+stref "fallback= band twice" "listed twice (or the station= band)" station=2g ssid=x security=sae passphrase=SECRETpass 'fallback=5gl,5gl' $(nl "$N1")
+stref "fallback= the station= band" "listed twice (or the station= band)" station=2g ssid=x security=sae passphrase=SECRETpass fallback=2g $(nl "$N1")
+stref "fallback= with bssid=" "bssid= and fallback= exclude each other" station=2g ssid=x security=sae passphrase=SECRETpass bssid=02:00:5e:00:53:01 fallback=5gl $(nl "$N1")
+stref "fallback=6g with psk2" "6 GHz needs WPA3 (security=sae or psk2sae) (6g is a fallback= band)" station=2g ssid=x security=psk2 passphrase=SECRETpass fallback=6g $(nl "$N1")
+# [BENCH STA-MLO] -W (conf.d WIFI_BENCH_STA_MLO, bench only): the station on an MLO member, no BSS on 5gh/6g
+{ stab 6g ssid=up security=sae passphrase=password9; net 1 a sae password1 "2g 5gl" 1; } > "$T/sm1"
+rm -f "$T/slots"; gen "$T/sm1" -W
+check "-W: 6g station, networks on 2g/5gl only: accepted, station 6g, said" "0 station 6g bcawl2 yes" \
+	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan") $(grep -q 'BENCH station MLO (-W): the station on 6g joins as a Wi-Fi 7 MLD' "$T/err" && echo yes || echo no)"
+{ stab 6g ssid=up security=sae passphrase=password9; net 1 a sae password1 "2g 5gh" 1; } > "$T/sm2"
+rm -f "$T/slots"; gen "$T/sm2" -W
+check "-W: a network with a 5gh BSS: refused, named" "1 yes" "$? $(grep -q 'network 1: -W (bench station MLO) refuses a BSS on radio 5gh or 6g' "$T/err" && echo yes || echo no)"
+rm -f "$T/slots"; gen "$T/sm2"; check "no -W: the same list is accepted" 0 $?
+{ stab 5gl ssid=up security=sae passphrase=password9; net 1 a sae password1 2g 1; } > "$T/sm3"
+rm -f "$T/slots"; gen "$T/sm3" -W
+check "-W: a 5gl station (no MLO member): refused" "1 yes" "$? $(grep -q 'the station must run on 6g or 5gh (an MLO group member), not 5gl' "$T/err" && echo yes || echo no)"
+{ net 1 a sae password1 2g 1; } > "$T/sm4"
+rm -f "$T/slots"; gen "$T/sm4" -W; check "-W without a station: refused" "1 yes" "$? $(grep -q 'it needs an enabled station= block' "$T/err" && echo yes || echo no)"
+# a fallback= radio carries one network less (the station may take its slot 0)
+{ stab 2g fallback=5gl; for i in 1 2 3 4; do net $i n$i sae password$i 5gl $i; done; } > "$T/r"
+rm -f "$T/slots"; gen "$T/r"; check "fallback=5gl, 4 networks on 5gl, -C 4: refused (at most 3)" "1 yes" "$? $(grep -q 'radio 5gl: 4 networks, at most 3 per radio (its station takes one of 4)' "$T/err" && echo yes || echo no)"
+# not the backhaul= radio, not an MLO link radio
+{ stab 2g fallback=5gl; net 1 a sae password1 "2g 5gl" 1; nl "$BH"; } > "$T/r"
+rm -f "$T/slots"; gen "$T/r"; check "fallback= the backhaul= radio: refused" "1 yes" "$? $(grep -q 'the radio of the station= fallback= band' "$T/err" && echo yes || echo no)"
+{ mlo_radios; stab 2g fallback=5gh; mlo_net 1 Home sae "5gh 6g"; } > "$T/r"
+mlo_refuse "$T/r" "refused with the station (Wi-Fi uplink) on radio 5gh (a fallback= band)"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

@@ -55,9 +55,61 @@
 #                                   NAT, no routing. STA_REBRIDGE s (600) later
 #                                   bridging is tried again (the remote may
 #                                   accept it now): back on a yes
+#   gt-be98-wifi-sta bandstep DEV   one step of the BAND ORDER (the client
+#                                   Wi-Fi, owner plan client bridge; the
+#                                   monitor runs it every STA_POLL s for a
+#                                   station whose plan has a staband line:
+#                                   generator fallback=). The station moves
+#                                   to the next band of the order ($STATE/
+#                                   sta-band, then gt-be98-wifi reload: the
+#                                   generator's -Y) when it was not
+#                                   associated for STA_BAND_WAIT s (90; the
+#                                   order wraps: after the last band the
+#                                   first), or associated with a signal
+#                                   weaker than -STA_BAND_WEAK dBm (82) for
+#                                   STA_BAND_WEAK_TIME s (120; forward only,
+#                                   never from the last band); on a band
+#                                   other than the first it goes back to the
+#                                   first after STA_BAND_RETURN s (1800).
+#                                   State $S/band ("band", "since", "ok",
+#                                   "weak": epochs)
+#   gt-be98-wifi-sta band           "band <now> order <b,b,..> since <s>
+#                                   associated <s ago|never> weak <s|->" for
+#                                   the station with a band order (nothing,
+#                                   exit 1: none)
 #   gt-be98-wifi-sta repeater DEV   the station's repeater mode and bridge
 #                                   ("4addr|multiap <bridge or ->", from the
 #                                   plan; nothing, exit 1: not a repeater)
+#   gt-be98-wifi-sta linkwatch DEV CONF SUM  one step of the LINK WATCHDOG
+#                                   (2026-12-11; the monitor runs it every
+#                                   STA_POLL s): a station that is not
+#                                   associated and not working on it
+#                                   (wpa_state SCANNING, DISCONNECTED,
+#                                   INACTIVE or none) for STA_LINK_IDLE s
+#                                   (60) is escalated, one step per idle
+#                                   period: 1 enable_network all +
+#                                   reassociate (a scan the supplicant asked
+#                                   for itself), 2 wpa_supplicant restarted,
+#                                   3 gt-be98-wifi restarted, at most once
+#                                   per STA_LINK_SVC_MIN s (600), the gap
+#                                   doubling up to STA_LINK_SVC_MAX s (3600)
+#                                   while it stays down (rate-limited: step
+#                                   1 instead). Every escalation goes to
+#                                   syslog. Association resets it. Why: a
+#                                   scan the driver ends as aborted leaves
+#                                   wpa_supplicant 2.12 with no next scan
+#                                   (leaf 2026-12-11, 16 min off the bridge).
+#                                   State $S/<dev>.lw. STA_LINKWATCH=0 off.
+#                                   The firmware's scan/join stall (D4, leaf
+#                                   q820 2026-12-14: after a deauth every
+#                                   directed join ends NO_NETWORKS and scans
+#                                   fail -16 until the driver reloads) goes
+#                                   straight to step 3, still rate-limited,
+#                                   when since the last link-up or driver
+#                                   start the kernel logged 3 NO_NETWORKS
+#                                   joins, or the supplicant 2 scans failed
+#                                   -16 since its last connection: steps 1
+#                                   and 2 cannot clear a firmware stall
 #   gt-be98-wifi-sta monitor        the daemon (gt-be98-wifi starts it):
 #                                   every STA_POLL s, a dead wpa_supplicant
 #                                   or DHCP client is restarted, and when the
@@ -92,6 +144,8 @@
 # Settings (/etc/conf.d/gt-be98-wifi, parsed): STA_WAIT (30), STA_POLL (10),
 # STA_METRIC (3000), STA_DEFAULT_ROUTE (1), STA_TABLE (181), STA_DHCP (1),
 # STA_FOLLOW_MIN (120: s between two channel-follow reloads of one radio),
+# STA_BAND_WAIT (90), STA_BAND_WEAK (82), STA_BAND_WEAK_TIME (120),
+# STA_BAND_RETURN (1800) (the band order: header bandstep),
 # WPA_CTRL (/run/wpa_supplicant), HOSTAPD_CTRL (/run/hostapd).
 # State: /run/gt-be98-wifi/sta (0700). Logs: syslog, and
 # /var/log/wpa_supplicant-<dev>.log (cut at 1 MiB by the monitor).
@@ -137,7 +191,19 @@ STA_FOLLOW_MIN=$(num "$(setting STA_FOLLOW_MIN 120)" 120)
 STA_DEFAULT_ROUTE=$(setting STA_DEFAULT_ROUTE 1)
 STA_DHCP=$(setting STA_DHCP 1)
 STA_BRIDGE_WAIT=$(num "$(setting STA_BRIDGE_WAIT 60)" 60)
+# the link watchdog (header linkwatch)
+STA_LINKWATCH=$(setting STA_LINKWATCH 1)
+STA_LINK_IDLE=$(num "$(setting STA_LINK_IDLE 60)" 60)
+STA_LINK_SVC_MIN=$(num "$(setting STA_LINK_SVC_MIN 600)" 600)
+STA_LINK_SVC_MAX=$(num "$(setting STA_LINK_SVC_MAX 3600)" 3600)
 STA_REBRIDGE=$(num "$(setting STA_REBRIDGE 600)" 600)
+# the band order (header bandstep)
+STA_BAND_WAIT=$(num "$(setting STA_BAND_WAIT 90)" 90)
+STA_BAND_WEAK=$(num "$(setting STA_BAND_WEAK 82)" 82)
+STA_BAND_WEAK_TIME=$(num "$(setting STA_BAND_WEAK_TIME 120)" 120)
+STA_BAND_RETURN=$(num "$(setting STA_BAND_RETURN 1800)" 1800)
+BANDF=$STATE/sta-band
+RELOAD=${GT_BE98_WIFI_RELOAD-rc-service gt-be98-wifi reload}
 # the fallback (header fbcheck): the stations fallen back, for gt-be98-addr
 UNBRIDGED=$STATE/sta-unbridged
 L2DIR=${GT_BE98_L2_STATE:-$RUNDIR/gt-be98-l2}
@@ -173,6 +239,10 @@ repeater() {
 }
 # 4-address mode wanted (the plan) / in force (nl80211): on|off
 rep_want() { repeater "$1" > /dev/null && ! fallen "$1" && echo on || echo off; }
+# [STA-TRUNK-RELOAD] the station is a mesh leaf's TRUNK (plan line "bhtrunk
+# <dev> ..."): its join is to a Multi-AP backhaul BSS, which admits no other
+# station, so it never falls back to 3-address
+trunk_sta() { awk -v d="$1" '$1 == "bhtrunk" && $2 == d { f = 1 } END { exit !f }' "$STATE/gen/plan" 2>/dev/null; }
 # ---- the fallback state of station $1: $S/<dev>.fb ("state bridging|bridged|
 # fallen", "trial <epoch>", "since <epoch>", "why <text>") ----
 now() { echo "${GT_BE98_NOW:-$(date +%s)}"; }
@@ -388,6 +458,10 @@ up() {
 		wpa_supplicant -B -i "$d" ${br:+-b "$br"} -c "$cc" -P "$S/$d.wpa.pid" -f "$LOGDIR/wpa_supplicant-$d.log" ||
 			die "$d: wpa_supplicant did not start"
 		started=1
+		# [STA-TRUNK-RELOAD] every join is a new bridging trial: a trial
+		# from an earlier join (a reload restarts wpa_supplicant) would
+		# expire at once and fall back a link that is only rejoining
+		if repeater "$d" > /dev/null && ! fallen "$d"; then fb_set "$d" "state bridging" "trial $(now)"; fi
 		log "$d: wpa_supplicant started"
 	fi
 	echo "$sum" > "$S/$d.sum"
@@ -582,6 +656,71 @@ route() {
 	return $rc
 }
 
+# ---- the band order (header bandstep) ----
+
+# the plan's band order: "<band now> <b,b,...>" (nothing: none)
+band_plan() { awk '$1 == "staband" { print $2, $3; exit }' "$STATE/gen/plan" 2>/dev/null | grep -E '^(2g|5gl|5gh|6g) [0-9a-z,]+$'; }
+bs_get() { sed -n "s/^$1 //p" "$S/band" 2>/dev/null | head -n1; }
+bs_set() {
+	local kv k
+	state_dir; [ -f "$S/band" ] || : > "$S/band"
+	for kv in "$@"; do
+		k=${kv%% *}
+		{ grep -v "^$k " "$S/band"; [ "$kv" = "$k" ] || echo "$kv"; } > "$S/band.new" && mv -f "$S/band.new" "$S/band"
+	done
+}
+# the band after $1 in the order $2 (wraps), and its position: "<band> <wrapped 0|1>"
+band_next() {
+	echo "$2" | awk -F, -v c="$1" '{ for (i = 1; i <= NF; i++) if ($i == c) { if (i < NF) print $(i + 1), 0; else print $1, 1; exit } print $1, 1 }'
+}
+band_move() {	# dev from to why
+	log "$1: client Wi-Fi band $2 -> $3: $4"
+	state_dir
+	echo "$3" > "$BANDF.new" && chmod 644 "$BANDF.new" && mv -f "$BANDF.new" "$BANDF"
+	# the timers start again (a reload that does not move the station must
+	# not make every poll move it again)
+	bs_set "since $(now)" "weak"
+	# shellcheck disable=SC2086 # a command line
+	[ -z "$RELOAD" ] || $RELOAD > /dev/null 2>&1
+	return 0
+}
+bandstep() {
+	local d=$1 r cur ord first t st since ok weak rssi nx why=''
+	r=$(band_plan) || { rm -f "$S/band" "$BANDF"; return 0; }
+	cur=${r%% *}; ord=${r#* }; first=${ord%%,*}; t=$(now)
+	[ "$(bs_get band)" = "$cur" ] || { rm -f "$S/band"; bs_set "band $cur" "since $t"; }
+	since=$(bs_get since); ok=$(bs_get ok); weak=$(bs_get weak)
+	st=$(wpa_state "$d")
+	nx=$(band_next "$cur" "$ord")
+	if [ "$st" = COMPLETED ]; then
+		bs_set "ok $t"
+		rssi=$(wcli "$d" signal_poll | sed -n 's/^RSSI=\(-\{0,1\}[0-9][0-9]*\)$/\1/p' | head -n1)
+		if [ -n "$rssi" ] && [ "$rssi" -lt "-$STA_BAND_WEAK" ]; then
+			[ -n "$weak" ] || { weak=$t; bs_set "weak $t"; }
+			# forward only: from the last band a weak link stays (the first
+			# band is tried again by the return below)
+			[ $((t - weak)) -ge "$STA_BAND_WEAK_TIME" ] && [ "${nx#* }" = 0 ] &&
+				why="signal $rssi dBm, weaker than -$STA_BAND_WEAK dBm for ${STA_BAND_WEAK_TIME}s"
+		elif [ -n "$weak" ]; then
+			bs_set weak
+		fi
+		if [ -z "$why" ] && [ "$cur" != "$first" ] && [ $((t - since)) -ge "$STA_BAND_RETURN" ]; then
+			band_move "$d" "$cur" "$first" "on a fallback band for ${STA_BAND_RETURN}s: the first band of the order is tried again"
+			return 0
+		fi
+	elif [ $((t - ${ok:-$since})) -ge "$STA_BAND_WAIT" ] && [ $((t - since)) -ge "$STA_BAND_WAIT" ]; then
+		why="not associated for ${STA_BAND_WAIT}s (${st:-no supplicant})"
+	fi
+	[ -n "$why" ] && [ "${nx% *}" != "$cur" ] || return 0
+	band_move "$d" "$cur" "${nx% *}" "$why"
+}
+band() {
+	local r ok w
+	r=$(band_plan) || return 1
+	ok=$(bs_get ok); w=$(bs_get weak)
+	echo "band ${r%% *} order ${r#* } since $(bs_get since) associated $([ -n "$ok" ] && echo "$(( $(now) - ok ))s ago" || echo never) weak ${w:--}"
+}
+
 # ---- the monitor daemon ----
 
 # one step of the fallback (header fbcheck) for repeater station $1 (its
@@ -603,6 +742,11 @@ fbcheck() {
 		[ "$(fb_get "$d" state)" = bridged ] || { fb_set "$d" "state bridged"; log "$d: bridged into $br ($(echo "$b" | sed 's/.*why=//'))"; }
 		return 0
 	fi
+	# [STA-TRUNK-RELOAD] a trunk station never falls back (trunk_sta)
+	trunk_sta "$d" && return 0
+	# a link that WAS bridged and is not now (a rejoin, a supplicant
+	# restart) gets a new trial, not a verdict on the old one
+	if [ "$(fb_get "$d" state)" = bridged ]; then fb_set "$d" "state bridging" "trial $t"; return 0; fi
 	tr=$(fb_get "$d" trial)
 	[ -n "$tr" ] || { fb_set "$d" "state bridging" "trial $t"; return 0; }
 	[ $(( t - tr )) -ge "$STA_BRIDGE_WAIT" ] || return 0
@@ -617,10 +761,86 @@ fbcheck() {
 	unbridged_set "$d" "$br"
 }
 
+# the link watchdog (header linkwatch): $S/<dev>.lw "since <epoch>" (start of
+# the current idle period), "step <0-2>" (the last step taken), "svc <epoch>"
+# (the last service restart), "gap <s>" (the next minimum service gap)
+lw_get() { sed -n "s/^$2 //p" "$S/$1.lw" 2>/dev/null | head -n1; }
+lw_put() {	# dev since step svc gap
+	printf 'since %s\nstep %s\nsvc %s\ngap %s\n' "$2" "$3" "$4" "$5" > "$S/$1.lw.new" && mv "$S/$1.lw.new" "$S/$1.lw"
+}
+# [D4] the firmware's scan/join stall: prints what was seen, 0 when it shows.
+# The kernel lines name the radio, not the station: one station (the backhaul).
+lw_stall() {
+	local d=$1 n e
+	n=$(dmesg 2>/dev/null | awk '/STA-LINK-UP:|FSCAN INIT -> RUNNING/ { c = 0 }
+		/STA-JOIN-FAILED: WLC_E_SET_SSID status=3 \(NO_NETWORKS\)/ { c++ } END { print c + 0 }')
+	e=$(awk '/CTRL-EVENT-CONNECTED/ { c = 0 } /CTRL-EVENT-SCAN-FAILED ret=-16/ { c++ } END { print c + 0 }' \
+		"$LOGDIR/wpa_supplicant-$d.log" 2>/dev/null)
+	[ "${n:-0}" -ge 3 ] || [ "${e:-0}" -ge 2 ] || return 1
+	echo "$n NO_NETWORKS joins, $e scans failed -16"
+}
+linkwatch() {
+	local d=$1 c=$2 sum=$3 st t since step svc gap next sig
+	[ "$STA_LINKWATCH" = 1 ] || return 0
+	state_dir
+	st=$(wpa_state "$d"); t=$(now)
+	case "$st" in
+	COMPLETED)
+		step=$(num "$(lw_get "$d" step)" 0); svc=$(num "$(lw_get "$d" svc)" 0)
+		[ "$step" != 0 ] || [ "$svc" != 0 ] && log "$d: linkwatch: associated again (last step $step$([ "$svc" != 0 ] && echo ", a service restart at $svc"))"
+		rm -f "$S/$d.lw"
+		return 0 ;;
+	SCANNING|DISCONNECTED|INACTIVE|'') ;;
+	*)	# AUTHENTICATING, ASSOCIATING, the handshakes: it is working on it
+		svc=$(lw_get "$d" svc); gap=$(lw_get "$d" gap)
+		lw_put "$d" "$t" 0 "${svc:-0}" "${gap:-$STA_LINK_SVC_MIN}"
+		return 0 ;;
+	esac
+	since=$(lw_get "$d" since); step=$(lw_get "$d" step); svc=$(lw_get "$d" svc); gap=$(lw_get "$d" gap)
+	since=$(num "$since" ""); step=$(num "$step" 0); svc=$(num "$svc" 0); gap=$(num "$gap" "$STA_LINK_SVC_MIN")
+	if [ -z "$since" ]; then
+		lw_put "$d" "$t" 0 "$svc" "$gap"
+		return 0
+	fi
+	sig=$(lw_stall "$d") || sig=
+	if [ -n "$sig" ] && [ $((t - svc)) -ge "$gap" ]; then
+		next=3	# [D4] the firmware stall: straight to the service restart
+	else
+		[ $((t - since)) -ge "$STA_LINK_IDLE" ] || return 0
+		next=$((step + 1))
+	fi
+	if [ $next -ge 3 ]; then
+		if [ $((t - svc)) -ge "$gap" ]; then
+			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none})${sig:+, firmware scan/join stall ($sig)}: step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
+			lw_put "$d" "$t" 0 "$t" $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))
+			rc-service gt-be98-wifi restart > /dev/null 2>&1
+			return 0
+		fi
+		log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3 rate-limited ($((svc + gap - t))s left): step 1 again"
+		next=1
+	fi
+	if [ $next = 1 ]; then
+		[ $step = 2 ] || log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 1, enable_network all + reassociate"
+		lw_put "$d" "$t" 1 "$svc" "$gap"
+		wcli "$d" enable_network all > /dev/null
+		wcli "$d" reassociate > /dev/null
+		return 0
+	fi
+	log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 2, wpa_supplicant restarted"
+	lw_put "$d" "$t" 2 "$svc" "$gap"
+	stop_pid "$S/$d.wpa.pid"
+	up "$d" "$c" "$sum" > /dev/null 2>&1
+	return 0
+}
+
 monitor() {
 	local b d c s f fr af now last
 	trap 'exit 0' TERM INT
-	log "monitor: every ${STA_POLL}s (processes, channel follow)"
+	# [STA-LINKWATCH] an idle period never spans two monitors: a state file left by an earlier
+	# one (a service restart while not associated) would date the period from then and escalate
+	# at once, skipping steps (leaf q728: "not associated for 509s", step 2 at the first poll)
+	rm -f "$S"/*.lw 2>/dev/null
+	log "monitor: every ${STA_POLL}s (processes, channel follow, link watchdog)"
 	while :; do
 		sleep "$STA_POLL" &
 		wait $!
@@ -640,6 +860,10 @@ monitor() {
 				log "$d: DHCP client is not running: restarted"
 				dhcp_start "$d"
 			fi
+			# the band order (generator fallback=)
+			bandstep "$d"
+			# the link watchdog: a station idle and not associated is escalated
+			linkwatch "$d" "$c" "$s"
 			if [ -n "$(find "$LOGDIR/wpa_supplicant-$d.log" -size +1024k 2>/dev/null)" ]; then
 				: > "$LOGDIR/wpa_supplicant-$d.log"
 			fi
@@ -673,6 +897,9 @@ status)	status ;;
 repeater) [ $# = 1 ] || die "repeater DEV"; need_dev "$1"; repeater "$1" ;;
 bridged) [ $# = 1 ] || die "bridged DEV"; need_dev "$1"; bridged "$1" ;;
 fbcheck) [ $# = 3 ] || die "fbcheck DEV CONF SUM"; need_dev "$1"; fbcheck "$@" ;;
+bandstep) [ $# = 1 ] || die "bandstep DEV"; need_dev "$1"; bandstep "$1" ;;
+linkwatch) [ $# = 3 ] || die "linkwatch DEV CONF SUM"; need_dev "$1"; linkwatch "$@" ;;
+band)	band ;;
 monitor) monitor ;;
 *)	sed -n '/^#   gt-be98-wifi-sta up/,/^#   (no argument/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

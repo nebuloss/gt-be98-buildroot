@@ -20,6 +20,8 @@
 # Each check is two-way: what must happen, and what must not.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 S="$here/../src/sbin/gt-be98-wifi-steer"
 G="$here/../src/sbin/gt-be98-wifi-gen"
 SH=${SH:-sh}

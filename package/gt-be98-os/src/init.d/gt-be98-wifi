@@ -186,7 +186,11 @@
 # address, DHCP/DNS, NAT out of the station) are run by gt-be98-wifi-sta;
 # its monitor daemon (pid /run/gt-be98-wifi-sta.pid, started and stopped
 # with this service) restarts a dead process and reloads this service when
-# the uplink moved the radio to another channel. $STATE/stations lists the
+# the uplink moved the radio to another channel, and moves a station with a
+# band order (generator fallback=, plan staband) to its next band: it writes
+# $STATE/sta-band and reloads this service, which renders the list with -Y
+# (the station leaves the old radio first, as any station no longer
+# planned; a stop forgets the choice). $STATE/stations lists the
 # station netdevs (gt-be98-netguard never lets one into a bridge: a
 # 3-address station cannot be bridged), $STATE/repeaters the 4-address
 # stations of a repeated network and their bridge (the one bridge netguard
@@ -262,6 +266,7 @@ extra_started_commands="reload mlo_recover"
 RUNDIR=${GT_BE98_RUN:-/run}
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 WIFI_GEN=${GT_BE98_WIFI_GEN:-/usr/sbin/gt-be98-wifi-gen}
+MACADDR_TOOL=${GT_BE98_MACADDR:-/usr/sbin/gt-be98-macaddr}
 WIFI_SCHED=${GT_BE98_WIFI_SCHED:-/usr/sbin/gt-be98-wifi-sched}
 WIFI_STA=${GT_BE98_WIFI_STA:-/usr/sbin/gt-be98-wifi-sta}
 WIFI_REPROBE=${GT_BE98_WIFI_REPROBE:-/usr/sbin/gt-be98-wifi-reprobe}
@@ -295,6 +300,49 @@ depend() {
 
 wifi_loaded() { grep -q '^bca_pcie_ipc ' /proc/modules; }
 
+# ---- the module build for the network list [STA-MLO-MEMBER] ----
+# An MLO image (gt-be98-open-wifi MLO) carries the single-radio build too
+# (KO_SINGLE). The firmware fixes the MLO group's members (5 GHz-high, 6 GHz)
+# at its download, and a station on a member radio finds no network: the MLO
+# build is loaded only for a network list with an AP MLD (a mld_ap=1 line),
+# else the single-radio build (insmod KO_SINGLE), whose radios all take a
+# station. WIFI_KO (conf.d) overrides both. A list that moves across that
+# line reloads the module (start: unloaded first; reload: stop + start).
+KO_SINGLE=${GT_BE98_WIFI_KO_SINGLE:-/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko}
+SYSMOD=${GT_BE98_SYSMODULE:-/sys/module}
+ko_mlo_wanted() { grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null; }
+# the module file the list wants ("" = modprobe, the image's own build)
+ko_for_list() {
+	if bench_sta_mlo; then echo "$WIFI_BENCH_STA_MLO"; return 0; fi
+	if [ -n "${WIFI_KO:-}" ]; then echo "$WIFI_KO"; return 0; fi
+	[ -f "$KO_SINGLE" ] || return 0
+	ko_mlo_wanted || echo "$KO_SINGLE"
+}
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the client-side MLO TEST module
+# (bench only; a missing file is ignored with a warning, the image's builds run)
+bench_sta_mlo() {
+	[ -n "${WIFI_BENCH_STA_MLO:-}" ] || return 1
+	[ -f "$WIFI_BENCH_STA_MLO" ] && return 0
+	ewarn "WIFI_BENCH_STA_MLO $WIFI_BENCH_STA_MLO: no such file (the bench station-MLO module): ignored"
+	return 1
+}
+# 0 = the loaded module is not the build the list wants (an MLO image only)
+ko_mismatch() {
+	local have single
+	if bench_sta_mlo; then
+		wifi_loaded || return 1
+		have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+		single=$(modinfo -F srcversion "$WIFI_BENCH_STA_MLO" 2>/dev/null)
+		[ -n "$have" ] && [ -n "$single" ] && [ "$have" != "$single" ]
+		return
+	fi
+	[ -z "${WIFI_KO:-}" ] && [ -f "$KO_SINGLE" ] && wifi_loaded || return 1
+	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+	single=$(modinfo -F srcversion "$KO_SINGLE" 2>/dev/null)
+	[ -n "$have" ] && [ -n "$single" ] || return 1
+	if ko_mlo_wanted; then [ "$have" = "$single" ]; else [ "$have" != "$single" ]; fi
+}
+
 # the web UI's settings (parsed, not sourced); WIFI_TRUNK defaults to rnr0
 ap_override() {
 	local f=/etc/conf.d/gt-be98-wifi-ap t
@@ -311,7 +359,9 @@ ap_override() {
 	[ -z "$t" ] || WIFI_MAX_BSS=$t
 }
 
-valid_trunk() { case "$1" in rnr[0-3]) return 0 ;; *) return 1 ;; esac; }
+# rnr0..rnr3 (the GT-BE98's ports); rnr4..rnr6 only where the board has the
+# netdev (the RT-BE86U's jacks 3..1)
+valid_trunk() { case "$1" in rnr[0-3]) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
 # the effective trunk of the network bridges: a wired one, or the mesh
 # leaf's station (bhs, header: Mesh backhaul)
 valid_net_trunk() { valid_trunk "$1" || [ "$1" = bhs ]; }
@@ -393,7 +443,7 @@ vlan_prune() {
 	# shellcheck disable=SC2013 # one validated name per line
 	for s in $(cat "$STATE/vlans" 2>/dev/null); do
 		case " $1 " in *" $s "*) continue ;; esac
-		case "$s" in rnr[0-3].[0-9]*) ;; *) continue ;; esac
+		case "$s" in rnr[0-6].[0-9]*) ;; *) continue ;; esac
 		if [ -e "/sys/class/net/$s" ]; then
 			ebegin "Deleting VLAN $s"
 			ip link del dev "$s"
@@ -1305,7 +1355,7 @@ six_top() {
 # $1 = "again": the same list rendered once more with the stations'
 # frequencies (-U) that changed since; the bridges/VLANs are not re-read
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb sm ex
 	WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1321,14 +1371,25 @@ gen_networks() {
 	up=$(sta_freqs)
 	bp=$(bcnprot_bands)
 	st=$(six_top)
+	sb=$(sta_band)
+	# [BENCH STA-MLO] the station joins as an MLD (gt-be98-wifi-gen -W)
+	sm=
+	bench_sta_mlo 2>/dev/null && sm=-W
 	# the AP MLD addresses of this module load (MLO-STALE-MLD-DELETE-TRAP)
 	[ -f "$STATE/mld.load" ] && mz=$(tr '\n' ' ' < "$STATE/mld.load") && mz=${mz% }
+	# [MAC-ALLOC] the Runner ports' addresses: no BSSID takes one, and a
+	# BSS block that holds one moves (gt-be98-wifi-gen -E, gt-be98-macalloc)
+	ex=
+	if [ -x "$MACADDR_TOOL" ] && mkdir -p "$STATE" &&
+	   "$MACADDR_TOOL" --claims > "$STATE/addr-claims" 2>/dev/null && [ -s "$STATE/addr-claims" ]; then
+		ex=$STATE/addr-claims
+	fi
 	# shellcheck disable=SC2086 # $cc: an option or nothing
 	"$WIFI_GEN" -n "$n" -o "$STATE/gen.new" -s "${WIFI_SLOTS:-/etc/hostapd/wifi-slots}" -m "$macs" \
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
-		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} \
-		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ||
+		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
+		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ${ex:+-E "$ex"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run
@@ -1507,6 +1568,16 @@ stop_legacy() {
 # ---- the station (uplink) of a radio (plan: station <band> <dev> <conf> <sum> <first>) ----
 
 sta_plan() { awk '$1 == "station" { print $2, $3, $4, $5, $6 }' "$STATE/gen/plan" 2>/dev/null; }
+
+# the band the client Wi-Fi runs on (generator -Y): the one gt-be98-wifi-sta's
+# band step chose ($STATE/sta-band), while the plan has a band order
+# (staband: a station with fallback=); nothing = the station= band
+sta_band() {
+	local b
+	grep -q '^staband ' "$STATE/gen/plan" 2>/dev/null || return 0
+	b=$(cat "$STATE/sta-band" 2>/dev/null)
+	case "$b" in 2g|5gl|5gh|6g) echo "$b" ;; esac
+}
 
 # the frequencies of the associated stations, "band=MHz ..." (generator -U)
 sta_freqs() {
@@ -1779,7 +1850,7 @@ apply_hostapd() {
 		"$WIFI_L2" uplink "$LEAF_STA" || { eerror "mesh leaf: $LEAF_STA not made the uplink trunk: no network bridged"; rc=1; }
 	fi
 	t=${WIFI_TRUNK:-rnr0}
-	valid_net_trunk "$t" || { eerror "trunk '$t' refused (rnr0..rnr3): no Wi-Fi network bridged"; t=; rc=1; }
+	valid_net_trunk "$t" || { eerror "trunk '$t' refused (rnr0..rnr3, or rnr4..rnr6 where the board has them): no Wi-Fi network bridged"; t=; rc=1; }
 	check_vlans || rc=1
 	write_l2
 	write_leds
@@ -1971,6 +2042,9 @@ apply_hostapd() {
 	# the routed networks (address, DHCP/DNS, NAT out of the station)
 	"$WIFI_STA" route || rc=1
 	sta_mon_apply
+	# a client bridge's network carries no wired trunk VLAN (gt-be98-l2
+	# reads the plan's repeater lines): the bridges follow the new plan
+	[ ! -x "$WIFI_L2" ] || "$WIFI_L2" sync > /dev/null 2>&1 || ewarn "gt-be98-l2 sync: a bridge's trunk VLAN could not follow its mode"
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1
 	members_up
@@ -2225,7 +2299,7 @@ stop_hostapd() {
 	# the stations after the APs, then their routing and interfaces
 	# shellcheck disable=SC2013 # one validated name per line
 	for d in $(cat "$STATE/stations" 2>/dev/null); do "$WIFI_STA" down "$d"; done
-	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed"
+	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band"
 	sta_mon_apply
 	"$WIFI_STA" unroute
 	vif_prune ""
@@ -2239,6 +2313,7 @@ stop_hostapd() {
 }
 
 start() {
+	local k
 	svc_lock
 	# what an earlier failed start, or anything else, left running
 	orphans_stop
@@ -2254,7 +2329,14 @@ start() {
 	fi
 	# [MLO-STALE-MLD-DELETE-TRAP] (mld_stale): a module that held an AP MLD
 	# the list no longer has is unloaded first (a stop that kept it loaded)
-	if wifi_loaded && mld_stale; then
+	if wifi_loaded && ko_mismatch; then
+		ewarn "the loaded Wi-Fi module is not the build the network list needs (an AP MLD: the MLO build; none: the single-radio build): reloading it"
+		slog "start: reloading the Wi-Fi module: $( ko_mlo_wanted && echo 'the list has an AP MLD (the MLO build)' || echo 'the list has no AP MLD (the single-radio build)')"
+		ebegin "Unloading bca_pcie_ipc"
+		rmmod bca_pcie_ipc
+		eend $?
+		rm -f "$STATE/radio-macs"
+	elif wifi_loaded && mld_stale; then
 		ewarn "the loaded Wi-Fi module held an AP MLD the network list no longer has: reloading it (MLO-STALE-MLD-DELETE-TRAP)"
 		slog "start: reloading the Wi-Fi module: it held an AP MLD the network list no longer has (MLO-STALE-MLD-DELETE-TRAP)"
 		ebegin "Unloading bca_pcie_ipc"
@@ -2267,7 +2349,8 @@ start() {
 		rm -f "$STATE/mld.load"
 		ebegin "Loading bca_pcie_ipc ${WIFI_ARGS}"
 		# shellcheck disable=SC2086 # WIFI_ARGS: module parameters
-		if [ -n "${WIFI_KO:-}" ]; then insmod "$WIFI_KO" $WIFI_ARGS
+		k=$(ko_for_list)
+		if [ -n "$k" ]; then insmod "$k" $WIFI_ARGS
 		else modprobe bca_pcie_ipc $WIFI_ARGS; fi
 		eend $? || { svc_unlock; return 1; }
 		# [MLO-REBIND-FUTILE] the driver's dead-member messages so far (gt-be98-wifi-reprobe)
@@ -2327,6 +2410,17 @@ reload() {
 	# [MLO-STALE-MLD-DELETE-TRAP] the last AP MLD of this module load is
 	# gone: the module reloaded (stop with it unloaded, then start), not a
 	# reload; only on that transition (mld_stale)
+	if ko_mismatch; then
+		ewarn "the network list needs the other Wi-Fi module build (an AP MLD: the MLO build; none: the single-radio build): reloading the Wi-Fi module"
+		slog "reload: the network list needs the other Wi-Fi module build: reloading the Wi-Fi module"
+		svc_unlock
+		WIFI_UNLOAD_ON_STOP=yes stop
+		start
+		rc=$?
+		# shellcheck disable=SC2086 # a command line
+		[ -n "$LAN_FOLLOW" ] && $LAN_FOLLOW > /dev/null 2>&1
+		return $rc
+	fi
 	if mld_stale; then
 		ewarn "the last MLO network is gone: reloading the Wi-Fi module (the firmware keeps the AP MLD's tables until it reloads: MLO-STALE-MLD-DELETE-TRAP)"
 		slog "reload: the last MLO network is gone: reloading the Wi-Fi module (MLO-STALE-MLD-DELETE-TRAP)"

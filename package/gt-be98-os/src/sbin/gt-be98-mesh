@@ -6,7 +6,8 @@
 # carried over the 4-address link as an 802.1Q VLAN).
 #
 # ROOT (the Wi-Fi list has a backhaul= block, plan line "backhaul <band>
-# <dev> <ifname> <bssid> <leaves>"): hostapd runs a hidden Multi-AP backhaul
+# <dev> <ifname> <bssid> <carry>", the leaf in gen/accept-<ifname>; <carry>
+# [BH-CARRY]: the backhaul VIDs the leaf gets, "all" without carry=): hostapd runs a hidden Multi-AP backhaul
 # BSS with wds_sta=1, and makes one 4-address AP_VLAN <ifname>.sta<aid> per
 # leaf. gt-be98-wifi runs `hostapd_cli -r -a <this script>` on that BSS, so
 # hostapd's WDS-STA-INTERFACE-ADDED / -REMOVED reach this script, which

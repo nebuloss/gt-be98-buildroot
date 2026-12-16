@@ -18,6 +18,8 @@
 # on the commands the service sends.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 T=$(mktemp -d)
 trap 'for f in $(find "$T" -name "*.pid"); do kill "$(cat "$f")" 2>/dev/null; done; kill $(fakes pids) 2>/dev/null; rm -rf "$T"' EXIT
 # the fake daemons/hostapd still running, from /proc (never from a pid
@@ -358,6 +360,13 @@ for p in 0 1 2 3; do combo phy$p 8; done
 for i in 1 2 3 4 5; do net $((60 + i)) "m$i" sae "password$i" 2g $((60 + i)); done > "$T/nets"
 WIFI_MAX_BSS=; apply
 check "5 networks on one radio, driver cap 8: rc 0, 5 BSSes" "0 5" "$rc $(awk '$1 == "bss" && $2 == "bcawl3"' "$G/plan" | wc -l | tr -d ' ')"
+# [MAC-ALLOC] the Runner ports' addresses reach the generator (-E): a port
+# holding b2:..:a1 (the 2.4 GHz radio's first stock secondary, prefix b2)
+# moves that radio's block to the next stock LA prefix (ba)
+printf '#!/bin/sh\n[ "$1" = --claims ] && echo "rnr4 b2:00:5e:00:53:a1"\n' > "$T/bin/macaddr-stub"; chmod +x "$T/bin/macaddr-stub"
+MACADDR_TOOL=$T/bin/macaddr-stub; WIFI_MAX_BSS=; apply; MACADDR_TOOL=$T/bin/absent
+check "MAC-ALLOC: the ports' addresses passed (-E): rc 0, claims kept, b2:..:a1 unused, the block moved to ba" "0 rnr4 b2:00:5e:00:53:a1 0 ba:00:5e:00:53:a1" \
+	"$rc $(cat "$T/run/gt-be98-wifi/addr-claims") $(awk '$1 == "bss" && $7 == "b2:00:5e:00:53:a1"' "$G/plan" | wc -l | tr -d ' ') $(awk '$1 == "bss" && $2 == "bcawl3" && $6 == 1 { print $7 }' "$G/plan")"
 rm -f "$T"/iw-phy*
 apply
 check "5 networks on one radio, no cap advertised (4): refused" "1" "$rc"
@@ -484,6 +493,19 @@ check "station off: no station, no vif" "|" "$(cat "$T/run/gt-be98-wifi/stations
 check "station only: hostapd stopped, the station up" "0 stop sta up bcawl0" "$rc $(tail -n1 "$T/daemon") $(tr '\n' '|' < "$T/seq" | grep -o 'sta up bcawl0')"
 ( stop_hostapd ) >> "$T/out" 2>&1
 check "stop: the station down, routing undone" "down bcawl0 unroute" "$(grep -E '^(down|unroute)' "$T/stalog" | tail -n2 | cut -d' ' -f1,2 | tr '\n' ' ' | sed 's/ *$//')"
+# the client Wi-Fi's band order (station fallback=): the band gt-be98-wifi-sta chose ($STATE/sta-band, generator -Y)
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'fallback=2g\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+: > "$T/seq"; apply
+check "fallback=2g: the station on its station= band, the plan's band order" "0 bcawl0 staband 5gl 5gl,2g" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 2g > "$T/run/gt-be98-wifi/sta-band"; : > "$T/seq"; apply
+check "sta-band 2g: the 5gl station down first, the station up on bcawl3, staband 2g" "0 yes yes bcawl3 staband 2g 5gl,2g" \
+	"$rc $(grep -q 'sta down bcawl0' "$T/seq" && echo yes || echo no) $(grep -q 'sta up bcawl3' "$T/seq" && echo yes || echo no) $(cat "$T/run/gt-be98-wifi/stations") $(grep '^staband ' "$G/plan")"
+echo 6g > "$T/run/gt-be98-wifi/sta-band"; apply
+check "sta-band 6g (not in the order): the station= band, warned" "0 bcawl0 yes" \
+	"$rc $(cat "$T/run/gt-be98-wifi/stations") $(grep -q -- '-Y 6g: not a band of the station' "$T/out" && echo yes || echo no)"
+( stop_hostapd ) >> "$T/out" 2>&1
+check "stop: the band choice forgotten (a start begins on the station= band)" "no" "$([ -f "$T/run/gt-be98-wifi/sta-band" ] && echo yes || echo no)"
 : > "$T/nets"; apply
 
 # 18. beacon protection: the radios whose driver advertises it (iw phy info
@@ -1162,6 +1184,37 @@ check "MLO RLG x MLD-STALE: module reloaded; 5gh refused: a failed record, no pr
 	"$(tr '\n' '|' < "$T/modlog")$([ -f "$T/run/gt-be98-wifi/failed/bcawl1" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -c 'interface add mld0' "$T/iwlog")"
 rm -f "$T/fail"; rc stop; rm -rf "$GD" "$PV"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+# [STA-MLO-MEMBER] an MLO image carries the single-radio build too: it is loaded for a list without an AP
+# MLD (a station on 5gh/6g finds networks there), the MLO build for a list with one; a list that moves across
+# that line reloads the module. Fakes: srcversion SINGLE (KO_SINGLE) / MLO (modprobe)
+KO_SINGLE="$T/single.ko"; SYSMOD="$T/sysmod"; : > "$KO_SINGLE"; mkdir -p "$SYSMOD/bca_pcie_ipc"
+modinfo() { [ "$1 $2 $3" = "-F srcversion $KO_SINGLE" ] && echo SINGLE; return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; echo SINGLE > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+rc stop; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; touch "$T/loaded"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc start
+check "KO choice: start, the MLO build loaded, no AP MLD in the list: unloaded, the single-radio build loaded (insmod), said" \
+	"0 started|rmmod bca_pcie_ipc|insmod $KO_SINGLE|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'not the build the network list needs' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: a reload, same list: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprobe), said" \
+	"0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
+check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
+# [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W
+rc stop; unset WIFI_KO; WIFI_BENCH_STA_MLO="$T/stamlo.ko"; : > "$WIFI_BENCH_STA_MLO"; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=password9\nnetwork=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rc start
+check "BENCH STA-MLO: the TEST module loaded (insmod), the generator said -W" "insmod $T/stamlo.ko|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+rm -f "$WIFI_BENCH_STA_MLO"; rc stop; rm -f "$T/loaded"; : > "$T/modlog"; : > "$T/out"; rc start
+check "BENCH STA-MLO: the file missing: ignored, warned, no -W" "yes|no" \
+	"$(grep -q 'WIFI_BENCH_STA_MLO .*no such file' "$T/out" && echo yes || echo no)|$(grep -q 'BENCH station MLO (-W)' "$T/out" && echo yes || echo no)"
+unset WIFI_BENCH_STA_MLO
+rc stop; unset WIFI_KO; unset -f modinfo insmod; KO_SINGLE="$T/none.ko"; rm -rf "$SYSMOD"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
 wifi_loaded() { return 0; }; unset -f rmmod modprobe 2>/dev/null; rm -f "$T/loaded"
 # the MLO build's member radios (MLO-PROD2 20): every member netdev set up after the apply, configured or not
 hap_down_all; : > "$T/iplog"
@@ -1181,6 +1234,27 @@ check "MLO build monitor: created with radios = the radio holding 5180 MHz (radi
 hap_down_all; mon_prune "" > /dev/null 2>&1
 for p in 0 1 2 3; do echo "phy$p" > "$T/net/bcawl$p/phy80211/name"; done
 rm -f "$T/iw-phy9"
+
+# RT-BE86U first-boot default (board/rt-be86u): one radio, 5gl=bcawl1, the
+# client bridge (station 4-address on network 1's bridge). No error and no
+# warning, scanning (no ssid) and joined; no other radio touched.
+B86=$here/../src/board/rt-be86u
+cp "$B86/gt-be98-networks.conf" "$T/objs"
+WIFI_RADIO_DEVS="5gl=bcawl1"
+rm -f "$T"/assoc-* "$T"/freq-*
+cp "$B86/networks.conf" "$T/nets"; : > "$T/stalog"; : > "$T/brlog"; apply
+check "RT-BE86U default (no ssid): rc 0, no error or warning, the station on bcawl1, no AP" \
+	"0 0 bcawl1 -" \
+	"$rc $(grep -c '^  [E!] ' "$T/out") $(cat "$T/run/gt-be98-wifi/stations") -$(hapd | tr '\n' ' ')"
+check "RT-BE86U default: the station 4-address on network 1's bridge (repeaters, plan)" "bcawl1 brwifi100001|bcawl1 brwifi100001" \
+	"$(cat "$T/run/gt-be98-wifi/repeaters")|$(grep '^repeater ' "$G/plan" | cut -d' ' -f2,4)"
+{ cat "$B86/networks.conf"; printf 'ssid=Upstream\nsecurity=psk2sae\npassphrase=correcthorse1\n'; } > "$T/nets"
+apply
+check "RT-BE86U default + upstream set: rc 0, no error or warning, SAE+PSK on the station" "0 0 1" \
+	"$rc $(grep -c '^  [E!] ' "$T/out") $(grep -c '^	key_mgmt=WPA-PSK SAE$' "$G/sta-bcawl1.conf")"
+check "RT-BE86U: no other radio in the plan (2g, 5gh, 6g absent, nothing on bcawl0/2/3)" "0" \
+	"$(grep -cE 'bcawl[023]' "$G/plan")"
+unset WIFI_RADIO_DEVS
 
 # [L2-VLAN-MOVE] the RT-BE86U leaf, 12-09: a reload that gave VLAN 10 a network
 # (bridge brwifi100001) while the carry bridge brwifi200010 held bhs.10: gt-be98-l2

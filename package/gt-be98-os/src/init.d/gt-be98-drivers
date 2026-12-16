@@ -62,4 +62,9 @@ stop() {
 	done
 	rmmod bcm4916_runner
 	eend $?
+	# the Runner's rmmod steps post e0..ec; a shutdown ends on fe again
+	# (gt-be98-boot-done posted it before this service stopped)
+	case "${RC_RUNLEVEL:-}" in
+	shutdown|reboot) gt-be98-postcode fe "shutdown/reboot (after the Runner unload)" ;;
+	esac
 }

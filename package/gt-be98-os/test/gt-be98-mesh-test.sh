@@ -8,6 +8,8 @@
 # AP_VLANs' station dump. Every check has a control that differs in one input.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 MESH="$here/../src/sbin/gt-be98-mesh"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT

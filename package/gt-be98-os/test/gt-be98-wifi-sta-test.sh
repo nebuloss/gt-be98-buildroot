@@ -78,6 +78,7 @@ echo "wpa_cli $d $*" >> "$FAKE/log"
 case "$1" in
 status) cat "$FAKE/wpa-state-$d" 2>/dev/null ;;
 reconfigure) cat "$FAKE/reconf" 2>/dev/null || echo OK ;;
+signal_poll) cat "$FAKE/signal-$d" 2>/dev/null ;;
 esac
 exit 0
 X
@@ -333,10 +334,130 @@ GT_BE98_NOW=2000 run up bcawl0 "$T/sta.conf" fb2; printf 'wpa_state=SCANNING\n' 
 GT_BE98_NOW=2061 run fbcheck bcawl0 "$T/sta.conf" fb2
 check "multiap not joined in 60 s: fallen back (the bridged join did not complete)" "fallen yes" \
 	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $(grep -q 'did not complete' "$S/bcawl0.fb" && echo yes || echo no)"
+# [STA-TRUNK-RELOAD] the RT-BE86U leaf, 12-09: a reload restarted wpa_supplicant on a
+# link bridged for 40 min; the monitor saw no supplicant, the trial was from the first
+# join (stale) -> fallen at once -> rejoined WITHOUT multi_ap_backhaul_sta -> SCANNING
+run down bcawl0; rm -f "$T/net/bcawl0/master"; printf 'wpa_state=COMPLETED\n' > "$T/wpa-state-bcawl0"
+GT_BE98_NOW=3000 run up bcawl0 "$T/sta.conf" fb3; GT_BE98_NOW=3010 run fbcheck bcawl0 "$T/sta.conf" fb3
+check "reload repro: multiap joined -> bridged" "bridged" "$(sed -n 's/^state //p' "$S/bcawl0.fb")"
+printf 'wpa_state=SCANNING\n' > "$T/wpa-state-bcawl0"
+GT_BE98_NOW=5400 run fbcheck bcawl0 "$T/sta.conf" fb3
+check "reload repro: bridged, then not associated 40 min after the first trial: a NEW trial, not fallen" "bridging 5400 no" \
+	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $(sed -n 's/^trial //p' "$S/bcawl0.fb") $([ -f "$S/bcawl0.3addr.conf" ] && echo yes || echo no)"
+GT_BE98_NOW=5430 run fbcheck bcawl0 "$T/sta.conf" fb3
+check "... and within the wait: still bridging" "bridging" "$(sed -n 's/^state //p' "$S/bcawl0.fb")"
+# a supplicant restart (reload) while bridging with a stale trial: the join is a new trial
+fb_stale() { printf 'state bridging\ntrial 100\n' > "$S/bcawl0.fb"; }
+fb_stale; GT_BE98_NOW=6000 run down bcawl0; fb_stale; GT_BE98_NOW=6000 run up bcawl0 "$T/sta.conf" fb4
+printf 'wpa_state=SCANNING\n' > "$T/wpa-state-bcawl0"
+check "a (re)started supplicant: the trial restarts at the join (6000, not 100)" "6000" "$(sed -n 's/^trial //p' "$S/bcawl0.fb")"
+GT_BE98_NOW=6030 run fbcheck bcawl0 "$T/sta.conf" fb4
+check "... 30 s later, not joined yet: still bridging (no 3-address conf)" "bridging no" \
+	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $([ -f "$S/bcawl0.3addr.conf" ] && echo yes || echo no)"
+# a mesh leaf's trunk (plan bhtrunk): never falls back, however long the join takes
+printf 'repeater bcawl0 multiap -\nbhtrunk bcawl0 80,10\n' > "$P"
+GT_BE98_NOW=7000 run fbcheck bcawl0 "$T/sta.conf" fb4
+GT_BE98_NOW=9000 run fbcheck bcawl0 "$T/sta.conf" fb4
+check "trunk station (bhtrunk), not joined for 3000 s: never fallen, Multi-AP conf kept" "bridging no" \
+	"$(sed -n 's/^state //p' "$S/bcawl0.fb") $([ -f "$S/bcawl0.3addr.conf" ] && echo yes || echo no)"
+echo 'repeater bcawl0 multiap brwifi100007' > "$P"
 run down bcawl0
 check "down: the fallback state, the unbridged line and the hold cleared" "no no no" \
 	"$([ -f "$S/bcawl0.fb" ] && echo yes || echo no) $([ -e "$U" ] && echo yes || echo no) $([ -e "$HOLD" ] && echo yes || echo no)"
 unset GT_BE98_NOW
+
+# ---- the band order (generator fallback=, plan staband): bandstep ----
+BF="$T/run/gt-be98-wifi/sta-band"
+sig() { printf 'RSSI=%s\nLINKSPEED=866\nNOISE=9999\nFREQUENCY=5955\n' "$1" > "$T/signal-bcawl0"; }
+scan() { printf 'wpa_state=SCANNING\n' > "$T/wpa-state-bcawl0"; }
+printf 'station 6g bcawl0 %s/sta.conf x -\nstaband 6g 6g,5gh,5gl\n' "$T" > "$P"; rm -f "$S/band" "$BF"
+scan; GT_BE98_NOW=5000 run bandstep bcawl0
+check "bandstep: first step unassociated, the band's timers start, nothing moves" "0 6g 5000 no" "$rc $(sed -n 's/^band //p' "$S/band") $(sed -n 's/^since //p' "$S/band") $([ -f "$BF" ] && echo yes || echo no)"
+GT_BE98_NOW=5089 run bandstep bcawl0
+check "bandstep: 89 s unassociated (STA_BAND_WAIT 90): stays" "no " "$([ -f "$BF" ] && echo yes || echo no) $(log rc-service)"
+GT_BE98_NOW=5090 run bandstep bcawl0
+check "bandstep: 90 s unassociated: the next band of the order (5gh), the service reloaded" "5gh rc-service gt-be98-wifi reload" "$(cat "$BF") $(log rc-service)"
+sed -i 's/^staband 6g /staband 5gh /' "$P"; assoc 5500 > "$T/wpa-state-bcawl0"; sig -60
+GT_BE98_NOW=5100 run bandstep bcawl0
+check "bandstep: on 5gh, associated at -60 dBm: new band timers, associated, stays" "5gh 5100 5100 " "$(sed -n 's/^band //p' "$S/band") $(sed -n 's/^since //p' "$S/band") $(sed -n 's/^ok //p' "$S/band") $(log rc-service)"
+GT_BE98_NOW=5200 run band
+check "band: the band, the order, the association age" "0 band 5gh order 6g,5gh,5gl since 5100 associated 100s ago weak -" "$rc $(cat "$T/out")"
+GT_BE98_NOW=6899 run bandstep bcawl0
+check "bandstep: on a fallback band 1799 s: stays" "" "$(log rc-service)"
+GT_BE98_NOW=6900 run bandstep bcawl0
+check "bandstep: on a fallback band 1800 s (STA_BAND_RETURN): back to the first band" "6g rc-service gt-be98-wifi reload" "$(cat "$BF") $(log rc-service)"
+sed -i 's/^staband 5gh /staband 6g /' "$P"; sig -85
+GT_BE98_NOW=7000 run bandstep bcawl0
+GT_BE98_NOW=7119 run bandstep bcawl0
+check "bandstep: -85 dBm (weaker than -82) for 119 s: weak noted, stays" "7000 " "$(sed -n 's/^weak //p' "$S/band") $(log rc-service)"
+sig -70; GT_BE98_NOW=7130 run bandstep bcawl0
+check "control: the signal recovers: the weak mark cleared" "" "$(sed -n 's/^weak //p' "$S/band")"
+sig -85; GT_BE98_NOW=7200 run bandstep bcawl0; GT_BE98_NOW=7320 run bandstep bcawl0
+check "bandstep: weak for 120 s (STA_BAND_WEAK_TIME): forward to 5gh, says why" "5gh rc-service gt-be98-wifi reload yes" \
+	"$(cat "$BF") $(log rc-service) $(grep -q 'client Wi-Fi band 6g -> 5gh: signal -85 dBm' "$T/out" && echo yes || echo no)"
+sed -i 's/^staband 6g /staband 5gl /' "$P"; sig -90
+GT_BE98_NOW=8000 run bandstep bcawl0; GT_BE98_NOW=8300 run bandstep bcawl0
+check "bandstep: weak on the LAST band: no move (forward only)" "5gh " "$(cat "$BF") $(log rc-service)"
+scan; GT_BE98_NOW=9000 run bandstep bcawl0; GT_BE98_NOW=9090 run bandstep bcawl0
+check "bandstep: unassociated 90 s on the last band: the order wraps to the first" "6g" "$(cat "$BF")"
+echo 'STA_BAND_WAIT=30' > "$T/confd"
+sed -i 's/^staband 5gl /staband 6g /' "$P"; GT_BE98_NOW=9100 run bandstep bcawl0; GT_BE98_NOW=9130 run bandstep bcawl0
+check "STA_BAND_WAIT=30 (conf.d): moves after 30 s" "5gh" "$(cat "$BF")"
+: > "$T/confd"
+printf 'station 6g bcawl0 %s/sta.conf x -\n' "$T" > "$P"
+GT_BE98_NOW=9200 run bandstep bcawl0
+check "no staband line (fallback= removed): the band state and the choice forgotten, band exit 1" "no no 1" \
+	"$([ -f "$S/band" ] && echo yes || echo no) $([ -f "$BF" ] && echo yes || echo no) $(run band; echo $rc)"
+rm -f "$T/signal-bcawl0"
+
+# ---- the link watchdog: linkwatch (a station idle and not associated is escalated) ----
+LW="$S/bcawl0.lw"
+# a fresh fake supplicant; the previous one is killed first, or it outlives the test as an orphan
+# that holds the caller's stdout pipe open (a `| tail` never returned)
+lwsup() { [ -s "$S/bcawl0.wpa.pid" ] && kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; sleep 1000 & echo $! > "$S/bcawl0.wpa.pid"; }
+echo 'STA_WAIT=1' > "$T/confd"; rm -f "$LW" "$T/assoc"; scan; lwsup
+GT_BE98_NOW=10000 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: first idle sight: the period starts, nothing done" "0 10000 0 " "$rc $(sed -n 's/^since //p' "$LW") $(sed -n 's/^step //p' "$LW") $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
+GT_BE98_NOW=10059 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: 59 s idle (STA_LINK_IDLE 60): nothing" "" "$(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
+GT_BE98_NOW=10060 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: 60 s idle: step 1 = enable_network all + reassociate, to syslog" "wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate yes 1" \
+	"$(log '^wpa_cli.*(enable_network|reassociate)') $(grep -q 'logger.*linkwatch.*step 1' "$T/log" && echo yes || echo no) $(sed -n 's/^step //p' "$LW")"
+GT_BE98_NOW=10119 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: 59 s after step 1: nothing" "" "$(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
+GT_BE98_NOW=10120 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: 60 s after step 1: step 2 = wpa_supplicant restarted, to syslog" "yes yes 2 " \
+	"$(grep -q '^wpa_supplicant -B -i bcawl0' "$T/log" && echo yes || echo no) $(grep -q 'logger.*linkwatch.*step 2' "$T/log" && echo yes || echo no) $(sed -n 's/^step //p' "$LW") $(log 'rc-service')"
+GT_BE98_NOW=10180 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: 60 s after step 2: step 3 = gt-be98-wifi restarted, to syslog, next gap doubled" "rc-service gt-be98-wifi restart yes 10180 1200" \
+	"$(log 'rc-service') $(grep -q 'logger.*linkwatch.*step 3, gt-be98-wifi restarted' "$T/log" && echo yes || echo no) $(sed -n 's/^svc //p' "$LW") $(sed -n 's/^gap //p' "$LW")"
+lwsup; GT_BE98_NOW=10240 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=10300 run linkwatch bcawl0 "$T/sta.conf" sumlw
+lwsup; GT_BE98_NOW=10360 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: step 3 again 180 s later (gap 1200): rate-limited, step 1 instead, to syslog" "|wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate yes" \
+	"$(log 'rc-service')|$(log '^wpa_cli.*(enable_network|reassociate)') $(grep -q 'logger.*linkwatch.*rate-limited' "$T/log" && echo yes || echo no)"
+printf 'wpa_state=ASSOCIATING\n' > "$T/wpa-state-bcawl0"; GT_BE98_NOW=10400 run linkwatch bcawl0 "$T/sta.conf" sumlw
+scan; GT_BE98_NOW=10459 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "control: ASSOCIATING is working on it: the idle period restarts (59 s later: nothing), the service gap kept" "10400 1200 " \
+	"$(sed -n 's/^since //p' "$LW") $(sed -n 's/^gap //p' "$LW") $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
+GT_BE98_NOW=11380 run linkwatch bcawl0 "$T/sta.conf" sumlw; lwsup; GT_BE98_NOW=11440 run linkwatch bcawl0 "$T/sta.conf" sumlw
+GT_BE98_NOW=11500 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: the gap doubles up to STA_LINK_SVC_MAX (1200 -> 2400 at the 2nd service restart)" "rc-service gt-be98-wifi restart 2400" "$(log 'rc-service') $(sed -n 's/^gap //p' "$LW")"
+printf 'svc 0\ngap 3600\nstep 2\nsince 1\n' > "$LW"; GT_BE98_NOW=20000 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: the gap is capped at STA_LINK_SVC_MAX (3600)" "3600" "$(sed -n 's/^gap //p' "$LW")"
+assoc 5180 > "$T/wpa-state-bcawl0"; GT_BE98_NOW=20010 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "linkwatch: associated: state forgotten, the recovery said to syslog" "no yes" \
+	"$([ -f "$LW" ] && echo yes || echo no) $(grep -q 'logger.*linkwatch: associated again' "$T/log" && echo yes || echo no)"
+printf 'STA_WAIT=1\nSTA_LINKWATCH=0\n' > "$T/confd"; scan
+GT_BE98_NOW=30000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=30100 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "STA_LINKWATCH=0: off, nothing done, no state" "no " "$([ -f "$LW" ] && echo yes || echo no) $(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
+printf 'STA_WAIT=1\nSTA_LINK_IDLE=30\n' > "$T/confd"; rm -f "$LW"
+GT_BE98_NOW=40000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=40030 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "STA_LINK_IDLE=30 (conf.d): step 1 after 30 s" "1" "$(sed -n 's/^step //p' "$LW")"
+run linkwatch eth0 "$T/sta.conf" sumlw
+check "linkwatch eth0: refused" 1 "$rc"
+check "the monitor clears the link watchdog state when it starts (no idle period spans two monitors)" yes "$(sed -n '/^monitor()/,/while :; do/p' "$H" | grep -q 'rm -f "$S"/\*.lw' && echo yes || echo no)"
+check "the monitor runs linkwatch for every station" yes "$(sed -n '/^monitor()/,/^}/p' "$H" | grep -q 'linkwatch "$d" "$c" "$s"' && echo yes || echo no)"
+: > "$T/confd"; kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; rm -f "$LW"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

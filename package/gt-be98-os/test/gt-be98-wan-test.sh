@@ -87,6 +87,12 @@ check "proto bogus refused" 1 "$(ck WAN_PROTO=dhcpv4)"
 check "  control: dhcp" 0 "$(ck WAN_PROTO=dhcp)"
 check "port eth0 refused" 1 "$(ck WAN_PORT=eth0)"
 check "  control: rnr3" 0 "$(ck WAN_PORT=rnr3)"
+# rnr4..rnr6 (the RT-BE86U's jacks): only where the board has the netdev
+check "port rnr5 absent: refused" 1 "$(ck WAN_PORT=rnr5)"
+check "port rnr7: refused" 1 "$(ck WAN_PORT=rnr7)"
+mkdir -p "$GT_BE98_SYSNET/rnr5"
+check "port rnr5 present: accepted" 0 "$(ck WAN_PORT=rnr5)"
+rm -rf "$GT_BE98_SYSNET/rnr5"
 for v in 0 4095 007 x; do check "vlan $v refused" 1 "$(ck WAN_VLAN=$v)"; done
 check "  control: vlan 835" 0 "$(ck WAN_VLAN=835)"
 printf 'WIFI_TRUNK=rnr0\nWIFI_VLANS="brwifi1:20 brwifi2:30"\n' > "$T/l2.conf"

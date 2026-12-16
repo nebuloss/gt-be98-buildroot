@@ -125,7 +125,8 @@ Proposed API: `port_detect_vlans{port, seconds}` -> `{port, seconds, frames, unt
   RX 4-address counter of its own (`bca_bss_link` holds our side only: use_4addr, dwds_have, map_have).
 - **The fallback (approved 11-23, implemented):** a station bound to a network object (station `vlan=<vid>`, the
   generator's repeater line names that network's bridge; gt-be98-l2 runs it without the wired trunk VLAN while the
-  client feeds it, `uplink-wifi` hold) that stays `unproven` (4addr) or does not complete its Multi-AP join for
+  client feeds it, `uplink-wifi` hold; since 2026-12-08 from the plan's repeater line on, i.e. also before the join
+  and while fallen back, unless the network's line has `wired_trunk=1`, the opt-in) that stays `unproven` (4addr) or does not complete its Multi-AP join for
   STA_BRIDGE_WAIT s (60) falls back: out of the bridge, 4addr off, a 3-address join (the Multi-AP element dropped),
   and gt-be98-addr puts that network's Addresses rows on the station (`/run/gt-be98-wifi/sta-unbridged`). STA_REBRIDGE
   s (600) later bridging is tried again (reversible); a `yes` keeps it. No NAT, no routing. UI: "Not bridged: the other

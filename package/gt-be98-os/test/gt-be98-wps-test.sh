@@ -8,6 +8,8 @@
 # answers OK (or FAIL with FAKE_FAIL=1).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 W="$here/../src/sbin/gt-be98-wps"
 G="$here/../src/sbin/gt-be98-wifi-gen"
 SH=${SH:-sh}
