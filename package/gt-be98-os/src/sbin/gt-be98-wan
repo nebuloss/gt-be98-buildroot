@@ -86,6 +86,8 @@ WIFI_AP=${GT_BE98_WIFI_AP:-/etc/conf.d/gt-be98-wifi-ap}
 LAN_CONF=${GT_BE98_LAN_CONF:-/etc/conf.d/gt-be98-lan}
 SELF=${GT_BE98_WAN_SELF:-/usr/sbin/gt-be98-wan}
 FWD=${GT_BE98_FWD:-/usr/sbin/gt-be98-fwd}
+# the LAN tool: `gt-be98-lan rnr0-role` says whether rnr0 is a mesh leaf's LAN port
+LANTOOL=${GT_BE98_LAN_TOOL:-/usr/sbin/gt-be98-lan}
 # dhcpcd's lease files (dhcpcd 10.2.4 config.h DBDIR; LEASEFILE "%s%s.lease",
 # LEASEFILE6 that + "6")
 DHCPCD_DB=${DHCPCD_DB:-/var/db/dhcpcd}
@@ -852,6 +854,14 @@ cmd_status() {
 	load "$(active_conf)" >/dev/null
 	echo "proto=$W_PROTO"; echo "port=$W_PORT"; echo "vlan=$W_VLAN"
 	echo "lower=$W_LOWER"; echo "ifname=$W_IF"
+	# role=leaf: no WAN on this box. A mesh leaf's rnr0 is its LAN port (gt-be98-lan rnr0-role):
+	# dhcpcd runs no client on it (init.d/dhcpcd), the leaf reaches the Internet through the
+	# root over its backhaul. Else role=wan.
+	if [ "$W_IF" = rnr0 ] && [ -x "$LANTOOL" ] && [ "$("$LANTOOL" rnr0-role 2>/dev/null)" = lan ]; then
+		echo "role=leaf"
+	else
+		echo "role=wan"
+	fi
 	if [ -f "$TRIAL" ]; then echo "config=trial"; elif [ -f "$CONF" ]; then echo "config=saved"; else echo "config=default"; fi
 	echo "trial_left=$(trial_left)"
 	if [ -e "$SYSNET/$W_IF" ]; then

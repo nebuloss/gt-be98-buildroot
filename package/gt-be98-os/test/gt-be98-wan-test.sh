@@ -61,7 +61,7 @@ PATH="$T/bin:$PATH"
 export GT_BE98_WAN_CONF="$T/etc/wan.conf" GT_BE98_WAN_RUN="$T/run" GT_BE98_SYSNET="$T/net" \
 	DHCPCD_BASE="$SRC/etc/dhcpcd.conf" DHCPCD_PID="$T/dhcpcd.pid" DHCPCD_RESOLV_DIR="$T/resolv" \
 	RESOLV_CONF="$T/resolv.conf" GT_BE98_WIFI_L2="$T/l2.conf" GT_BE98_WIFI_AP="$T/none" \
-	GT_BE98_LAN_CONF="$T/none" GT_BE98_WAN_SELF="$SH $W" PPP_RUNDIR="$T/run" IFACE_WAIT=1 \
+	GT_BE98_LAN_CONF="$T/none" GT_BE98_LAN_TOOL="$T/none" GT_BE98_WAN_SELF="$SH $W" PPP_RUNDIR="$T/run" IFACE_WAIT=1 \
 	ROUTER_APPLIED="$T/none" DHCPCD_DB="$T/db" GT_BE98_FWD="$T/bin/gt-be98-fwd" GT_BE98_UPTIME="$T/uptime" GW_APPLIED="$T/gwapplied"
 echo "1000.00 2000.00" > "$T/uptime"
 sleep 1000 & echo $! > "$T/dhcpcd.pid"
@@ -81,6 +81,13 @@ wan start
 check "default: start touches nothing (no ip/nft/sysctl/pppd)" "" "$(grep -E '^(ip|nft|sysctl|pppd|start-stop-daemon) ' "$FAKE/log")"
 check "default: status" "proto=dhcp ifname=rnr0 config=default" \
 	"$(wan status | grep -E '^(proto|ifname|config)=' | tr '\n' ' ' | sed 's/ $//')"
+# role= (the RT-BE86U leaf): leaf only when rnr0 carries the WAN and gt-be98-lan says rnr0 is a LAN port
+printf '#!/bin/sh\n[ "$1" = rnr0-role ] && cat "$FAKE/rnr0role"\n' > "$T/lantool"; chmod +x "$T/lantool"
+echo uplink > "$FAKE/rnr0role"
+check "role: rnr0 an uplink -> wan" role=wan "$(GT_BE98_LAN_TOOL="$T/lantool" wan status | grep '^role=')"
+echo lan > "$FAKE/rnr0role"
+check "role: rnr0 a leaf's LAN port -> leaf" role=leaf "$(GT_BE98_LAN_TOOL="$T/lantool" wan status | grep '^role=')"
+check "role: no LAN tool (an older image) -> wan" role=wan "$(GT_BE98_LAN_TOOL="$T/none" wan status | grep '^role=')"
 
 # ---- 2. validation, each refusal with its control -------------------------------------
 check "proto bogus refused" 1 "$(ck WAN_PROTO=dhcpv4)"
