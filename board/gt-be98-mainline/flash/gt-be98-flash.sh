@@ -4,7 +4,8 @@
 # firmware, and boot it once. docs/FLASHING.md is the procedure; this is the
 # tool it calls. Run it with the stock busybox ("/bin/busybox sh", because
 # /usr/sbin/sh on the stock firmware is a different program), from the kit
-# directory (the static ubirsvol/ubiupdatevol next to it are used when present).
+# directory (the static ubirsvol/ubiupdatevol/devmem next to it are used when
+# present: the RT-BE86U's stock busybox, like the GT-BE98's, has no devmem).
 #
 #   gt-be98-flash.sh status
 #   gt-be98-flash.sh flash --check ROOTFS ROOTFS_SHA256 ITB ITB_SHA256 [VOL4_LEBS]
@@ -20,7 +21,8 @@
 #         MiB: the rootfs plus headroom for its growth). Nothing else is
 #         written: not slot 2, not the slot metadata, not the bootloader.
 # boot    arms the one-shot boot of slot 1 with the stock tool
-#         ("bcm_bootstate 3"), checks that it took, and reboots. The committed
+#         ("bcm_bootstate 3", or 6 when slot 2 has the higher sequence number),
+#         checks that it took, and reboots. The committed
 #         slot stays 2 (stock), so the NEXT reset of any kind, and every power
 #         cycle, boots stock again. --check: only the preconditions.
 #         --clear-postcode: first clears the post-code byte (bits [31:24] of
@@ -31,6 +33,9 @@
 #         writes that register.
 #
 # Refuses unless: running the stock firmware from slot 2, slot 2 committed,
+# the box is the board the kit was built for (flash, boot: the kit's
+# ml-bootfs.info "board:" line, none = GT-BE98, against the stock U-Boot
+# board id; an unreadable board id passes for a GT-BE98 kit only),
 # slot-1 volumes named bootfs1/rootfs1 and not in use, inputs matching the
 # given sha256s, enough free LEBs. The stock busybox has no "command"
 # builtin and no "od": this uses which and hexdump.
@@ -60,9 +65,45 @@ booted_slot() {
 	esac
 }
 committed() { bcm_bootstate 2>/dev/null | grep -om1 'committed [0-9]' | sed 's/.* //'; }
-rreason() { cat "$R/proc/bootstate/reset_reason" 2>/dev/null || echo unknown; }
+# reset_reason: the GT-BE98's stock prints the reason byte alone ("34"); the RT-BE86U's 39444
+# prints the previous boot's byte above it ("3434", "134" after an update's one-shot; its
+# old_reset_reason = the upper byte). Both are hex: the reason is the low byte. Any other shape
+# (e.g. "ffffffff" after a power-on) is kept as read, so it is refused below.
+rraw() { cat "$R/proc/bootstate/reset_reason" 2>/dev/null || echo unknown; }
+rreason() {
+	_r=$(rraw)
+	case "$_r" in
+	'' | *[!0-9a-fA-F]*) echo "$_r" ;;
+	? | ?? | ??? | ????) printf '%x\n' "$(( 0x$_r & 0xff ))" ;;
+	*) echo "$_r" ;;
+	esac
+}
 hex32() { printf '0x%08X' "$(( $1 & 0xFFFFFFFF ))"; }
 markers() { for f in /data/open_enet /data/.trial-armed; do [ ! -e "$R$f" ] || echo "$f"; done; }
+
+# the board this kit is for: ml-bootfs.info next to this script ("board: X",
+# written for every board but the GT-BE98); none = GT-BE98
+kit_board() {
+	b=$(sed -n 's/^board: \([A-Za-z0-9-]*\).*/\1/p' "$K/ml-bootfs.info" 2>/dev/null | head -n 1)
+	echo "${b:-GT-BE98}"
+}
+# the board the stock firmware runs on: its U-Boot board id, where stock's own
+# hndnvram.sh reads it to pick /rom/etc/wlan/nvram/<boardid>.nvm (GT-BE98,
+# GT-BE98_ICP, RT-BE86U, RT-BE86U_2666, ...); empty = unreadable
+box_board() {
+	for f in /proc/environment/boardid /proc/nvram/boardid; do
+		[ -r "$R$f" ] && { tr -d '\000\n' < "$R$f"; return 0; }
+	done
+	return 0
+}
+need_board() {
+	kb=$(kit_board); bb=$(box_board)
+	case "$bb" in
+	"$kb" | "$kb"_*) ;;
+	'') [ "$kb" = GT-BE98 ] || die "the box's board id is unreadable: this $kb kit is written only to a box that says it is an $kb" ;;
+	*) die "this kit is for the $kb; the box's board id is '$bb'" ;;
+	esac
+}
 
 need_stock_slot2() {
 	is_stock || die "not the stock firmware (no ubi.block= on the kernel command line)"
@@ -77,11 +118,12 @@ cmd_status() {
 	if is_stock; then
 		echo "running: stock firmware $(uname -r), booted slot $(booted_slot)"
 		bcm_bootstate 2>/dev/null | grep -iE 'commit|valid|seq|boot' || echo "bcm_bootstate: no output"
-		echo "reset_reason: $(rreason) (34 = normal; 1 = one-shot boot of slot 1 armed)"
+		echo "reset_reason: $(rreason) (read $(rraw); 34 = normal; 1 = one-shot boot of slot 1 armed)"
+		echo "board id: $(box_board) (this kit: $(kit_board))"
 	else
 		echo "running: not the stock firmware ($(uname -r)); on the mainline OS, 'reboot' returns to stock"
 	fi
-	if r=$(devmem $BSR 32 2>/dev/null); then
+	if r=$("$(t devmem)" $BSR 32 2>/dev/null); then
 		printf 'boot-state register %s, post-code byte 0x%02x (board/gt-be98-mainline/README.md, post-codes)\n' \
 			"$(hex32 "$r")" "$(( (r >> 24) & 0xFF ))"
 	fi
@@ -109,6 +151,7 @@ cmd_flash() {
 	RFS=$1 RSHA=$2 ITB=$3 ISHA=$4 V4=${5:-265}
 	case "$V4" in '' | *[!0-9]*) die "VOL4_LEBS '$V4' is not a number" ;; esac
 	need_stock_slot2
+	need_board
 	[ -f "$RFS" ] || die "$RFS: no such file"
 	[ -f "$ITB" ] || die "$ITB: no such file"
 	{ [ "$(v 3 name)" = bootfs1 ] && [ "$(v 4 name)" = rootfs1 ]; } || die "vol 3/4 are not bootfs1/rootfs1"
@@ -163,6 +206,7 @@ cmd_boot() {
 		esac
 	done
 	need_stock_slot2
+	need_board
 	[ "$(head -c 4 "$R/dev/ubi0_4" 2>/dev/null || true)" = hsqs ] || die "vol 4 does not hold a squashfs: flash first"
 	m=$(markers)
 	[ -z "$m" ] || die "$m exists: a lab trial marker that the stock firmware reacts to; remove it first"
@@ -172,18 +216,29 @@ cmd_boot() {
 	1) die "reset_reason is already 1: a one-shot boot of slot 1 is already armed; the next reboot starts it" ;;
 	*) die "reset_reason is '$rr', expected 34 (normal): after a power-on, reboot the stock firmware once and retry" ;;
 	esac
+	# which one-shot request boots slot 1. "bcm_bootstate 3" (NEW_IMAGE_ONCE) boots the slot with
+	# the HIGHER sequence number (the SDK's board_image.c); after stock's own updates that can be
+	# slot 2 (RT-BE86U day 1: two updates left seq 3,4 and "3" booted stock again). Then
+	# "bcm_bootstate 6" (PART1_IMAGE_ONCE): slot 1's sequence number is raised above slot 2's (a
+	# metadata write by the stock tool), then the same one-shot. committed stays 2 either way.
+	bs=$(bcm_bootstate 2>/dev/null | grep -om1 'valid [0-9,]* seq [0-9]*,[0-9]*')
+	case "$bs" in "valid 1,2 seq "*) ;; *) die "bcm_bootstate does not report both slots valid with their sequence numbers ('$bs')" ;; esac
+	sq=${bs##* }; s1=${sq%,*}; s2=${sq#*,}
+	if [ "$s1" -gt "$s2" ]; then ARM=3; else ARM=6; fi
+	say "slot sequence numbers $s1,$s2: arming with bcm_bootstate $ARM"
 	if [ $CHECK = 1 ]; then say "check only: preconditions OK, nothing armed"; exit 0; fi
 	if [ $CLEAR = 1 ]; then
-		r=$(devmem $BSR 32) || die "devmem read of $BSR failed"
-		devmem $BSR 32 "$(hex32 "$(( r & 0x00FFFFFF ))")"
-		r2=$(devmem $BSR 32)
+		r=$("$(t devmem)" $BSR 32) || die "devmem read of $BSR failed"
+		"$(t devmem)" $BSR 32 "$(hex32 "$(( r & 0x00FFFFFF ))")"
+		r2=$("$(t devmem)" $BSR 32)
 		[ $(( r2 & 0x00FFFFFF )) = $(( r & 0x00FFFFFF )) ] ||
 			die "boot-state register bits [23:0] changed ($(hex32 "$r") -> $(hex32 "$r2")): STOP, do not reboot; power-cycle the box"
 		say "post-code byte cleared ($(hex32 "$r") -> $(hex32 "$r2"))"
 	fi
-	bcm_bootstate 3 >/dev/null 2>&1 || true
+	bcm_bootstate $ARM >/dev/null 2>&1 || true
 	rr=$(rreason)
-	[ "$rr" = 1 ] || die "bcm_bootstate 3 did not arm the one-shot boot (reset_reason '$rr', want 1); not rebooting"
+	[ "$rr" = 1 ] || die "bcm_bootstate $ARM did not arm the one-shot boot (reset_reason '$rr', want 1); not rebooting"
+	[ "$(committed)" = 2 ] || die "after bcm_bootstate $ARM the committed slot is '$(committed)', not 2: STOP, do not reboot"
 	sync
 	if [ $REBOOT = 0 ]; then
 		say "BOOT-ARMED: one-shot boot of slot 1 armed; reboot to start it"
