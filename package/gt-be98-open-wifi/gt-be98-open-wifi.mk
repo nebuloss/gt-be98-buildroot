@@ -94,7 +94,10 @@
 # om-kthread-stop-lock cb8ef3d3 (int lane, RC17.1): b40f1242 + KTHR-LOCK (rx_poll / evwr kthreads started and stopped
 #  under a per-radio mutex: ndo_stop and the rebind work no longer both kthread_stop() the same thread, the q731 wedge)
 #  + 86264627, a BCA_BENCH_PARAMS-only debugfs command (the shipped kos of 86264627 and b40f1242 are byte-identical)
-GT_BE98_OPEN_WIFI_VERSION = cb8ef3d3edaae457d0e41f6f683180b0be2cc173
+# ow-rtbe86u-board-2026-12-16 900464b2 (be86u-bridge, TEST owsmk1 only): ow main 43ea40f5 (= RC17.1 cb8ef3d3 + RC17.2's
+#  6G-CHAN + census re-record) + the RT-BE86U board commits (board table, 67263 vstep, per-build fw select, single radio,
+#  fw layout check); a GT-BE98 smoke of that ow line on the imgint18f base
+GT_BE98_OPEN_WIFI_VERSION = 900464b283d395c56e6a8326789e9eae116116d5
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
