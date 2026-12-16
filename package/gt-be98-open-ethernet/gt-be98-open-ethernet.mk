@@ -85,7 +85,8 @@
 #  ~/be98/lab-tools/orch/coord/oe-dev-int-2026-12-08.md). Test image; not oe-rnr-txq / oe-rnr-rl.
 # dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
 #  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
-GT_BE98_OPEN_ETHERNET_VERSION = 7337cdef53f88c19ca3d49d54d1196a1bbc30538
+# oe-unified-2026-12-16 (be86u-bridge, TEST): oe-dev-int 7337cdef + oe main 10c3d04 merged, 1400 rebased over 0704
+GT_BE98_OPEN_ETHERNET_VERSION = 89cf97292b28ce1f8cf5e0b8cd74c9c554433f2f
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
