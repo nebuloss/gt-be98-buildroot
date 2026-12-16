@@ -1,0 +1,11 @@
+# /etc/conf.d/gt-be98-leds - RT-BE86U (see /usr/sbin/gt-be98-leds). The
+# board device tree's LEDs (open-ethernet rt-be86u-mlboot.dts, the GPIOs of
+# ASUS's rc/init.c): white:power, white:lan-1..4 (the jacks labelled 1..4 =
+# rnr6..rnr3), white:10g (the 10G port, rnr0), white:wan / red:wan, white:usb.
+# 1: every LED off (stock AllLED=0; the LED button toggles it too)
+LEDS_OFF=0
+# the one radio (5 GHz, bcawl1): the Wi-Fi driver's LED of the radio
+WIFI_LEDS="bcawl1"
+# the WAN LED (white) follows the Wi-Fi uplink, the client bridge's station
+LED_NETDEV="white:10g=rnr0 white:lan-4=rnr3 white:lan-3=rnr4 white:lan-2=rnr5 white:lan-1=rnr6 white:wan=bcawl1"
+LED_TRIGGER="white:power=default-on red:wan=none white:usb=none"

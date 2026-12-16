@@ -18,19 +18,36 @@
 #   NETCONSOLE           netconsole= target (@/rnr0,6666@A.B.C.D/): written
 #                        to /etc/conf.d/gt-be98-netconsole (kernel log over
 #                        UDP, incl. oops/panic). Empty: netconsole off.
+#   LAB_OVERLAY          directory of a lab's first-boot settings: each file
+#                        (DIR/etc/...) REPLACES the image's default of the same
+#                        path, keeping that file's mode; a path the image does
+#                        not have, a non-file or a path outside etc/ is
+#                        refused. Applied before BRIDGE_* (which then fills
+#                        the station's ssid/security/passphrase). Refused in
+#                        a release.
 #   WEBUI_PASSWORD       web UI admin password (>= 6 characters), or
 #   WEBUI_PASSWORD_HASH  SALT:HASH as the webui stores it (HASH =
 #                        sha256(SALT || password), hex). Either one writes
 #                        /etc/webui/auth.conf and ENABLES the webui service;
 #                        neither: the webui stays disabled (never first-run
 #                        open setup on the LAN).
+#   BRIDGE_SSID          RT-BE86U (the first-boot client Wi-Fi bridge,
+#   BRIDGE_SECURITY      /etc/hostapd/networks.conf of board/rt-be86u): the
+#   BRIDGE_PASSPHRASE    upstream network the station joins: its SSID (1-32
+#                        bytes), security psk2sae (default) | psk2 | sae, and
+#                        passphrase. Checked by the image's own generator
+#                        (gt-be98-wifi-gen, -d 5gl=bcawl1) at build time; a
+#                        refused value fails the build. Empty: the station
+#                        only scans (set it in the web UI). Refused on any
+#                        other board's image (no first-boot bridge there).
 #
 # GT_BE98_RELEASE=y (BR2_PACKAGE_GT_BE98_OS_RELEASE, build.sh RELEASE=1): a
 # release image. Every key above that would put a lab secret or a lab
 # address into the image is refused (SSH_HOSTKEY_DIR, WEBUI_PASSWORD[_HASH],
 # SYSLOG_REMOTE, NETCONSOLE, RNR0_FALLBACK, USB_FALLBACK; ROOTFS_URL in
 # post-image.sh); SSH_AUTHORIZED_KEYS keeps only "type base64" (no comment,
-# no options); no host keys (gt-be98-hostkeys makes them on the box); the
+# no options); BRIDGE_SSID/BRIDGE_PASSPHRASE too (a lab network's name and
+# secret); no host keys (gt-be98-hostkeys makes them on the box); the
 # web UI, when installed, is enabled without a password and asks for the
 # first-login setup token (gt-be98-webui-guard checks that the binary has it).
 set -eu
@@ -43,8 +60,12 @@ RNR0_FALLBACK=
 USB_FALLBACK=
 SYSLOG_REMOTE=
 NETCONSOLE=
+LAB_OVERLAY=
 WEBUI_PASSWORD=
 WEBUI_PASSWORD_HASH=
+BRIDGE_SSID=
+BRIDGE_SECURITY=
+BRIDGE_PASSPHRASE=
 if [ -n "$CONF" ]; then
 	[ -f "$CONF" ] || { echo "gt-be98-os: local configuration $CONF missing" >&2; exit 1; }
 	. "$CONF"
@@ -54,7 +75,7 @@ REL=${GT_BE98_RELEASE:-}
 if [ "$REL" = y ]; then
 	bad=
 	for k in SSH_HOSTKEY_DIR WEBUI_PASSWORD WEBUI_PASSWORD_HASH SYSLOG_REMOTE NETCONSOLE \
-		RNR0_FALLBACK USB_FALLBACK; do
+		RNR0_FALLBACK USB_FALLBACK BRIDGE_SSID BRIDGE_PASSPHRASE LAB_OVERLAY; do
 		eval "v=\${$k}"
 		[ -z "$v" ] || bad="$bad $k"
 	done
@@ -150,6 +171,54 @@ if [ -n "$NETCONSOLE" ]; then
 	esac
 	sed -i "s|^NETCONSOLE=.*|NETCONSOLE=\"$NETCONSOLE\"|" "$TARGET_DIR/etc/conf.d/gt-be98-netconsole"
 fi
+# --- a lab's first-boot settings (LAB_OVERLAY): replace existing defaults only ---
+overlay=none
+if [ -n "$LAB_OVERLAY" ]; then
+	[ -d "$LAB_OVERLAY" ] || { echo "gt-be98-os: LAB_OVERLAY=$LAB_OVERLAY: not a directory" >&2; exit 1; }
+	bad=$(cd "$LAB_OVERLAY" && { find . ! -type d ! -type f; find . -type f ! -path './etc/*'; })
+	[ -z "$bad" ] || { echo "gt-be98-os: LAB_OVERLAY: only regular files under etc/:" $bad >&2; exit 1; }
+	n=0
+	for f in $(cd "$LAB_OVERLAY" && find etc -type f | sort); do
+		case "$f" in *[!A-Za-z0-9._/-]*) echo "gt-be98-os: LAB_OVERLAY: $f: unexpected characters" >&2; exit 1 ;; esac
+		[ -f "$TARGET_DIR/$f" ] && [ ! -L "$TARGET_DIR/$f" ] ||
+			{ echo "gt-be98-os: LAB_OVERLAY: $f: the image has no such default to replace" >&2; exit 1; }
+		cat "$LAB_OVERLAY/$f" > "$TARGET_DIR/$f"
+		n=$((n + 1))
+	done
+	overlay="$n file(s)"
+fi
+# --- the client Wi-Fi bridge's upstream (RT-BE86U first-boot default) -----------
+NC=$TARGET_DIR/etc/hostapd/networks.conf
+bridge=none
+if [ -n "$BRIDGE_SSID$BRIDGE_PASSPHRASE$BRIDGE_SECURITY" ]; then
+	grep -q 'FIRST-BOOT DEFAULT' "$NC" 2>/dev/null && grep -qx 'station=5gl' "$NC" ||
+		{ echo "gt-be98-os: BRIDGE_*: this image has no first-boot client bridge ($NC; RT-BE86U only)" >&2; exit 1; }
+	[ -n "$BRIDGE_SSID" ] || { echo "gt-be98-os: BRIDGE_PASSPHRASE/BRIDGE_SECURITY without BRIDGE_SSID" >&2; exit 1; }
+	case "$BRIDGE_SSID$BRIDGE_PASSPHRASE" in *"
+"*) echo "gt-be98-os: BRIDGE_SSID/BRIDGE_PASSPHRASE: one line each" >&2; exit 1 ;; esac
+	case "${BRIDGE_SECURITY:-psk2sae}" in psk2sae|psk2|sae) ;; *)
+		echo "gt-be98-os: BRIDGE_SECURITY=$BRIDGE_SECURITY: psk2sae, psk2 or sae" >&2; exit 1 ;; esac
+	# the station block's own lines, right after station=5gl (ENVIRON: the
+	# values are never parsed as awk escapes or sed patterns)
+	BS=$BRIDGE_SSID BP=$BRIDGE_PASSPHRASE BY=${BRIDGE_SECURITY:-psk2sae} \
+	awk '/^(ssid|security|passphrase)=/ { next }
+		{ print }
+		$0 == "station=5gl" { print "ssid=" ENVIRON["BS"]; print "security=" ENVIRON["BY"]
+			if (ENVIRON["BP"] != "") print "passphrase=" ENVIRON["BP"] }' "$NC" > "$NC.new"
+	mv "$NC.new" "$NC"
+	chmod 0600 "$NC"
+	# the image's own generator, as the box will run it
+	G=$TARGET_DIR/usr/sbin/gt-be98-wifi-gen
+	if [ -f "$G" ]; then
+		GT=$(mktemp -d)
+		sh "$G" -n "$NC" -o "$GT/o" -s "$GT/slots" -m "5gl=00:00:5e:00:53:a4" -C 4 -d "5gl=bcawl1" \
+			-L "$TARGET_DIR/etc/gt-be98-networks.conf" > "$GT/err" 2>&1 ||
+			{ echo "gt-be98-os: BRIDGE_*: refused by gt-be98-wifi-gen:" >&2; sed 's/^/  /' "$GT/err" >&2; rm -rf "$GT"; exit 1; }
+		rm -rf "$GT"
+	fi
+	bridge="upstream set (${BRIDGE_SECURITY:-psk2sae})"
+fi
+
 # --- web UI password -> /etc/webui/auth.conf, enable the service -------------------
 AUTH=$TARGET_DIR/etc/webui/auth.conf
 rm -f "$AUTH" "$RL/webui" "$RL/gt-be98-webui-guard"
@@ -183,4 +252,4 @@ if [ -x "$TARGET_DIR/usr/sbin/webui" ]; then
 		webui="installed, disabled (no WEBUI_PASSWORD)"
 	fi
 fi
-echo "gt-be98-os: local configuration applied (release: ${REL:-n}, keys: $nkeys, telnet: $en, webui: $webui)"
+echo "gt-be98-os: local configuration applied (release: ${REL:-n}, keys: $nkeys, telnet: $en, webui: $webui, bridge: $bridge, overlay: $overlay)"

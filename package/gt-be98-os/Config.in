@@ -21,6 +21,25 @@ config BR2_PACKAGE_GT_BE98_OS
 
 if BR2_PACKAGE_GT_BE98_OS
 
+config BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U
+	bool "board: ASUS RT-BE86U (off: the GT-BE98)"
+	help
+	  The router the image is for: off = the ASUS GT-BE98 (the default,
+	  unchanged), on = the ASUS RT-BE86U (configs/rt-be86u_mainline_defconfig).
+	  It selects the board device tree (post-image.sh), the configurations
+	  of the stock bootfs FIT that boot it (mkbootfs.py --board), the
+	  vendor firmware set (gt-be98-vendor-firmware), the board's kernel
+	  patches (open-ethernet series.rtbe86u) and its OS defaults (radio,
+	  LEDs, buttons, jacks). The Wi-Fi driver finds the board by itself,
+	  from the device tree's compatible. A plain switch, not a choice: a
+	  GT-BE98 configuration gains no set symbol.
+	  RT-BE86U: BCM4916, 1 GiB; docs/RT-BE86U-DAY1.md.
+
+config BR2_PACKAGE_GT_BE98_OS_BOARD
+	string
+	default "RT-BE86U"
+	depends on BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U
+
 config BR2_PACKAGE_GT_BE98_OS_LOCAL_CONF
 	string "local configuration file (build host, not in git)"
 	default ""

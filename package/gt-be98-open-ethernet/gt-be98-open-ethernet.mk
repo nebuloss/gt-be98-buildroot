@@ -89,6 +89,10 @@ GT_BE98_OPEN_ETHERNET_PATCH_DIR = $(GT_BE98_OPEN_ETHERNET_DIR)/kernel-patches/ma
 GT_BE98_OPEN_ETHERNET_SERIES = series.pmb series series.phy series.phylink \
 	series.postcode series.usb series.mdio series.mdio-debug series.rxfcs \
 	series.mpm series.pcie series.wifi
+# the RT-BE86U board's own patches (the Kauai PHY in bcm84881, its device tree), last
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
+GT_BE98_OPEN_ETHERNET_SERIES += series.rtbe86u
+endif
 
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS =
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER),y)
