@@ -77,7 +77,7 @@
 #  restored and read back; the LAB poke stays behind -DRTL8372_LAB; shipped rtl8372.ko 7010af97, 0 params; driver/rtl8372 + tests + docs)
 # oe-cfg80211-monitor-radio-2026-11-25 65712bd (imgint17a, MLO: RC15 ba2aae8 + kernel patch 1200 in series.wifi: on a
 #  multi-radio wiphy a monitor tunes its own radio; single-radio wiphys unchanged; KUnit 64/64 under UML on v7.2.9)
-GT_BE98_OPEN_ETHERNET_VERSION = e3859208745fe405cd5b9f5699879c7220b14833
+GT_BE98_OPEN_ETHERNET_VERSION = 10c3d048ce07b051e9801fdc8fa2f10f124c1871
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
