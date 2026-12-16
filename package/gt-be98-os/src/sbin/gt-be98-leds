@@ -8,6 +8,9 @@
 #                          and again by gt-be98-wifi once the radios exist)
 #   gt-be98-leds off       every LED off, triggers detached
 #   gt-be98-leds status    one line per LED: name, trigger, its netdev
+#   gt-be98-leds wan       set the WAN LEDs from the WAN state (called by the
+#                          dhcpcd hook 10-gt-be98-leds, by gt-be98-wan's
+#                          pppd ip-up/ip-down and by apply)
 #
 # What stock does (ASUSWRT rc, GT-BE98): the four Wi-Fi LEDs are not SoC
 # GPIOs (led_2g_gpio/led_5g_gpio = 255 in nvram) but GPIO 12 of each radio
@@ -20,8 +23,9 @@
 # On this OS a Wi-Fi LED therefore appears only when the Wi-Fi driver
 # registers one (a LED class device whose parent is the radio's PCI device:
 # /sys/class/net/<radio>/device/leds/<led>), and a SoC LED only when the
-# board device tree declares it. Neither exists yet: until then `apply`
-# reports each configured LED as absent and changes nothing.
+# board device tree declares it (open-ethernet kernel series.leds: power,
+# LAN, 10G LAN-6, WAN white / red, AFC). An LED that does not exist is
+# reported absent and nothing else changes.
 #
 # Settings (/etc/conf.d/gt-be98-leds, parsed, not sourced):
 #   LEDS_OFF=0|1          1: every LED off (stock AllLED=0); the rest ignored
@@ -39,12 +43,26 @@
 #   LED_NETDEV="led=netdev ..."    further LEDs on a netdev (e.g. WAN on rnr0)
 #   LED_TRIGGER="led=trigger ..."  further LEDs on a named trigger
 #                         (default-on, heartbeat, timer, none, ...)
+#   WAN_LEDS="white red"  the WAN LED pair, as stock rc in router mode
+#                         (wanduck.c update_wan_led_and_wanred_led()): the
+#                         first lit only when the WAN port has carrier AND the
+#                         WAN is connected (its interface, gt-be98-wan
+#                         ifname, holds a default route: DHCP bound, static
+#                         with a gateway, PPPoE up; v4 or v6), else the
+#                         second. "" leaves both alone
+#   LAN_LED_LINK / LAN_LED_ACTIVITY  netdevs written to the rtl8372 driver's
+#                         led_link_netdevs / led_activity_netdevs: their
+#                         carrier also lights, their traffic blinks the LED on
+#                         its trigger rtl8372-jacks (stock fake_etlan_led():
+#                         a LAN port's link, eth1 + eth2 bytes)
 set -u
 # (GT_BE98_*: the offline test harness only)
 CONF=${GT_BE98_LEDS_CONF:-/etc/conf.d/gt-be98-leds}
 LEDS=${GT_BE98_LEDS:-/sys/class/leds}
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 WIFI_STATE=${GT_BE98_WIFI_LEDS:-/run/gt-be98-wifi/leds}
+RTL=${GT_BE98_RTL8372:-/sys/bus/mdio_bus/drivers/rtl8372}
+WAN_TOOL=${GT_BE98_WAN_TOOL:-/usr/sbin/gt-be98-wan}
 
 say() { echo "gt-be98-leds: $*"; }
 
@@ -61,6 +79,9 @@ settings() {
 	WIFI=$(conf_get WIFI_LEDS '[A-Za-z0-9 ]' 'bcawl3 bcawl0 bcawl1 bcawl2')
 	NETDEV=$(conf_get LED_NETDEV '[A-Za-z0-9:_.= -]' '')
 	TRIG=$(conf_get LED_TRIGGER '[A-Za-z0-9:_.= -]' '')
+	WAN=$(conf_get WAN_LEDS '[A-Za-z0-9:_. -]' 'white:wan red:wan')
+	LLINK=$(conf_get LAN_LED_LINK '[A-Za-z0-9_. -]' 'rnr2')
+	LACT=$(conf_get LAN_LED_ACTIVITY '[A-Za-z0-9_. -]' 'rnr1 rnr2')
 	# the radios the Wi-Fi network list turns off (written by gt-be98-wifi)
 	WOFF=$(sed -n 's/^WIFI_LEDS_OFF="\([A-Za-z0-9 ]*\)"$/\1/p' "$WIFI_STATE" 2>/dev/null | tail -n1)
 }
@@ -121,6 +142,49 @@ set_trigger() {	# led trigger
 	echo "$2" > "$LEDS/$1/trigger" && say "$1: $2"
 }
 
+led_level() {	# led 0|1: no trigger, fixed brightness
+	echo none > "$LEDS/$1/trigger" 2>/dev/null
+	echo "$2" > "$LEDS/$1/brightness"
+}
+
+# the rtl8372 LAN LED's netdev lists (driver absent: nothing to do)
+lan_netdevs() {
+	local d
+	for d in "$RTL"/*; do
+		[ -e "$d/led_link_netdevs" ] || continue
+		echo "$LLINK" > "$d/led_link_netdevs" && echo "$LACT" > "$d/led_activity_netdevs" &&
+			say "rtl8372 LAN LED: link '$LLINK' activity '$LACT'"
+	done
+}
+
+cmd_wan() {
+	local w r st port ifn gw4 l c=0 up=0
+	settings
+	# shellcheck disable=SC2086 # two LED names
+	set -- $WAN
+	w=${1:-} r=${2:-}
+	[ -n "$w$r" ] || return 0
+	if [ "$OFF" = 1 ]; then
+		for l in $w $r; do valid_led "$l" && led_level "$l" 0; done
+		return 0
+	fi
+	st=$("$WAN_TOOL" status 2>/dev/null)
+	port=$(echo "$st" | sed -n 's/^port=//p' | head -n1)
+	ifn=$(echo "$st" | sed -n 's/^ifname=//p' | head -n1)
+	gw4=$(echo "$st" | sed -n 's/^gw4=//p' | head -n1)
+	case "$port" in ''|*/*|.|..) port= ;; esac
+	[ -n "$port" ] && [ "$(cat "$SYSNET/$port/carrier" 2>/dev/null)" = 1 ] && c=1
+	if [ $c = 1 ] && [ -n "$ifn" ]; then
+		if [ -n "$gw4" ] || [ -n "$(ip -6 route show default dev "$ifn" 2>/dev/null)" ]; then
+			up=1
+		fi
+	fi
+	[ -n "$w" ] && valid_led "$w" && led_level "$w" $up
+	[ -n "$r" ] && valid_led "$r" && led_level "$r" $((1 - up))
+	say "wan: port ${port:-?} carrier $c connected $up"
+	return 0
+}
+
 cmd_off() {
 	local p l
 	for p in "$LEDS"/*; do
@@ -161,6 +225,8 @@ cmd_apply() {
 		valid_led "$l" || { say "$l: not present"; continue; }
 		set_trigger "$l" "$d" || rc=1
 	done
+	lan_netdevs
+	cmd_wan
 	return $rc
 }
 
@@ -180,5 +246,6 @@ case "${1:-}" in
 apply) cmd_apply ;;
 off) cmd_off ;;
 status) cmd_status ;;
+wan) cmd_wan ;;
 *) sed -n '/^#   gt-be98-leds apply/,/^#   gt-be98-leds status/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

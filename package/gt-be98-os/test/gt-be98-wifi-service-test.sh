@@ -35,6 +35,8 @@ fakes() {
 		a=${a#*" $T/bin/fakeproc "}; a=${a%% *}; echo "${a##*/}"
 	done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
 }
+# [MLO-3LINK-2G4] the driver's member file: never the real /lib/firmware
+export MLO_MEMBERS_FILE="$T/fw/brcm/bca/GT-BE98-mlo.txt"
 export GT_BE98_RUN="$T/run" GT_BE98_SYSNET="$T/net" GT_BE98_HAP_LOG="$T/hostapd.log" \
 	GT_BE98_WIFI_GEN="$here/../src/sbin/gt-be98-wifi-gen" FAKE="$T" \
 	GT_BE98_WIFI_STA="$T/bin/gt-be98-wifi-sta" GT_BE98_NETWORKS="$T/objs"
@@ -55,8 +57,8 @@ case " $* " in *" -a "*)
 	sh "$FAKE/bin/fakeproc" hostapd_cli-mesh > /dev/null 2>&1 < /dev/null & echo $! > "$pf"
 	exit 0 ;;
 esac
-ifn=
-while [ $# -gt 0 ]; do case $1 in -i) ifn=$2; shift 2 ;; -p) shift 2 ;; raw) shift; break ;; *) break ;; esac; done
+ifn= raw=
+while [ $# -gt 0 ]; do case $1 in -i) ifn=$2; shift 2 ;; -p) shift 2 ;; raw) raw=1; shift; break ;; *) break ;; esac; done
 S=$FAKE/hapd
 p=$(cat "$FAKE/run/hostapd-wifi.pid" 2>/dev/null)
 [ -n "$p" ] && kill -0 "$p" 2>/dev/null || { echo "Failed to connect to hostapd"; exit 255; }
@@ -66,6 +68,18 @@ touch "$S"
 if [ "${1:-}" = status ]; then
 	tr ' ' '\n' < "$S" | grep -qx "$ifn" || exit 1
 	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"; exit 0
+fi
+# [wifisched] a BSS's own commands (park): list_sta answers $FAKE/sta-<ifname>;
+# the others are logged "<ifname> CMD ..." and answer OK (STOP_AP: FAIL when
+# $FAKE/stopped-<ifname> says it is not beaconing, as cfg80211 answers)
+if [ -z "$raw" ] && [ -n "$ifn" ]; then
+	tr ' ' '\n' < "$S" | grep -qx "$ifn" || { echo FAIL; exit 0; }
+	case "$1" in
+	list_sta) cat "$FAKE/sta-$ifn" 2>/dev/null; exit 0 ;;
+	STOP_AP) echo "$ifn $*" >> "$FAKE/cmds"; [ -f "$FAKE/stopped-$ifn" ] && { echo FAIL; exit 0; }; touch "$FAKE/stopped-$ifn"; echo OK; exit 0 ;;
+	UPDATE_BEACON) echo "$ifn $*" >> "$FAKE/cmds"; rm -f "$FAKE/stopped-$ifn"; echo OK; exit 0 ;;
+	*) echo "$ifn $*" >> "$FAKE/cmds"; echo OK; exit 0 ;;
+	esac
 fi
 case "$1" in PING|INTERFACES) ;; *) echo "$*" >> "$FAKE/cmds"; echo "hapd $*" >> "$FAKE/seq" ;; esac
 if [ -f "$FAKE/fail" ] && echo "$*" | grep -q -f "$FAKE/fail"; then echo FAIL; exit 0; fi
@@ -121,6 +135,7 @@ case "$*" in
 "phy "*" interface add "*" type __ap addr "*" radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog"; echo "iw add $5" >> "$FAKE/seq" ;;
 "phy "*" interface add "*" type monitor radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set freq "*) echo "$*" >> "$FAKE/iwlog" ;;
+"dev "*" set txpower "*) echo "$*" >> "$FAKE/iwlog" ;;
 esac
 exit 0
 X
@@ -137,10 +152,27 @@ cat > "$T/bin/gt-be98-wifi-sta" <<'X'
 #!/bin/sh
 case "$1" in
 freq) [ -f "$FAKE/freq-$2" ] && cat "$FAKE/freq-$2" && exit 0; exit 1 ;;
+joins) [ -f "$FAKE/joins-$2" ] && exit 0; exit 1 ;;
 up) [ -f "$FAKE/assoc-$2" ] && cp "$FAKE/assoc-$2" "$FAKE/freq-$2"; echo "$*" >> "$FAKE/stalog"; echo "sta up $2${5:+ $5}" >> "$FAKE/seq" ;;
 down) rm -f "$FAKE/freq-$2"; echo "$*" >> "$FAKE/stalog"; echo "sta down $2" >> "$FAKE/seq" ;;
 route|unroute) echo "$1 $(cat "$FAKE/run/gt-be98-wifi/routed" 2>/dev/null | tr '\n' ',')" >> "$FAKE/stalog" ;;
 *) echo "$*" >> "$FAKE/stalog" ;;
+esac
+exit 0
+X
+# tc: logged ($FAKE/tclog, "show" excepted); the qdiscs of each netdev kept in
+# $FAKE/tc-<dev> as "qdisc show" prints them; a command matching a line of
+# $FAKE/tcfail fails
+cat > "$T/bin/tc" <<'X'
+#!/bin/sh
+case "$*" in "qdisc show dev "*) cat "$FAKE/tc-$4" 2>/dev/null; exit 0 ;; esac
+echo "$*" >> "$FAKE/tclog"
+[ -f "$FAKE/tcfail" ] && echo "$*" | grep -q -f "$FAKE/tcfail" && exit 1
+case "$*" in
+"qdisc replace dev "*" root handle 1: htb"*) echo "qdisc htb 1: root refcnt 2 r2q 10 default 0xffff" >> "$FAKE/tc-$4" ;;
+"qdisc add dev "*" ingress") echo "qdisc ingress ffff: parent ffff:fff1 ----------------" >> "$FAKE/tc-$4" ;;
+"qdisc del dev "*" root") grep -q htb "$FAKE/tc-$4" 2>/dev/null || exit 2; sed -i '/htb/d' "$FAKE/tc-$4" ;;
+"qdisc del dev "*" ingress") grep -q ingress "$FAKE/tc-$4" 2>/dev/null || exit 2; sed -i '/ingress/d' "$FAKE/tc-$4" ;;
 esac
 exit 0
 X
@@ -171,6 +203,7 @@ net_up() { echo "$1" >> "$T/brlog"; echo "up $*" >> "$T/l2log"; return 0; }
 net_prune() { echo "prune $*" >> "$T/l2log"; }
 LAN_FOLLOW=
 GW_FOLLOW=
+TC="$T/bin/tc"
 ap_override() { :; }	# no web UI file: the settings below
 
 WIFI_NETWORKS="$T/nets" WIFI_SLOTS="$T/slots" WIFI_MAX_BSS=4 HOSTAPD_CONFS=''
@@ -389,7 +422,37 @@ check "schedule, Mon 08:00: office's BSS added back alone" "0 ADD bss_config=phy
 rm -f "$T/now"; echo '6 09:00' > "$T/now.x"; apply
 check "schedule, clock not synchronised: every network runs, warned" "0 - net 2 on yes" \
 	"$rc -$cmds $(cat "$G/sched") $(grep -q 'schedules are not applied' "$T/out" && echo yes || echo no)"
-: > "$T/nets"; apply; WIFI_SCHED=/nonexistent
+: > "$T/nets"; apply
+
+# 15b. [wifisched] the radio's FIRST BSS scheduled off while another runs:
+# PARKED (its stations deauthenticated, STOP_AP), never removed (a REMOVE of
+# a first BSS is the whole radio); on again: UPDATE_BEACON + REKEY_GTK
+pk() { apply; : > "$T/cmds"; ( park_apply ) >> "$T/out" 2>&1; pcmds=$(cat "$T/cmds" | tr '\n' '|'); }
+{ net 2 office sae password2 2g 2; printf 'schedule=weekdays@08:00-18:00\n'; net 1 always sae password1 2g 1; } > "$T/nets"
+rm -f "$T/slots" "$T/run/gt-be98-wifi/parked" "$T"/stopped-*
+echo '1 09:00' > "$T/now"; pk
+check "park, Mon 09:00: office is the anchor, both run, nothing parked" "0 phy3 bcawl3 bcawl3-1|" "$rc $(hapd)|$pcmds"
+echo 'aa:bb:cc:00:00:01' > "$T/sta-bcawl3"
+echo '6 09:00' > "$T/now"; pk
+check "park, Sat 09:00: no radio change (no REMOVE/ADD), the plan parks bcawl3" "0 - phy3 bcawl3 bcawl3-1 park 2g bcawl3 bcawl3 2" \
+	"$rc -$cmds $(hapd) $(grep '^park ' "$G/plan")"
+check "park, Sat 09:00: its client deauthenticated, then STOP_AP" "bcawl3 deauthenticate aa:bb:cc:00:00:01 reason=3|bcawl3 STOP_AP|" "$pcmds"
+check "park, Sat: parked state + office's slot 0 kept" "bcawl3 |2g 0 2" "$(cat "$T/run/gt-be98-wifi/parked")|$(grep '^2g 0 ' "$T/slots" | cut -d' ' -f1-3)"
+rm -f "$T/sta-bcawl3"; pk
+check "park, a second apply: parked again (idempotent: STOP_AP answers FAIL, harmless)" "0 -|bcawl3 STOP_AP|" "$rc -$cmds|$pcmds"
+echo '1 08:00' > "$T/now"; pk
+check "park, Mon 08:00: started again alone (UPDATE_BEACON + REKEY_GTK), no radio change" "0 -|bcawl3 UPDATE_BEACON|bcawl3 REKEY_GTK|" "$rc -$cmds|$pcmds"
+check "park, Mon: nothing parked" "" "$(tr -d ' ' < "$T/run/gt-be98-wifi/parked")"
+# the only network of the radio scheduled off: no park (nothing else runs), the radio goes
+{ net 2 office sae password2 2g 2; printf 'schedule=weekdays@08:00-18:00\n'; } > "$T/nets"
+echo '6 09:00' > "$T/now"; pk
+check "park, the radio's only network off: not parked, nothing of it runs" "0 [] 0" "$rc [$(hapd)] $(grep -c '^park ' "$G/plan")"
+# no trusted time: schedule_default=off keeps it off (parked: another network runs)
+{ net 2 office sae password2 2g 2; printf 'schedule=weekdays@08:00-18:00\nschedule_default=off\n'; net 1 always sae password1 2g 1; } > "$T/nets"
+rm -f "$T/now"; pk
+check "schedule_default=off, clock not synchronised: off (parked), warned" "net 2 off|park 2g bcawl3 bcawl3 2|yes" \
+	"$(cat "$G/sched")|$(grep '^park ' "$G/plan")|$(grep -q 'schedule_default' "$T/out" && echo yes || echo no)"
+: > "$T/nets"; apply; rm -f "$T/run/gt-be98-wifi/parked"; WIFI_SCHED=/nonexistent
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon
 # is created and tuned; back to AP: the monitor goes first, then the radio
@@ -423,6 +486,20 @@ apply
 check "led=0 on 2g and 6g: WIFI_LEDS_OFF in band order" 'WIFI_LEDS_OFF="bcawl3 bcawl2"' "$(grep -v '^#' "$T/run/gt-be98-wifi/leds")"
 { net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"; apply
 check "led default: none off" 'WIFI_LEDS_OFF=""' "$(grep -v '^#' "$T/run/gt-be98-wifi/leds")"
+# [THERMAL/TXPWR] txpower=N: iw ... set txpower limit N*100 after the start;
+# no longer listed: back to auto, once
+{ printf 'radio=5gh\ntxpower=17\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
+: > "$T/iwlog"; apply
+check "txpower=17 on 5gh: limit 1700 on bcawl1, owned" "0 dev bcawl1 set txpower limit 1700 bcawl1" \
+	"$rc $(grep txpower "$T/iwlog") $(cat "$T/run/gt-be98-wifi/txpower")"
+: > "$T/iwlog"; apply
+check "txpower=17 again: set again (the firmware may have restarted)" "dev bcawl1 set txpower limit 1700" "$(grep txpower "$T/iwlog")"
+{ net 1 a sae password1 "2g 5gh" 1; } > "$T/nets"
+: > "$T/iwlog"; apply
+check "txpower dropped: bcawl1 back to auto, none owned" "0 dev bcawl1 set txpower auto " \
+	"$rc $(grep txpower "$T/iwlog") $(cat "$T/run/gt-be98-wifi/txpower")"
+: > "$T/iwlog"; apply
+check "no txpower anywhere: no iw txpower call" "" "$(grep txpower "$T/iwlog")"
 # a monitor alone (no BSS anywhere): the process stops, the monitor is made
 { printf 'radio=5gl\nmonitor=1\n'; printf 'radio=2g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
 : > "$T/iwlog"; apply
@@ -454,6 +531,19 @@ check "station added: the station config is 0600, its passphrase quoted" "-rw---
 	"$(ls -l "$G/sta-bcawl0.conf" | cut -c1-10) $(grep -c '^	psk="uplinkpass1"$' "$G/sta-bcawl0.conf")"
 : > "$T/seq"; apply
 check "station unchanged: no hostapd command, the station kept (up, same config)" "0 - sta up bcawl0" "$rc -$cmds $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+# [lane wps-sta 12-08] a 4-address station about to (re)join while its radio's APs beacon: hostapd leaves
+# the radio first (the core-down window), the AP phase brings it back after the join
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; printf 'repeater=4addr\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+apply; : > "$T/seq"; : > "$T/joins-bcawl0"; apply
+check "4addr station rejoins, radio APs running: REMOVE before the station's up, ADD after" \
+	"0 hapd REMOVE bcawl0-1|sta up bcawl0|hapd ADD bss_config=phy0:$G/hostapd-bcawl0.conf" \
+	"$rc $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+rm -f "$T/joins-bcawl0"; : > "$T/seq"; apply
+check "control: the same station not rejoining: the APs untouched" "0 sta up bcawl0" "$rc $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+{ printf 'radio=5gl\nchannel=36\nwidth=80\n'; sta; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
+: > "$T/joins-bcawl0"; : > "$T/seq"; apply
+check "control: a 3-address station rejoining: the APs untouched" "0 sta up bcawl0" "$rc $(tr '\n' '|' < "$T/seq" | sed 's/|$//')"
+rm -f "$T/joins-bcawl0"; : > "$T/seq"
 # the uplink moved the radio: the APs follow (radio restart on channel 36)
 rm -f "$T/assoc-bcawl0"; echo 5180 > "$T/freq-bcawl0"; : > "$T/seq"; apply
 check "uplink on 5180 MHz: the radio restarts on channel 36" \
@@ -1067,7 +1157,7 @@ mlo_nets() {
 	printf 'country=FR\nradio=6g\nchannel=%s\nwidth=160\nradio=5gh\nchannel=100\nwidth=80\n' "${1:-37}"
 	printf 'network=1\nssid=home\nsecurity=sae\npassphrase=password1\nbands=2g 5gl 5gh 6g\nvlan=10\nmld_ap=%s\n' "${2:-1}"
 }
-hap_down_all() { hap_daemon_stop > /dev/null 2>&1; rm -rf "$T/run/gt-be98-wifi/applied" "$T/run/gt-be98-wifi/mld" "$T/run/gt-be98-wifi/mld.applied" "$T/net/mld0" "$T"/state-*; : > "$T/daemon"; }
+hap_down_all() { hap_daemon_stop > /dev/null 2>&1; rm -rf "$T/run/gt-be98-wifi/applied" "$T/run/gt-be98-wifi/mld" "$T/run/gt-be98-wifi/mld.applied" "$T/net/mld0" "$T/net/mld1" "$T"/state-*; : > "$T/daemon"; }
 hap_down_all; rm -f "$T/slots"; : > "$T/seq"; : > "$T/iwlog"
 mlo_nets > "$T/nets"; apply
 check "MLO start: rc" 0 $rc
@@ -1103,6 +1193,41 @@ check "MLO off: full restart, mld0 deleted, no MLD state" "stop|start dev mld0 d
 	"$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep mld0 "$T/iwlog" | tr '\n' ' ' | sed 's/ $//') $([ -e "$T/net/mld0" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no)"
 : > "$T/daemon"; apply
 check "MLO off, unchanged: no restart" "" "$(cat "$T/daemon")"
+# several AP MLDs (gt-be98-wifi-gen: up to MLDMAX mld_ap=1 networks, mld0 mld1 ... in network id order):
+# EVERY MLD made before the first radio (the driver provisions the MLD addresses in the radios' core-down
+# window: an MLD made later is refused), each with its 6 GHz link address; a change of the MLD SET = the
+# full restart (MLD-RADIO-RESTART), every recorded MLD deleted, the planned ones made again
+mlo2_nets() { mlo_nets "$@"; printf 'network=2\nssid=two\nsecurity=sae\npassphrase=password2\nbands=5gh 6g\nvlan=20\nmld_ap=1\n'; }
+hap_down_all; rm -f "$T/slots" "$T/run/gt-be98-wifi/mld.load"; : > "$T/seq"; : > "$T/iwlog"; : > "$T/daemon"
+mlo2_nets > "$T/nets"; apply
+check "2 MLDs start: rc 0 (network 2, bands 5gh 6g only: its bridge listed, net line)" "0 net 2 brwifi2 20 0" "$rc $(grep '^net 2 ' "$G/plan")"
+A0=$(awk '$1 == "mld" && $2 == "mld0" { print $3 }' "$G/plan"); A1=$(awk '$1 == "mld" && $2 == "mld1" { print $3 }' "$G/plan")
+check "2 MLDs start: two plan lines, distinct addresses, each = its 6 GHz link BSSID" "2 yes $A0 $A1" \
+	"$(grep -c '^mld ' "$G/plan") $([ -n "$A0" ] && [ "$A0" != "$A1" ] && echo yes || echo no) $(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "mld0" { print $7 }' "$G/plan") $(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "mld1" { print $7 }' "$G/plan")"
+check "2 MLDs start: mld0 then mld1 made, each with its own address and the radio mask of 6g + 5gh" \
+	"phy phy9 interface add mld0 type __ap addr $A0 radios 0x6|phy phy9 interface add mld1 type __ap addr $A1 radios 0x6|" "$(grep 'interface add mld' "$T/iwlog" | tr '\n' '|')"
+check "2 MLDs start: both made before the first radio is added" "iw add mld0|iw add mld1|hapd ADD bss_config=bcawl2:$G/hostapd-bcawl2.conf|" \
+	"$(grep -m3 -E '^(iw add mld|hapd ADD)' "$T/seq" | tr '\n' '|')"
+check "2 MLDs start: both recorded (mld, mld.applied, the load's addresses)" "mld0 mld1 |yes|$A0 $A1 " \
+	"$(cut -d' ' -f1 "$T/run/gt-be98-wifi/mld" | tr '\n' ' ')|$([ -f "$T/run/gt-be98-wifi/mld.applied" ] && echo yes || echo no)|$(tr '\n' ' ' < "$T/run/gt-be98-wifi/mld.load")"
+check "2 MLDs: each link radio config carries bss=mld0 then bss=mld1" "bss=mld0 bss=mld1 |bss=mld0 bss=mld1 " \
+	"$(grep '^bss=mld' "$G/hostapd-bcawl2.conf" | tr '\n' ' ')|$(grep '^bss=mld' "$G/hostapd-bcawl1.conf" | tr '\n' ' ')"
+: > "$T/daemon"; apply
+check "2 MLDs unchanged: no restart" "0 " "$rc $(cat "$T/daemon")"
+# a lost MLD interface (mld1 only): the full restart, both made again
+rm -rf "$T/net/mld1"; : > "$T/daemon"; : > "$T/iwlog"; apply
+check "2 MLDs, mld1 lost: full restart, both made again" "stop|start 2" \
+	"$(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep -c 'interface add mld' "$T/iwlog")"
+# the MLD set 2 -> 1: full restart, BOTH deleted, mld0 made again; mld1 gone with no state
+: > "$T/daemon"; : > "$T/iwlog"; mlo_nets > "$T/nets"; apply
+check "MLD set 2 -> 1: full restart, mld0 and mld1 deleted, mld0 made again, mld1 gone" \
+	"0 stop|start dev mld0 del|dev mld1 del|phy phy9 interface add mld0 type __ap addr $A0 radios 0x6| no mld0" \
+	"$rc $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep mld "$T/iwlog" | tr '\n' '|') $([ -e "$T/net/mld1" ] && echo yes || echo no) $(cut -d' ' -f1 "$T/run/gt-be98-wifi/mld" | tr '\n' ' ' | sed 's/ $//')"
+# the MLD set 1 -> 2: full restart, both made
+: > "$T/daemon"; : > "$T/iwlog"; mlo2_nets > "$T/nets"; apply
+check "MLD set 1 -> 2: full restart, mld0 and mld1 made" "0 stop|start 2" \
+	"$rc $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep -c 'interface add mld' "$T/iwlog")"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 # MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
 # it unloaded, then start), once; any other MLO change keeps the reload. Module fakes: $T/loaded, $T/modlog
 wifi_loaded() { [ -f "$T/loaded" ]; }
@@ -1184,6 +1309,29 @@ check "MLO RLG x MLD-STALE: module reloaded; 5gh refused: a failed record, no pr
 	"$(tr '\n' '|' < "$T/modlog")$([ -f "$T/run/gt-be98-wifi/failed/bcawl1" ] && echo yes || echo no) $([ -f "$PV/bcawl1" ] && echo yes || echo no) $(grep -c 'interface add mld0' "$T/iwlog")"
 rm -f "$T/fail"; rc stop; rm -rf "$GD" "$PV"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all
+# [MLO-3LINK-2G4] mld_2g=1: the member file written before the module load, the record 3, a reload of the
+# module when the set changes (the firmware fixes it per load), the file removed and 2 again when it goes
+rc stop; : > "$T/modlog"; : > "$T/out"; rm -f "$T/loaded" "$MLO_MEMBERS_FILE"
+{ mlo_nets; printf 'mld_2g=1
+'; } > "$T/nets"; rc start
+check "3LINK: start with mld_2g=1: member file '-1 1 0 2' before the load, record 3" "modprobe bca_pcie_ipc|wl_mlo_config=-1 1 0 2|3" \
+	"$(tr '\n' '|' < "$T/modlog")$(cat "$MLO_MEMBERS_FILE" 2>/dev/null)|$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+: > "$T/modlog"; rc reload
+check "3LINK: an unchanged reload: no module reload" "0 started|" "$RC|$(cat "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "3LINK: mld_2g gone: the module reloaded, said, file removed, record 2" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes|no|2" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q "the MLO group's members change (mld_2g): reloading the Wi-Fi module" "$T/out" && echo yes || echo no)|$([ -e "$MLO_MEMBERS_FILE" ] && echo yes || echo no)|$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+{ mlo_nets; printf 'mld_2g=1
+'; } > "$T/nets"; : > "$T/modlog"; rc reload
+check "3LINK: mld_2g back: the module reloaded with the file, record 3" "0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes|3" \
+	"$RC|$(tr '\n' '|' < "$T/modlog")$([ -s "$MLO_MEMBERS_FILE" ] && echo yes || echo no)|$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+# a module loaded without this service's record ran without the file: 2 members
+rc stop; rm -f "$T/run/gt-be98-wifi/mlo.members"; touch "$T/loaded"; : > "$T/modlog"; : > "$T/out"
+{ mlo_nets; printf 'mld_2g=1
+'; } > "$T/nets"; rc start
+check "3LINK: start on a module loaded without a record (2 members), mld_2g=1: unloaded and loaded with the file" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|3" \
+	"$(tr '\n' '|' < "$T/modlog")$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
+rc stop; rm -f "$MLO_MEMBERS_FILE" "$T/run/gt-be98-wifi/mlo.members"; hap_down_all
 # [STA-MLO-MEMBER] an MLO image carries the single-radio build too: it is loaded for a list without an AP
 # MLD (a station on 5gh/6g finds networks there), the MLO build for a list with one; a list that moves across
 # that line reloads the module. Fakes: srcversion SINGLE (KO_SINGLE) / MLO (modprobe)
@@ -1202,6 +1350,39 @@ check "KO choice: an AP MLD added: the module reloaded as the MLO build (modprob
 	"0 started|rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" "$RC|$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
 : > "$T/modlog"; rc reload
 check "KO choice: the MLO list again: no module change" "0 started|" "$RC|$(cat "$T/modlog")"
+# [KO-LIST-PATH] as on the box: WIFI_NETWORKS only in the -ap file (the web UI's), unset in each fresh service run
+# (start/reload decide the build before apply_hostapd's ap_override has read it): q623/q624 kept the single build.
+# Scored on the module calls only (this minimal -ap file resets the harness's other -ap settings: rc 2 is not under test)
+SAVE_NETS=$WIFI_NETWORKS; printf 'WIFI_NETWORKS="%s"\n' "$T/nets" > "$T/ap-conf"; WIFI_AP_CONF="$T/ap-conf"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; unset WIFI_NETWORKS; : > "$T/modlog"; rc reload
+check "KO-LIST-PATH: no AP MLD, list path only in the -ap file: the single-radio build loaded" "rmmod bca_pcie_ipc|insmod $KO_SINGLE|" "$(tr '\n' '|' < "$T/modlog")"
+mlo_nets > "$T/nets"; unset WIFI_NETWORKS; : > "$T/modlog"; rc reload
+check "KO-LIST-PATH: an AP MLD added, list path only in the -ap file: reloaded as the MLO build (modprobe)" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|" "$(tr '\n' '|' < "$T/modlog")"
+unset WIFI_NETWORKS; check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (2 for mld_ap=1 without mld_2g)" "2" "$(mlo_members_want)"
+mlo_nets | sed 's/^mld_ap=1$/mld_ap=1\nmld_2g=1/' > "$T/nets"; unset WIFI_NETWORKS
+check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (3 with mld_2g=1)" "3" "$(mlo_members_want)"
+WIFI_NETWORKS=$SAVE_NETS; WIFI_AP_CONF=/nonexistent/gt-be98-wifi-ap
+# [KO-IDENT] as on the box: no srcversion at all (no MODULE_SRCVERSION_ALL, no MODULE_VERSION); the loaded module
+# is known by its GNU build-id note (sysfs notes), found among the module file's bytes (q626: srcversion read
+# empty on both sides, ko_mismatch never fired and the single-radio build stayed loaded for an AP MLD)
+printf 'xxSINGLE-BUILD-IDxx' > "$KO_SINGLE"; mkdir -p "$SYSMOD/bca_pcie_ipc/notes"
+modinfo() { return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; printf 'SINGLE-BUILD-ID' > "$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; printf 'MLO-BUILD-ID' > "$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id"; }
+rm -f "$SYSMOD/bca_pcie_ipc/srcversion"; printf 'MLO-BUILD-ID' > "$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id"
+printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; : > "$T/modlog"; rc reload
+check "KO-IDENT: no srcversion, MLO build loaded (its note), no AP MLD: the single-radio build loaded" "rmmod bca_pcie_ipc|insmod $KO_SINGLE|" "$(tr '\n' '|' < "$T/modlog")"
+: > "$T/modlog"; rc reload
+check "KO-IDENT: same list, the single build's note in KO_SINGLE: no module change" "" "$(tr '\n' '|' < "$T/modlog")"
+mlo_nets > "$T/nets"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "KO-IDENT: an AP MLD added on the single build (no srcversion): reloaded as the MLO build, said" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(grep -q 'needs the other Wi-Fi module build' "$T/out" && echo yes || echo no)"
+: > "$T/modlog"; rc reload
+check "KO-IDENT: the MLO list again: no module change" "" "$(tr '\n' '|' < "$T/modlog")"
+rm -rf "$SYSMOD/bca_pcie_ipc/notes"; : > "$KO_SINGLE"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"	# the [STA-MLO-MEMBER] fakes back
+modinfo() { [ "$1 $2 $3" = "-F srcversion $KO_SINGLE" ] && echo SINGLE; return 0; }
+insmod() { echo "insmod $1" >> "$T/modlog"; touch "$T/loaded"; echo SINGLE > "$SYSMOD/bca_pcie_ipc/srcversion"; }
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; echo MLO > "$SYSMOD/bca_pcie_ipc/srcversion"; }
 rc stop; WIFI_KO="$T/own.ko"; : > "$T/modlog"; printf 'network=1\nssid=home\nsecurity=psk2\npassphrase=password1\nbands=5gl\nvlan=10\n' > "$T/nets"; rm -f "$T/loaded"; rc start
 check "KO choice: WIFI_KO (conf.d) overrides both builds" "insmod $T/own.ko|" "$(tr '\n' '|' < "$T/modlog")"
 # [BENCH STA-MLO] conf.d WIFI_BENCH_STA_MLO: the TEST module loaded instead of every build, the generator run with -W
@@ -1255,6 +1436,34 @@ check "RT-BE86U default + upstream set: rc 0, no error or warning, SAE+PSK on th
 check "RT-BE86U: no other radio in the plan (2g, 5gh, 6g absent, nothing on bcawl0/2/3)" "0" \
 	"$(grep -cE 'bcawl[023]' "$G/plan")"
 unset WIFI_RADIO_DEVS
+# ---- rate limits (network rate_down/rate_up/rate_sta -> plan rate/ratesta -> tc, rate_apply) ----
+hap_down_all; : > "$T/tclog"; rm -f "$T"/tc-*
+{ net 1 home psk2 password1 2g 10; printf 'rate_down=20000\nrate_up=5000\nrate_sta=02:00:5e:00:53:01 4000 1000\nrate_sta=02:00:5e:00:53:02 30000 0\n'; } > "$T/nets"; apply
+check "rate: apply rc 0, the tc commands in order (HTB cap + 2 station classes, the 2nd clamped to the cap; ingress: 1 station police, then the network's)" \
+	"0 qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress|qdisc replace dev bcawl3 root handle 1: htb default ffff|class add dev bcawl3 parent 1: classid 1:1 htb rate 20000kbit ceil 20000kbit quantum 1514|class add dev bcawl3 parent 1:1 classid 1:ffff htb rate 20000kbit ceil 20000kbit quantum 1514|qdisc add dev bcawl3 parent 1:ffff fq_codel|class add dev bcawl3 parent 1:1 classid 1:11 htb rate 4000kbit ceil 4000kbit quantum 1514|qdisc add dev bcawl3 parent 1:11 fq_codel|filter add dev bcawl3 parent 1: protocol all prio 1 flower dst_mac 02:00:5e:00:53:01 classid 1:11|class add dev bcawl3 parent 1:1 classid 1:12 htb rate 20000kbit ceil 20000kbit quantum 1514|qdisc add dev bcawl3 parent 1:12 fq_codel|filter add dev bcawl3 parent 1: protocol all prio 1 flower dst_mac 02:00:5e:00:53:02 classid 1:12|qdisc add dev bcawl3 ingress|filter add dev bcawl3 parent ffff: protocol all prio 1 flower src_mac 02:00:5e:00:53:01 action police rate 1000kbit burst 16000 conform-exceed drop/continue|filter add dev bcawl3 parent ffff: protocol all prio 2 flower action police rate 5000kbit burst 31250 conform-exceed drop/ok|" \
+	"$rc $(tr '\n' '|' < "$T/tclog")"
+check "rate: the record = the plan lines" "rate bcawl3 20000 5000|ratesta bcawl3 02:00:5e:00:53:01 4000 1000|ratesta bcawl3 02:00:5e:00:53:02 30000 0|" \
+	"$(tr '\n' '|' < "$T/run/gt-be98-wifi/rate/bcawl3")"
+: > "$T/tclog"; apply
+check "rate: unchanged + qdiscs present -> no tc command" "0 " "$rc $(cat "$T/tclog")"
+rm -f "$T/tc-bcawl3"; : > "$T/tclog"; apply
+check "rate: qdiscs gone (netdev re-created) -> set again" "0 yes" "$rc $(grep -q 'qdisc replace dev bcawl3 root' "$T/tclog" && echo yes || echo no)"
+: > "$T/tclog"; echo 'police rate 5000kbit' > "$T/tcfail"
+{ net 1 home psk2 password1 2g 10; printf 'rate_down=20000\nrate_up=5000\n'; } > "$T/nets"; apply
+check "rate: a refused tc command -> rc 1, cleared again, no record" "1 qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress| no" \
+	"$rc $(tail -n 2 "$T/tclog" | tr '\n' '|') $([ -f "$T/run/gt-be98-wifi/rate/bcawl3" ] && echo yes || echo no)"
+rm -f "$T/tcfail"; : > "$T/tclog"
+{ net 1 home psk2 password1 2g 10; printf 'rate_up=5000\n'; } > "$T/nets"; apply
+check "rate: upload only -> no root qdisc, an ingress police" "0 no yes" \
+	"$rc $(grep -q 'htb' "$T/tclog" && echo yes || echo no) $(grep -q 'prio 2 flower action police rate 5000kbit' "$T/tclog" && echo yes || echo no)"
+: > "$T/tclog"; net 1 home psk2 password1 2g 10 > "$T/nets"; apply
+check "rate: limits removed from the network -> cleared, record gone" "0 qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress| no" \
+	"$rc $(tr '\n' '|' < "$T/tclog") $([ -f "$T/run/gt-be98-wifi/rate/bcawl3" ] && echo yes || echo no)"
+{ net 1 home psk2 password1 2g 10; printf 'rate_down=1000\n'; } > "$T/nets"; apply; : > "$T/tclog"
+rate_stop
+check "rate: stop clears what was set" "qdisc del dev bcawl3 root|qdisc del dev bcawl3 ingress| no" \
+	"$(tr '\n' '|' < "$T/tclog") $([ -f "$T/run/gt-be98-wifi/rate/bcawl3" ] && echo yes || echo no)"
+hap_down_all; rm -f "$T"/tc-*
 
 # [L2-VLAN-MOVE] the RT-BE86U leaf, 12-09: a reload that gave VLAN 10 a network
 # (bridge brwifi100001) while the carry bridge brwifi200010 held bhs.10: gt-be98-l2

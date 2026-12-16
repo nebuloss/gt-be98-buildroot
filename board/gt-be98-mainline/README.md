@@ -415,13 +415,18 @@ nftables, dnsmasq): no driver internals or module parameters.
   the admin opened can enrol instead of, or as well as, the intended client.
   Accepted only because WPS is off by default and each session is a
   2-minute window opened by the admin; prefer `pin` when that matters.
-  ⚠The box's WPS BUTTON is not wired: stock maps it to SoC GPIO 12, active
-  low (nvram `btn_wps_gpio=4108` = 0x1000 active-low flag + pin 12; the
-  reset button is `btn_rst_gpio=4109`, GPIO 13). Wiring it needs a
-  `gpio-keys` node in the mainline DT (`gpio0` 12, `GPIO_ACTIVE_LOW`,
-  `KEY_WPS_BUTTON`), `CONFIG_INPUT_KEYBOARD`/`KEYBOARD_GPIO`/`INPUT_EVDEV`
-  in the kernel (all off today) and a small event reader that runs
-  `gt-be98-wps pbc`; the pin's mux on the mainline pinctrl is unread.
+  The box's WPS BUTTON (2026-12-08): SoC GPIO 12, active low (stock nvram
+  `btn_wps_gpio=4108` = 0x1000 active-low flag + pin 12; the reset button,
+  `btn_rst_gpio=4109` = GPIO 13, stays unused). The OS device tree
+  (post-image.sh) declares it as a `gpio-keys-polled` key `KEY_WPS_BUTTON`
+  (polled every 50 ms: the bcm6345-gpio banks have no interrupt), the kernel
+  has `INPUT_EVDEV` + `KEYBOARD_GPIO_POLLED`, and the `gt-be98-buttons`
+  service (default runlevel) runs `gt-be98-wps pbc` on each press (one per
+  3 s; with WPS off the helper refuses and logs it). ⚠Unmeasured: the pin's
+  mux. The stock device tree and rc set none for it, so its boot default is
+  taken to be the GPIO function; if a press shows nothing in
+  `/dev/input`, read the pin with `devmem 0xff800520` (bit 12) and add a
+  `gpio_12` group to the 6813 pinctrl (as pin 14's).
 - `gt-be98-router` (`need gt-be98-wifi`): from `/etc/gt-be98-router/`
   (`router.conf`: `ROUTER_WAN`, `ROUTER_LANS="bcawl3=192.168.83.1/24 ..."`;
   `router.nft`; `dnsmasq.conf`) it puts each address on its Wi-Fi interface,
@@ -540,6 +545,34 @@ OS side. Nothing here touches the driver.
   MT7925 cannot (its driver clears `WIPHY_FLAG_4ADDR_AP`/`_STATION`), so
   this mode is box-verified only once a capable uplink is on the bench
   (open-wifi `docs/REPEATER-2026-11-03.md`).
+- **Client Wi-Fi bridge (owner plan, 2026-12-08)**: the box joins an
+  upstream AP and bridges its LAN (a desktop and its IPMI as two L2 hosts)
+  through it: `station=<band>` with `repeater=4addr` (or `multiap`) and
+  `vlan=<the LAN network object's VLAN>` (owner 11-23: the station is a port
+  of that network bridge, beside its jacks; the 3-address fallback of
+  `gt-be98-wifi-sta fbcheck` keeps the box itself reachable when the
+  upstream does not bridge). `security=psk2|psk2sae|sae` (`psk2sae`: WPA2
+  or WPA3, whichever the AP offers; SAE H2E or hunting-and-pecking; 6 GHz:
+  SAE only). Within a band the station roams between the BSSes of its SSID
+  (`bgscan="simple:30:-70:3600"`, not with `bssid=`). `fallback=<band>
+  [<band>...]` is the band order: `gt-be98-wifi-sta bandstep` (the
+  monitor, every `STA_POLL` s) moves the station to the next band after
+  `STA_BAND_WAIT` s unassociated (the order wraps) or `STA_BAND_WEAK_TIME` s
+  below `-STA_BAND_WEAK` dBm (forward only), and back to the first band after
+  `STA_BAND_RETURN` s elsewhere: it writes `/run/gt-be98-wifi/sta-band` and
+  reloads the service, which renders the list with `gt-be98-wifi-gen -Y`
+  (plan line `staband <now> <order>`; the old station goes down before the
+  new one joins, the APs of both radios restart on their slots). Every band
+  of the order is checked as the station band (6g needs WPA3, no MLO link
+  radio, no backhaul radio, one network less on its radio). An MLO image
+  carries the single-radio build too (`/usr/lib/gt-be98-open-wifi/
+  bca_pcie_ipc-single.ko`): the service loads it for a network list with no
+  AP MLD (`mld_ap=1`), the MLO build only for a list with one, and reloads
+  the module when a list crosses that line. The firmware fixes the MLO
+  group's members at its download, and a station on a member radio (5gh,
+  6g) finds no network (open-wifi S0, 11-27; STA-CLIENT section 7); a band
+  that still finds none simply fails over. `gt-be98-wifi-sta band` reports the
+  state (web UI). No driver parameter is involved.
 - **netguard / router**: `gt-be98-netguard` detaches a station netdev
   (`/run/gt-be98-wifi/stations`) from any bridge, except a repeater
   (`/run/gt-be98-wifi/repeaters`, `<dev> <bridge>`) in its own repeated

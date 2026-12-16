@@ -119,7 +119,7 @@ bh_plan() {
 	while read -r t a b c d e _; do
 		[ "$t" = backhaul ] || continue
 		B_BAND=$a B_DEV=$b B_IF=$c B_BSSID=$d
-		# [BH-CARRY] the 6th field
+		# [BH-CARRY] the 6th field: the backhaul VIDs the leaf gets (an older plan: all)
 		B_CARRY=${e:-all}
 		if [ -r "${PLAN%/plan}/accept-$c" ]; then
 			while read -r l _; do

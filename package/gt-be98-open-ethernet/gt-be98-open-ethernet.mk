@@ -77,7 +77,18 @@
 #  restored and read back; the LAB poke stays behind -DRTL8372_LAB; shipped rtl8372.ko 7010af97, 0 params; driver/rtl8372 + tests + docs)
 # oe-cfg80211-monitor-radio-2026-11-25 65712bd (imgint17a, MLO: RC15 ba2aae8 + kernel patch 1200 in series.wifi: on a
 #  multi-radio wiphy a monitor tunes its own radio; single-radio wiphys unchanged; KUnit 64/64 under UML on v7.2.9)
-GT_BE98_OPEN_ETHERNET_VERSION = 10c3d048ce07b051e9801fdc8fa2f10f124c1871
+# oe-leds-2026-12-08 f3418a8 (65712bd + kernel series.leds 1300-1302: the front-panel LEDs as gpio-leds on their
+#  active-low SoC GPIOs + pinctrl GPIO groups; rtl8372.ko LED trigger "rtl8372-jacks" = stock LAN LED (link incl. led_link_netdevs, activity blink); docs/front-panel-leds.md.
+#  The kernel series changed: an existing output tree needs linux-dirclean. Not yet on silicon.)
+# dev-int 2026-12-08 (imgdev1): oe-dev-int-2026-12-08 ba114cf = 65712bd + oe-g1-gphycal, oe-leds (f3418a8 above),
+#  oe-ethtool-qos, oe-igmp, oe-rl-fill, oe-fc-rnr3 (fc_ports 0xe2), oe-fc-hairpin, oe-isa-audit (eth lane,
+#  ~/be98/lab-tools/orch/coord/oe-dev-int-2026-12-08.md). Test image; not oe-rnr-txq / oe-rnr-rl.
+# dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
+#  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
+# oe-unified-2026-12-16 89cf9729 (be86u-bridge): oe-dev-int 7337cdef (above) + open-ethernet main 10c3d04
+#  (the RT-BE86U line: Kauai quad PHY, 10G-QXGMII, RT-BE86U egress, D1/D2 load) merged; patch 1400
+#  rebased over 0704. GT-BE98 egress rows identical to 7337cdef (tools/egress-board-check).
+GT_BE98_OPEN_ETHERNET_VERSION = 89cf97292b28ce1f8cf5e0b8cd74c9c554433f2f
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
@@ -88,7 +99,7 @@ GT_BE98_OPEN_ETHERNET_PATCH_DIR = $(GT_BE98_OPEN_ETHERNET_DIR)/kernel-patches/ma
 # kernel-patches/mainline/README, "Apply order"
 GT_BE98_OPEN_ETHERNET_SERIES = series.pmb series series.phy series.phylink \
 	series.postcode series.usb series.mdio series.mdio-debug series.rxfcs \
-	series.mpm series.pcie series.wifi
+	series.mpm series.pcie series.wifi series.leds
 # the RT-BE86U board's own patches (the Kauai PHY in bcm84881, its device tree), last
 ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
 GT_BE98_OPEN_ETHERNET_SERIES += series.rtbe86u

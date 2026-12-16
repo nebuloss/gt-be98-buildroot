@@ -1,0 +1,8 @@
+# dhcpcd hook (sourced): the WAN LEDs follow the WAN (gt-be98-leds wan:
+# white = carrier + connected, red otherwise). Not on ROUTERADVERT, which
+# dhcpcd runs for every RA received.
+case "$reason" in
+BOUND|RENEW|REBIND|REBOOT|STATIC|EXPIRE|RELEASE|NAK|STOP|STOPPED|DEPARTED|NOCARRIER|CARRIER|BOUND6|RENEW6|REBIND6|REBOOT6|EXPIRE6|RELEASE6|STOP6) ;;
+*) return 0 2>/dev/null || exit 0 ;;
+esac
+[ -x /usr/sbin/gt-be98-leds ] && /usr/sbin/gt-be98-leds wan >/dev/null 2>&1

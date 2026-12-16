@@ -1,0 +1,75 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP: STOP_AP parks one BSS until UPDATE_BEACON
+
+gt-be98 Wi-Fi schedules stop a network that is its radio's FIRST BSS (the
+anchor) alone, while the radio's other BSSes run: hostapd_cli -i <bss>
+STOP_AP, and UPDATE_BEACON when its window opens. REMOVE of the first BSS
+takes down the whole interface, so it cannot be used for this.
+
+STOP_AP alone does not stay stopped: it calls the driver's stop_ap and
+nothing else, so the next beacon update of the BSS starts it again (the
+driver's set_ap after a stop is a START_AP). Interface-wide updates such as
+an ERP/HT protection change or a colocated 6 GHz update can trigger that.
+
+This patch marks the BSS parked at STOP_AP, even when the driver answers
+that it was not beaconing, and clears beacon_set_done, so
+ieee802_11_set_beacons() skips it. __ieee802_11_set_beacon() then leaves a
+parked BSS alone. UPDATE_BEACON unparks it and sets the beacon (a
+START_AP).
+
+Not for an AP MLD: gt-be98-wifi-gen refuses a schedule on an MLO network.
+---
+diff --git a/hostapd/ctrl_iface.c b/hostapd/ctrl_iface.c
+index af55692..d08e5c7 100644
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -4161,6 +4161,9 @@ static int hostapd_ctrl_iface_receive_process(struct hostapd_data *hapd,
+ 		if (hostapd_ctrl_iface_poll_sta(hapd, buf + 9))
+ 			reply_len = -1;
+ 	} else if (os_strcmp(buf, "STOP_AP") == 0) {
++		/* parked even when the driver answers that it was not beaconing */
++		hapd->bss_parked = true;
++		hapd->beacon_set_done = 0;
+ 		if (hostapd_ctrl_iface_stop_ap(hapd))
+ 			reply_len = -1;
+ #ifdef NEED_AP_MLME
+@@ -4271,6 +4274,7 @@ static int hostapd_ctrl_iface_receive_process(struct hostapd_data *hapd,
+ 		if (hostapd_ctrl_iface_disable(hapd->iface))
+ 			reply_len = -1;
+ 	} else if (os_strcmp(buf, "UPDATE_BEACON") == 0) {
++		hapd->bss_parked = false;
+ 		if (ieee802_11_set_beacon(hapd))
+ 			reply_len = -1;
+ #ifdef CONFIG_TESTING_OPTIONS
+diff --git a/src/ap/beacon.c b/src/ap/beacon.c
+index 1a0ac92..fc40b89 100644
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2754,6 +2754,12 @@ static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
+ 		return -1;
+ 	}
+ 
++	if (hapd->bss_parked) {
++		wpa_printf(MSG_DEBUG, "%s: parked (STOP_AP): no beacon update",
++			   hapd->conf->iface);
++		return 0;
++	}
++
+ 	if (hapd->csa_in_progress) {
+ 		wpa_printf(MSG_ERROR, "Cannot set beacons during CSA period");
+ 		return -1;
+diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
+index ccccbc0..c865385 100644
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -280,6 +280,10 @@ struct hostapd_data {
+ 	struct wps_context *wps;
+ 
+ 	int beacon_set_done;
++	/* STOP_AP parked this BSS (its beaconing stopped alone, the other BSSes of
++	 * the interface running): no beacon update starts it again until
++	 * UPDATE_BEACON (gt-be98 Wi-Fi schedules) */
++	bool bss_parked;
+ 	struct wpabuf *wps_beacon_ie;
+ 	struct wpabuf *wps_probe_resp_ie;
+ #ifdef CONFIG_WPS

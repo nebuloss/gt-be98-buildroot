@@ -17,23 +17,24 @@ GT_BE98_OS_BOARD = $(call qstrip,$(BR2_PACKAGE_GT_BE98_OS_BOARD))
 GT_BE98_OS_SERVICES = gt-be98-watchdog gt-be98-netguard gt-be98-jffs gt-be98-drivers gt-be98-wifi gt-be98-leds \
 	gt-be98-telnet gt-be98-boot-done gt-be98-persist gt-be98-autosave gt-be98-router gt-be98-lan gt-be98-netconsole \
 	gt-be98-hostkeys gt-be98-wan gt-be98-gw gt-be98-net gt-be98-addr \
-	sshd dhcpcd chronyd \
+	gt-be98-coredump gt-be98-buttons sshd dhcpcd chronyd \
 	syslogd dnsmasq
 
 define GT_BE98_OS_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) CC="$(TARGET_CC)" \
-		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" devmem nandtool
+		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" devmem nandtool buttons
 endef
 
 define GT_BE98_OS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/devmem $(TARGET_DIR)/usr/sbin/devmem
 	$(INSTALL) -D -m 0755 $(@D)/nandtool $(TARGET_DIR)/usr/sbin/gt-be98-nandtool
+	$(INSTALL) -D -m 0755 $(@D)/buttons $(TARGET_DIR)/usr/sbin/gt-be98-buttons
 	for f in gt-be98-postcode gt-be98-health gt-be98-wdtd gt-be98-status \
 		gt-be98-macaddr gt-be98-macalloc gt-be98-netguard gt-be98-save gt-be98-nandcheck \
 		gt-be98-nandpage gt-be98-autosave gt-be98-wifi-gen gt-be98-wifi-sched \
 		gt-be98-leds gt-be98-wifi-sta gt-be98-wifi-reprobe gt-be98-wan \
 		gt-be98-wps gt-be98-wifi-steer gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \
-		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-lan \
+		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-capture gt-be98-lan gt-be98-coredump \
 		gt-be98-boot-other-slot; do \
 		$(INSTALL) -D -m 0755 $(@D)/sbin/$$f $(TARGET_DIR)/usr/sbin/$$f || exit 1; \
 	done
@@ -53,6 +54,8 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/08-gt-be98-lan
 	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/09-gt-be98-gw \
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/09-gt-be98-gw
+	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/10-gt-be98-leds \
+		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/10-gt-be98-leds
 	mkdir -p $(TARGET_DIR)/etc/gt-be98-wan && chmod 0700 $(TARGET_DIR)/etc/gt-be98-wan
 	mkdir -p $(TARGET_DIR)/rom $(TARGET_DIR)/overlay $(TARGET_DIR)/data \
 		$(TARGET_DIR)/etc/ssh/authorized_keys $(TARGET_DIR)/etc/syslog.d
@@ -109,8 +112,12 @@ define GT_BE98_OS_FINALIZE
 	# network (VLAN 2..4094): then each one's bridge exists (owner 11-23)
 	# gt-be98-addr does nothing until /etc/gt-be98-addresses.conf lists an
 	# address: the image's management (DHCP on rnr0, no filter) stays
-	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave \
-		gt-be98-boot-done gt-be98-leds gt-be98-wan gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
+	# gt-be98-coredump writes nothing until a device crashed (devcoredump)
+	# gt-be98-buttons only runs gt-be98-wps pbc on a press of the WPS
+	# button, which the helper refuses unless a network sets wps=1
+	for s in dhcpcd sshd chronyd gt-be98-drivers gt-be98-netconsole gt-be98-autosave gt-be98-coredump \
+		gt-be98-buttons gt-be98-boot-done gt-be98-leds gt-be98-wan \
+		gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do \
 		ln -sfn /etc/init.d/$$s $(TARGET_DIR)/etc/runlevels/default/$$s; done
 	$(GT_BE98_OS_BOARD_FINALIZE)
 	GT_BE98_LOCAL_CONF="$(GT_BE98_OS_LOCAL_CONF)" TARGET_DIR="$(TARGET_DIR)" \
@@ -134,9 +141,9 @@ GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
 #  - its LEDs (the board device tree's, GPIOs of ASUS rc/init.c) with their
 #    own map (board/rt-be86u/gt-be98-leds); the GT-BE98's map must never
 #    reach this board (its GPIO 43 = the GT-BE98's red WAN LED is the
-#    RT-BE86U's 2.4 GHz radio supply). Its buttons: gt-be98-buttons,
-#    installed on this board only (the kernel's gpio-keys-polled input:
-#    board/gt-be98-mainline/linux/rt-be86u.config);
+#    RT-BE86U's 2.4 GHz radio supply). Its buttons (WPS, LED, reset held
+#    5 s = reboot): board/rt-be86u/gt-be98-buttons replaces the GT-BE98's
+#    WPS-only helper (src/buttons.c) on this board;
 #  - one radio: the 5 GHz BCM6726 on PCI domain 1, bcawl1 (the Wi-Fi
 #    driver's board table: wl1), the OS's "5gl" radio;
 #  - the first-boot network list board/rt-be86u/networks.conf and its
@@ -145,8 +152,8 @@ GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
 ifeq ($(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),y)
 define GT_BE98_OS_BOARD_FINALIZE
 	$(INSTALL) -D -m 0644 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-leds $(TARGET_DIR)/etc/conf.d/gt-be98-leds
-	$(INSTALL) -D -m 0755 $(GT_BE98_OS_DIR)/sbin/gt-be98-buttons $(TARGET_DIR)/usr/sbin/gt-be98-buttons
-	$(INSTALL) -D -m 0755 $(GT_BE98_OS_DIR)/init.d/gt-be98-buttons $(TARGET_DIR)/etc/init.d/gt-be98-buttons
+	$(INSTALL) -D -m 0755 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-buttons $(TARGET_DIR)/usr/sbin/gt-be98-buttons
+	$(INSTALL) -D -m 0755 $(GT_BE98_OS_DIR)/board/rt-be86u/gt-be98-buttons.initd $(TARGET_DIR)/etc/init.d/gt-be98-buttons
 	sed -i 's/^WIFI_RADIO_DEVS=$$/WIFI_RADIO_DEVS="5gl=bcawl1"/' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	grep -qx 'WIFI_RADIO_DEVS="5gl=bcawl1"' $(TARGET_DIR)/etc/conf.d/gt-be98-wifi
 	$(INSTALL) -D -m 0600 $(GT_BE98_OS_DIR)/board/rt-be86u/networks.conf $(TARGET_DIR)/etc/hostapd/networks.conf
@@ -217,6 +224,13 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_MBO),y)
 HOSTAPD_CONFIG_ENABLE += CONFIG_MBO
 endif
 
+# hostapd: CONFIG_SUITEB192 (WPA-EAP-SUITE-B-192, gt-be98-wifi-gen security
+# wpa3-eap-192), same mechanism as MBO. hostapd/defconfig has no such line, so
+# the configure step appends CONFIG_SUITEB192=y (it pulls in CONFIG_SHA384).
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_SUITEB192),y)
+HOSTAPD_CONFIG_ENABLE += CONFIG_SUITEB192
+endif
+
 # hostapd: CONFIG_FILS (6 GHz FILS discovery frames), same mechanism as MBO.
 # The prefix-matching enable also uncomments #CONFIG_FILS_SK_PFS=y: comment it
 # back out (FILS authentication is not wanted, only the discovery frame).
@@ -236,6 +250,19 @@ endif
 # weights), same mechanism as MBO. No other option shares the prefix.
 ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AIRTIME_POLICY),y)
 HOSTAPD_CONFIG_ENABLE += CONFIG_AIRTIME_POLICY
+endif
+
+# hostapd: CONFIG_OCV (ocv=, the generator's network key ocv=1), same
+# mechanism as MBO. No other #CONFIG_OCV* line in hostapd/defconfig.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_OCV),y)
+HOSTAPD_CONFIG_ENABLE += CONFIG_OCV
+endif
+
+# hostapd: CONFIG_AFC (the AFC client of 6 GHz standard power; pulls in
+# hostapd's JSON code, needs CONFIG_IEEE80211AX which the package enables),
+# same mechanism as MBO. #CONFIG_AFC=y is the only line with the prefix.
+ifeq ($(BR2_PACKAGE_GT_BE98_OS_HOSTAPD_AFC),y)
+HOSTAPD_CONFIG_ENABLE += CONFIG_AFC
 endif
 
 # hostapd WPS: Buildroot enables CONFIG_WPS with a prefix-matching sed, which

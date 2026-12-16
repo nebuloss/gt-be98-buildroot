@@ -91,12 +91,27 @@
 # om-mlo-rc17d-2026-12-08 b40f1242 (int lane 18d, RC17 d): d7402ec5 + PMF-DEAUTH-ORDER on an MLD (q532 C6U: no firmware
 #  DEAUTHORIZE before the deauth of an MLD station) + bca_wait_abort aborts a wait on a FATAL signal only; b40f1242 adds
 #  gate declarations
-# om-kthread-stop-lock cb8ef3d3 (int lane, RC17.1): b40f1242 + KTHR-LOCK (rx_poll / evwr kthreads started and stopped
-#  under a per-radio mutex: ndo_stop and the rebind work no longer both kthread_stop() the same thread, the q731 wedge)
-#  + 86264627, a BCA_BENCH_PARAMS-only debugfs command (the shipped kos of 86264627 and b40f1242 are byte-identical)
-# om-rc17.2-6g-chan 93a3484c (int lane, RC17.2): cb8ef3d3 + 6G-CHAN (the 6 GHz channels the firmware's locale refuses are
-#  DISABLED in the wiphy, as UNII-3 already was: in the EU locale 6 GHz above 6425 MHz; host test tools/fwchan-filter-check.py)
-GT_BE98_OPEN_WIFI_VERSION = 93a3484ca222746b7b9e67a4e802aba3d9fa8fde
+# [dev-int 12-08] RC17 d's two driver fixes (b436ad58, 4b0d1ace) are ports of om-mlo-linkloss 8868acf2 and d066d6a9, already in
+#  om-dev-int (every added line present); the dev line keeps its own pin.
+# dev-int 2026-12-08 (imgdev1): om-dev-int-2026-12-08 e4973120 = RC17 d7402ec5 + MLO 4-addr (D1-D3, AAP),
+#  MLO link loss (C6U, wait-abort), MLO security modes (+ 3-link 2.4 GHz, Suite-B-192), Wi-Fi 7 (a, b),
+#  cfgpass, fast roaming, STA lane (5c597142), multi-MLD 77628887, gate declarations. Feature integration for the test
+#  phase, not a release pin.
+# dev-int 2026-12-08 (imgdev3): om-dev-int-2026-12-08 6dc9b7f2 = imgdev1 e4973120 + mcopt, wfd-flush, coredump,
+#  wpa3r3 (OCV), twt-sr, steer, wps-sta, stastats, qos + mscs, zwdfs-wide, atf, afc, sta-roam, monitor, thermal
+#  (with d225b952, the iovar table back in order), the iovar census in gate G6, G2 RED-known on an inherited
+#  base RED, gate declarations (tools/om/declared/dev-int3-2026-12-08.txt) and the param census of the merged
+#  make bench (395+4). Driver identical to df6e5ae4 (tools only since).
+# dev-int 2026-12-11 (imgdev6): om-imgdev6-2026-12-11 11df8def = om-scan-stall-2026-12-11 14b33cb1 (over
+#  dev-int 84e0ea7f) + KTHR-LOCK hand-ported from RC17.1 cb8ef3d3 (rx_poll/evwr kthread start/stop under
+#  bd->kthr_lock) + the bench-only rebind downrace command (not in shipped builds).
+# dev-int 2026-12-12 (imgdev7): om-imgdev7-2026-12-12 45884c91 = imgdev6 11df8def + RINGDEL-ORDER 171e076f
+#  (an AP stop deletes its peers' flow rings after the bss down) + 6G-CHAN from RC17.2 (93a3484c).
+# imgdev8 2026-12-14: om-thermal-start-2026-12-14 33f610cb = imgdev7 45884c91 + THERMAL-START (thermal object started once the endpoint gate opens)
+# ow-unified-2026-12-16 a1d6c01b (be86u-bridge): imgdev9 33f610cb + the RT-BE86U board/product line (board table,
+#  per-build firmware selection, 67263 voltage step, one-radio board, SCAN-STALL, MAC-FROM-BOARD gated on the board):
+#  the int side's FW-LAYOUT GATE and per-load MLO member set kept; a board with < 2 MLO members forms no group.
+GT_BE98_OPEN_WIFI_VERSION = a1d6c01bcd7fe3fdfb2907b14b43667e47d3b71a
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
@@ -106,8 +121,37 @@ ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH),y)
 GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS = BCA_BENCH_CFLAGS=-DBCA_BENCH_PARAMS
 endif
 # the MLO build (driver/Makefile `mlo`): one multi-radio wiphy, the MLO group on, the shipped parameter set
+# the single-radio build's options (no BCA_MLO_CFLAGS), taken before the MLO flag is added
+GT_BE98_OPEN_WIFI_SINGLE_MAKE_OPTS := $(GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS)
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_MLO),y)
 GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS += BCA_MLO_CFLAGS=-DBCA_MLO_BUILD
+
+# [STA-MLO-MEMBER] The MLO image also carries the single-radio build, as
+# /usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko: gt-be98-wifi loads it
+# (insmod) when the network list has no AP MLD (no mld_ap=1). The firmware's
+# MLO group membership is fixed at firmware download (the MLO build's TLV),
+# and a STATION on a member radio (5 GHz-high, 6 GHz) finds no network
+# there (open-wifi docs/STA-CLIENT-2026-12-07.md section 7, bench S0
+# 11-27: the same station with no TLV joins). So a client Wi-Fi bridge on
+# 5gh/6g needs the single-radio build; an AP MLD needs the MLO one.
+define GT_BE98_OPEN_WIFI_SINGLE_COPY
+	rm -rf $(@D)/driver-single
+	cp -a $(@D)/driver $(@D)/driver-single
+endef
+GT_BE98_OPEN_WIFI_PRE_BUILD_HOOKS += GT_BE98_OPEN_WIFI_SINGLE_COPY
+
+define GT_BE98_OPEN_WIFI_SINGLE_BUILD
+	$(LINUX_MAKE_ENV) $(MAKE) -C $(LINUX_DIR) $(LINUX_MAKE_FLAGS) \
+		$(GT_BE98_OPEN_WIFI_SINGLE_MAKE_OPTS) \
+		PWD=$(@D)/driver-single M=$(@D)/driver-single modules
+endef
+GT_BE98_OPEN_WIFI_POST_BUILD_HOOKS += GT_BE98_OPEN_WIFI_SINGLE_BUILD
+
+define GT_BE98_OPEN_WIFI_SINGLE_INSTALL
+	$(INSTALL) -D -m 0644 $(@D)/driver-single/bca_pcie_ipc.ko \
+		$(TARGET_DIR)/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko
+endef
+GT_BE98_OPEN_WIFI_POST_INSTALL_TARGET_HOOKS += GT_BE98_OPEN_WIFI_SINGLE_INSTALL
 endif
 
 # bca_barpeek.ko (bench builds only) is a reverse-engineering tool: never ship

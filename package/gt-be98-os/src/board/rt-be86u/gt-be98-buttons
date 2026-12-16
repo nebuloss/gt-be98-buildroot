@@ -14,9 +14,9 @@
 #   gt-be98-buttons device        the event device (none: exit 1)
 #
 # What each button does (stock's actions that cannot cut the box off):
-#   WPS   (KEY_WPS_BUTTON 529)    release: `gt-be98-wps pbc`, a push-button
-#                                 session on the network that runs WPS (a
-#                                 list without wps=1 refuses it: logged)
+#   WPS   (KEY_WPS_BUTTON 529)    release: `gt-be98-wps button`, a push-button
+#                                 session on the network that runs WPS or, as a
+#                                 client or mesh leaf, the station joins by WPS)
 #   LED   (KEY_LIGHTS_TOGGLE 542) release: every LED off / back on
 #                                 (`gt-be98-leds off` / `apply`), as stock's
 #                                 LED button; the state is not saved
@@ -61,7 +61,7 @@ event() {	# code value [seconds]
 	mkdir -p "$STATE" 2>/dev/null
 	case "$c" in
 	529)	[ "$v" = 0 ] || return 0
-		if "$WPS" pbc >/dev/null 2>&1; then log "WPS button: push-button session started"
+		if "$WPS" button >/dev/null 2>&1; then log "WPS button: push-button session started"
 		else log "WPS button: refused (no network runs WPS)"; fi ;;
 	542)	[ "$v" = 0 ] || return 0
 		if [ -f "$STATE/leds-off" ]; then

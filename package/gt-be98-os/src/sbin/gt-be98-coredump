@@ -1,0 +1,146 @@
+#!/bin/sh
+# shellcheck shell=busybox
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-coredump: keeps the kernel's device coredumps (/sys/class/devcoredump),
+# above all the Wi-Fi firmware's crash dumps (open-wifi driver/bca_coredump.c:
+# trap record, trapped stack, console ring, RAM), on persistent storage.
+#
+#   gt-be98-coredump save    one pass: every pending dump -> storage (gzip),
+#                            then released (the kernel frees it)
+#   gt-be98-coredump run     the daemon: save every INTERVAL s (the
+#                            gt-be98-coredump service)
+#   gt-be98-coredump list    the saved dumps, newest first, with their INFO
+#
+# WHY A POLL. This OS has no udev/mdev (devtmpfs only) and no uevent helper,
+# so nothing runs on the devcoredump "add" event. The kernel keeps a dump for
+# 5 min (or until it is read and released); a 10 s poll is well inside that.
+# One stat of a directory per tick: no cost while nothing crashed.
+#
+# WHERE. /jffs/mainline-os/coredump when /jffs is mounted read-write (the
+# write-fenced UBIFS volume, NAND-PHASE2.md); else /run/gt-be98-coredump
+# (tmpfs, lost at reboot; logged at crit so the loss is said).
+# ROTATION: at most KEEP dumps (newest kept) and MAX_KB in all; a dump that
+# would not fit in what /jffs has free beyond FREE_MIN_KB goes to /run.
+# Names: <seq>-<driver>-<pci>-<UTC date>-<boot s>.<bcacore|bin>.gz, <seq> a
+# per-directory counter (.seq): the order of dumps, whatever the clock says
+# (no RTC: the date is 1970 until NTP). bcacore is a
+# Wi-Fi firmware dump, decoded off the box by open-wifi
+# tools/fw-symbols/coredump.py (names the frames with the firmware map).
+set -u
+
+INTERVAL=${GT_BE98_CD_INTERVAL:-10}
+KEEP=4
+MAX_KB=12288
+FREE_MIN_KB=4096
+# (GT_BE98_*: the offline test harness only)
+SYSCD=${GT_BE98_SYSCD:-/sys/class/devcoredump}
+JFFS=${GT_BE98_JFFS:-/jffs}
+MOUNTS=${GT_BE98_MOUNTS:-/proc/mounts}
+RUNDIR=${GT_BE98_RUN:-/run}
+UPTIME=${GT_BE98_UPTIME:-/proc/uptime}
+LOGGER=${GT_BE98_LOGGER:-logger}
+SLEEP=${GT_BE98_SLEEP:-sleep}
+DF=${GT_BE98_DF:-df}
+TICKS=${GT_BE98_TICKS:-0}
+
+log() { $LOGGER -t gt-be98-coredump -p "daemon.${2:-notice}" -- "$1" 2>/dev/null || echo "gt-be98-coredump: $1" >&2; }
+
+# the directory dumps go to now, and whether it is persistent
+store() {
+	if grep -qE "^[^ ]+ $JFFS ubifs rw" "$MOUNTS" 2>/dev/null; then echo "$JFFS/mainline-os/coredump"; else echo "$RUNDIR/gt-be98-coredump"; fi
+}
+
+# free KB of the filesystem holding $1
+free_kb() { $DF -k "$1" 2>/dev/null | awk 'NR == 2 { print $4 + 0 }'; }
+
+# newest first: the saved dumps of directory $1
+saved() { ls -1 "$1" 2>/dev/null | grep -E '^[0-9]{6}-.*\.(bcacore|bin)\.gz$' | sort -r; }
+
+rotate() {	# <dir>
+	local d=$1 n=0 kb=0 f s
+	for f in $(saved "$d"); do
+		s=$(($(wc -c < "$d/$f") / 1024 + 1))
+		n=$((n + 1)); kb=$((kb + s))
+		if [ $n -gt $KEEP ] || [ $kb -gt $MAX_KB ]; then
+			rm -f "$d/$f"
+			log "rotated out $d/$f (keep $KEEP, max ${MAX_KB} KB)"
+		fi
+	done
+}
+
+save_one() {	# <devcdN dir>
+	local c=$1 dev drv pci kind up stamp dir tmp f kb fr seq
+	[ -r "$c/data" ] || return 0
+	# sysfs says size 0 for a dump too: read one byte to know there is one
+	if [ "$(head -c 1 "$c/data" 2>/dev/null | wc -c)" -eq 0 ]; then
+		log "${c##*/}: no data could be read: left for the kernel (5 min)" err
+		return 1
+	fi
+	dev=$(readlink -f "$c/failing_device" 2>/dev/null)
+	pci=${dev##*/}; [ -n "$pci" ] || pci=unknown
+	drv=
+	[ -e "$c/failing_device/driver" ] && { drv=$(readlink -f "$c/failing_device/driver" 2>/dev/null); drv=${drv##*/}; }
+	# a Wi-Fi radio being rebound has no driver for a moment: the magic decides
+	kind=bin
+	[ "$(head -c 8 "$c/data" 2>/dev/null)" = BCACORE1 ] && { kind=bcacore; drv=${drv:-bca_pcie_ipc}; }
+	drv=${drv:-unknown}
+	read -r up _ < "$UPTIME" 2>/dev/null || up=0
+	stamp=$(date -u +%Y%m%d-%H%M%S)-${up%%.*}
+	dir=$(store)
+	mkdir -p "$dir" && chmod 0700 "$dir"
+	tmp=$dir/.incoming.$$
+	if ! gzip -c < "$c/data" > "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		log "$c ($drv $pci): could not be read/compressed into $dir: left for the kernel (5 min)" err
+		return 1
+	fi
+	kb=$(($(wc -c < "$tmp") / 1024 + 1))
+	case "$dir" in
+	"$JFFS"/*)
+		fr=$(free_kb "$dir"); fr=${fr:-0}
+		if [ "$fr" -lt $((kb + FREE_MIN_KB)) ]; then
+			mkdir -p "$RUNDIR/gt-be98-coredump"
+			mv "$tmp" "$RUNDIR/gt-be98-coredump/.incoming.$$"
+			dir=$RUNDIR/gt-be98-coredump; tmp=$dir/.incoming.$$
+			log "/jffs has ${fr} KB free (< ${kb} + ${FREE_MIN_KB} KB): this dump stays in $dir (lost at reboot)" crit
+		fi ;;
+	*) log "/jffs is not read-write: the dump stays in $dir (lost at reboot)" crit ;;
+	esac
+	seq=$(($(cat "$dir/.seq" 2>/dev/null || echo 0) + 1)); echo "$seq" > "$dir/.seq"
+	f=$(printf '%06d' "$seq")-$drv-$pci-$stamp.$kind.gz
+	mv "$tmp" "$dir/$f"
+	echo 1 > "$c/data" 2>/dev/null	# release: the kernel frees the dump
+	log "saved ${c##*/} ($drv $pci, $kind) to $dir/$f (${kb} KB)" crit
+	rotate "$dir"
+}
+
+save_all() {
+	local c
+	for c in "$SYSCD"/devcd*; do
+		[ -d "$c" ] || continue
+		save_one "$c"
+	done
+}
+
+# the INFO section of a saved Wi-Fi dump (header 48 B + section header 16 B)
+info() { gzip -dc < "$1" 2>/dev/null | head -c 1088 | tail -c +65 | tr -d '\000' | grep -E '^(why|reason|pci|trap|ram_window)=' | tr '\n' ' '; }
+
+case "${1:-}" in
+save) save_all ;;
+run)
+	log "started: devcoredump poll every ${INTERVAL}s, store $(store), keep $KEEP / ${MAX_KB} KB" info
+	k=0
+	while :; do
+		save_all
+		k=$((k + 1))
+		[ "$TICKS" -gt 0 ] && [ "$k" -ge "$TICKS" ] && break
+		$SLEEP "$INTERVAL"
+	done ;;
+list)
+	for d in "$JFFS/mainline-os/coredump" "$RUNDIR/gt-be98-coredump"; do
+		for f in $(saved "$d"); do
+			echo "$d/$f $(($(wc -c < "$d/$f") / 1024 + 1)) KB $(case "$f" in *.bcacore.gz) info "$d/$f" ;; esac)"
+		done
+	done ;;
+*) echo "usage: gt-be98-coredump save|run|list" >&2; exit 2 ;;
+esac

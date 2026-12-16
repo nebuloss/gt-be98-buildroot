@@ -555,6 +555,34 @@ same pieces EasyMesh R2 would use (Multi-AP backhaul BSS, 802.1Q traffic separat
 has to be thrown away if a controller comes later. The decision is reversible: prplMesh can sit on
 top of phase B unchanged.
 
+### 4.1 Multi-AP profile 2 and onboarding without a controller (lane multiap 12-08)
+
+Two EasyMesh pieces that need no 1905 stack, added to the static backhaul:
+
+- **Primary VLAN (`backhaul=` … `primary_vid=V`).** hostapd writes `multi_ap_vlanid=V` (was fixed 0) and advertises it
+  in the Multi-AP element's Default 802.1Q Settings. V must be the `vlan=` of a bridged network of the list: Linux
+  tags every carried VLAN itself, V included, as profile-2 traffic separation expects. The old reason for 0 (§8.1 G2:
+  the leaf's firmware then tags its own EAPOL) is handled in the driver: open-wifi `om-multiap-2026-12-08`
+  `bca_rx_untag_map_eapol` removes the tag of an EAPOL frame addressed to the netdev's own MAC, on both ends
+  (open-wifi `docs/MESH-BACKHAUL-DRIVER.md` §2b). ⚠Needs that driver: with an older ko the 4-way stalls.
+- **The leaf says profile 2.** A `repeater=multiap` station also gets `multi_ap_profile=2` in its wpa_supplicant
+  network block (wpa_supplicant 2.12 parses the root's primary VLAN but applies nothing: the leaf's trunk already tags).
+- **Onboarding (`network=` … `wps=1 onboard=1`).** The WPS network becomes a Multi-AP fronthaul BSS (`multi_ap=2`,
+  or 3 with `wds=1`) with `multi_ap_backhaul_ssid` / `multi_ap_backhaul_wpa_passphrase`: hostapd's registrar gives a
+  Multi-AP backhaul STA enrollee (`wpa_supplicant wps_pbc multi_ap=1`, an EasyMesh agent) the backhaul BSS instead of
+  the network. hostapd 2.12 hands that passphrase out as a WPA2-PSK credential, so the backhaul must be
+  `security=psk2sae`. The one-leaf rule still applies: only the `leaf=` address is admitted to the backhaul BSS.
+  A GT-BE98 / RT-BE86U leaf onboards itself since lane wps-sta (12-08): `gt-be98-wps join backhaul` (or the WPS
+  button on a box whose plan has `bhtrunk`) runs `wpa_cli wps_pbc multi_ap=1` on its station and writes the credential
+  into the list's `station=` block (ssid/security/passphrase, `repeater=multiap`), then reloads. The open-wifi half
+  (probe-request WPS element, the WPS join's wsec) is `om-wps-sta-2026-12-08`.
+- **Single-radio agent (RT-BE86U).** The generator side needs nothing new: one `station=` (`trunk=1`) plus the
+  fronthaul networks on the same radio is already accepted (the radio carries one network less), and the band→netdev
+  map is `-d`. The AP+STA order of §8.2 is enforced by the service since lane wps-sta (12-08): a 4-address /
+  Multi-AP station about to (re)join on a radio whose APs beacon makes hostapd leave that radio first (`gt-be98-wifi`
+  `sta_prepare`, `gt-be98-wifi-sta joins`); the AP phase brings the APs back after the join. Not done: the RT-BE86U
+  image passing its own `-d` [unmeasured, no box].
+
 ---
 
 ## 5. Box test plan with one box + PVE clients

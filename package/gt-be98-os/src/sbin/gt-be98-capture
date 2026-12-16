@@ -1,0 +1,222 @@
+#!/bin/sh
+# shellcheck shell=busybox
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-capture: a pcap of one radio's air, radiotap included (rate, MCS,
+# NSS, bandwidth, GI, signal and noise in dBm, per frame), with a time and a
+# size limit.
+#
+#   gt-be98-capture [-t SECONDS] [-m MB] [-o DIR] [-s SNAPLEN]
+#                   [-c MHz[/WIDTH[/CENTRE]]] RADIO [FILTER ...]
+#
+#   RADIO   2g | 5gl | 5gh | 6g, a radio netdev (bcawlN), or a monitor
+#           netdev (bcawlNmon)
+#   -t      stop after SECONDS (default 60, at most 86400)
+#   -m      stop when the file reaches MB megabytes (default 1024 on the USB
+#           disk found without -o, else 64); never more than half the free
+#           space of DIR
+#   -o      the directory (default: the first USB disk mounted read-write,
+#           else /tmp: RAM, lost at reboot)
+#   -s      bytes kept per frame (default 0: all of it)
+#   -c      the channel of a one-off capture (below): centre frequency of the
+#           20 MHz primary, then the width (20, 40, 80, 160, 320; default 20)
+#           and, when wider than 20, the centre of the whole channel
+#   FILTER  a tcpdump (pcap) filter, e.g. "type mgt subtype beacon"
+#
+# Which interface:
+#   1. the monitor of the radio when there is one: <dev>mon, made by
+#      gt-be98-wifi for a radio with monitor=1 in the radio list (it runs on
+#      that radio's channel=/width=; -c is refused);
+#   2. else, when the radio is idle (its netdev down: no AP, no station on it),
+#      a one-off monitor <dev>cap on the channel -c, deleted at the end;
+#   3. else refused: the radio is serving. The driver keeps a capturing radio
+#      to itself (a monitor beside a running AP would see only that AP's own
+#      traffic, and the firmware's shape there is not safe: the driver's
+#      docs/MONITOR-CAPTURE-2026-12-08.md). Make it a monitor radio with
+#      monitor=1, or capture another band.
+# What a capture holds: every frame the radio decodes on the channel, data
+# management and control (ACK, RTS, CTS, block-ack), with its FCS. Frames
+# longer than the radio's receive buffer (large A-MSDUs) are missing, and
+# encrypted payloads stay encrypted.
+# The file: DIR/gt-be98-capture-<dev>-<YYYYmmdd-HHMMSS>.pcap. Ctrl-C ends a
+# capture early and keeps the file.
+# Exit: 0 written, 1 refused or tcpdump failed, 2 usage.
+set -u
+# (GT_BE98_*: the offline test harness only)
+SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
+RUNDIR=${GT_BE98_RUN:-/run}
+MOUNTS=${GT_BE98_MOUNTS:-/proc/mounts}
+TCPDUMP=${GT_BE98_TCPDUMP:-tcpdump}
+IW=${GT_BE98_IW:-iw}
+IP=${GT_BE98_IP:-ip}
+DF=${GT_BE98_DF:-df}
+SLEEP=${GT_BE98_SLEEP:-sleep}
+PLAN=$RUNDIR/gt-be98-wifi/gen/plan
+
+usage() { sed -n '/^#   gt-be98-capture \[/,/^#   FILTER/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+log() {
+	if command -v logger > /dev/null 2>&1; then logger -t gt-be98-capture -- "$*"; fi
+	echo "gt-be98-capture: $*" >&2
+}
+die() { log "$*"; exit 1; }
+num() { case $1 in '' | *[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+
+T=60 MB= DIR= SNAP=0 CH=
+while getopts t:m:o:s:c: o; do
+	case $o in
+	t) T=$OPTARG ;;
+	m) MB=$OPTARG ;;
+	o) DIR=$OPTARG ;;
+	s) SNAP=$OPTARG ;;
+	c) CH=$OPTARG ;;
+	*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] || usage
+R=$1
+shift
+num "$T" && [ "$T" -ge 1 ] && [ "$T" -le 86400 ] || { log "-t $T: 1 to 86400 seconds"; usage; }
+[ -z "$MB" ] || { num "$MB" && [ "$MB" -ge 1 ]; } || { log "-m $MB: a whole number of megabytes"; usage; }
+num "$SNAP" || { log "-s $SNAP: a byte count"; usage; }
+
+# the radio netdev of band $1: the plan's radio line, else the driver's fixed
+# name (ifname_fixed=1, the OS default)
+band_dev() {
+	local d
+	d=$(awk -v b="$1" '$1 == "radio" && $2 == b && $3 ~ /^[A-Za-z0-9_.-]+$/ { print $3; exit }' "$PLAN" 2>/dev/null)
+	if [ -z "$d" ]; then
+		case "$1" in 2g) d=bcawl3 ;; 5gl) d=bcawl0 ;; 5gh) d=bcawl1 ;; 6g) d=bcawl2 ;; esac
+	fi
+	echo "$d"
+}
+
+# netdev $1 is administratively up (IFF_UP)
+dev_up() {
+	local f
+	read -r f < "$SYSNET/$1/flags" 2>/dev/null || return 1
+	[ $((f & 1)) = 1 ]
+}
+
+# the wiphy of netdev $1
+dev_phy() { cat "$SYSNET/$1/phy80211/name" 2>/dev/null; }
+
+case $R in
+2g | 5gl | 5gh | 6g) DEV=$(band_dev "$R") ;;
+bcawl[0-9]*mon) DEV=${R%mon} ;;
+bcawl[0-9]*) DEV=$R ;;
+*) log "radio $R: 2g, 5gl, 5gh, 6g, bcawlN or bcawlNmon"; usage ;;
+esac
+case $DEV in *[!A-Za-z0-9_.-]* | '') die "radio $R: no netdev" ;; esac
+
+# the -c channel: "<MHz> <width> <centre>"
+chan_parse() {
+	local f w c
+	IFS=/ read -r f w c <<-EOF
+	$1
+	EOF
+	w=${w:-20}
+	num "$f" && num "$w" || return 1
+	case $w in
+	20) c=$f ;;
+	40 | 80 | 160 | 320) num "${c:-}" || return 1 ;;
+	*) return 1 ;;
+	esac
+	echo "$f $w $c"
+}
+
+TMPMON=
+cleanup() {
+	if [ -n "$TMPMON" ] && [ -e "$SYSNET/$TMPMON" ]; then
+		$IP link set dev "$TMPMON" down 2>/dev/null
+		$IW dev "$TMPMON" del 2>/dev/null || log "$TMPMON: delete failed (iw dev $TMPMON del)"
+	fi
+	TMPMON=
+}
+
+if [ -e "$SYSNET/${DEV}mon" ]; then
+	IF=${DEV}mon
+	[ -z "$CH" ] || die "$IF is the radio's monitor (monitor=1): it runs on the radio's channel= and width=, -c refused"
+	dev_up "$IF" || die "$IF is down (gt-be98-wifi brings it up; see its log)"
+elif [ ! -e "$SYSNET/$DEV" ]; then
+	die "radio $R: no netdev $DEV (is the Wi-Fi driver loaded?)"
+elif dev_up "$DEV"; then
+	die "radio $DEV is serving (up): a capture needs the radio to itself. Set monitor=1 on that radio in the radio list (gt-be98-wifi-gen), or capture another band"
+else
+	[ -n "$CH" ] || die "radio $DEV is idle: give the channel of the one-off capture, -c MHz[/WIDTH[/CENTRE]]"
+	FWC=$(chan_parse "$CH") || { log "-c $CH: MHz, MHz/20, or MHz/WIDTH/CENTRE (width 40, 80, 160, 320)"; usage; }
+	PHY=$(dev_phy "$DEV")
+	[ -n "$PHY" ] || die "radio $DEV: no wiphy"
+	# a multi-radio wiphy (the MLO build) needs the radio named: its monitor
+	# radios are made by gt-be98-wifi (monitor=1), not here
+	np=0
+	for n in "$SYSNET"/bcawl*; do
+		[ -e "$n/phy80211/name" ] || continue
+		[ "$(cat "$n/phy80211/name")" = "$PHY" ] && np=$((np + 1))
+	done
+	[ "$np" -le 1 ] || die "radio $DEV shares wiphy $PHY with other radios (the MLO build): use monitor=1 on the radio"
+	IF=${DEV}cap
+	[ ! -e "$SYSNET/$IF" ] || die "$IF exists: another capture runs on $DEV"
+	trap 'cleanup; exit 1' INT TERM HUP
+	$IW phy "$PHY" interface add "$IF" type monitor || die "$IF: the monitor was refused (iw phy $PHY interface add)"
+	TMPMON=$IF
+	set -- $FWC "$@"
+	F=$1 W=$2 C=$3
+	shift 3
+	$IP link set dev "$IF" up || { cleanup; die "$IF: up refused (the driver's log says why: dmesg | grep MON)"; }
+	if [ "$W" = 20 ]; then $IW dev "$IF" set freq "$F" HT20
+	else $IW dev "$IF" set freq "$F" "$W" "$C"; fi || { cleanup; die "$IF: channel $F MHz/$W refused"; }
+fi
+
+# the directory: -o, else the first writable USB disk, else /tmp
+usb_dir() {
+	awk '$1 ~ /^\/dev\/sd/ && $2 != "/" && ("," $4 ",") ~ /,rw,/ { print $2 }' "$MOUNTS" 2>/dev/null |
+		while read -r d; do [ -d "$d" ] && [ -w "$d" ] && { echo "$d"; break; }; done
+}
+USB=
+[ -n "$DIR" ] || { DIR=$(usb_dir); USB=${DIR:+1}; }
+[ -n "$DIR" ] || DIR=/tmp
+[ -d "$DIR" ] && [ -w "$DIR" ] || { cleanup; die "$DIR: not a writable directory"; }
+
+# the size limit: -m, else 1024 MB on the USB disk found and 64 MB anywhere
+# else (/tmp is RAM); at most half the free space
+[ -n "$MB" ] || { [ -n "$USB" ] && MB=1024 || MB=64; }
+free=$($DF -k "$DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')
+if num "${free:-}"; then
+	half=$((free / 2048))
+	[ "$half" -ge 1 ] || { cleanup; die "$DIR: less than 2 MB free"; }
+	[ "$MB" -le "$half" ] || { log "-m $MB: capped to $half MB (half the free space of $DIR)"; MB=$half; }
+fi
+LIM=$((MB * 1048576))
+
+FILE=$DIR/gt-be98-capture-$DEV-$(date +%Y%m%d-%H%M%S).pcap
+log "capturing $IF to $FILE: at most $T s and $MB MB${*:+, filter: $*}"
+$TCPDUMP -i "$IF" -y IEEE802_11_RADIO -s "$SNAP" -U -w "$FILE" "$@" &
+PID=$!
+# TERM, not INT: a background job of a non-interactive shell starts with
+# SIGINT ignored; tcpdump handles TERM the same way (flush, close, exit 0)
+stop() { kill -TERM "$PID" 2>/dev/null; }
+trap 'stop; WHY=interrupted' INT TERM HUP
+WHY=
+e=0
+while kill -0 "$PID" 2>/dev/null; do
+	$SLEEP 1
+	e=$((e + 1))
+	sz=$(wc -c < "$FILE" 2>/dev/null || echo 0)
+	if [ -n "$WHY" ]; then break
+	elif [ "$e" -ge "$T" ]; then WHY="time limit ($T s)"; stop; break
+	elif [ "$sz" -ge "$LIM" ]; then WHY="size limit ($MB MB)"; stop; break
+	fi
+done
+wait "$PID"
+rc=$?
+trap - INT TERM HUP
+cleanup
+sz=$(wc -c < "$FILE" 2>/dev/null || echo 0)
+if [ -z "$WHY" ] && [ "$rc" != 0 ]; then
+	log "tcpdump failed (exit $rc) after $e s; $FILE holds $sz bytes"
+	[ "$sz" -gt 24 ] || rm -f "$FILE"
+	exit 1
+fi
+log "done: ${WHY:-tcpdump ended} after $e s, $sz bytes in $FILE"
+echo "$FILE"
+exit 0

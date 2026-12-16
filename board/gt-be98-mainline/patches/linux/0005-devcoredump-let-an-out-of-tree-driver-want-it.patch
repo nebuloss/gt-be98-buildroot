@@ -1,0 +1,28 @@
+From: GT-BE98 mainline OS <noreply@example.invalid>
+Subject: [PATCH] driver core: devcoredump: a prompt for WANT_DEV_COREDUMP
+
+GT-BE98 mainline development OS, not for upstream.
+
+WANT_DEV_COREDUMP has no prompt: only an in-tree driver can "select" it,
+and DEV_COREDUMP (the /sys/class/devcoredump mechanism) follows it. The
+Wi-Fi driver of this OS (open-wifi bca_pcie_ipc, out of tree) hands its
+firmware crash dumps to dev_coredumpv(); without DEV_COREDUMP the call is
+the static inline stub, which frees the dump unseen. The prompt is the
+out-of-tree equivalent of that driver's `select` (it would be one line in
+its own Kconfig once in tree). Nothing else changes: ALLOW_DEV_COREDUMP
+still gates it.
+
+---
+ drivers/base/Kconfig | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/base/Kconfig
++++ b/drivers/base/Kconfig
+@@ -114,6 +114,6 @@ source "drivers/base/firmware_loader/Kconfig"
+ 
+ config WANT_DEV_COREDUMP
+-	bool
++	bool "Device coredump for drivers built outside the tree"
+ 	help
+ 	  Drivers should "select" this option if they desire to use the
+ 	  device coredump mechanism.

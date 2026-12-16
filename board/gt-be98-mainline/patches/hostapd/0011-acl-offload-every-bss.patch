@@ -1,0 +1,55 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] ACL offload: push the MAC ACL for every BSS, at a BSS added later and at a reload
+
+With a driver that offloads the MAC ACL (drv_max_acl_mac_addrs > 0) hostapd_notif_assoc() skips its own
+hostapd_check_acl() on EVERY BSS of the interface, but hostapd_setup_interface_complete_sync() pushed the
+list for bss[0] only. A secondary BSS's static accept/deny list (gt-be98's mesh backhaul BSS:
+macaddr_acl=1 + accept_mac_file) was then enforced by nobody. A BSS added to a running interface and a
+config reload never pushed the list either.
+
+The list is now pushed for every BSS at interface setup, for a BSS added to an enabled interface once its
+beacon is set, and by hostapd_reload_bss() after the beacon update. hostapd_set_acl() itself is unchanged
+(it returns at once without the offload, and for an AP MLD).
+
+diff --git a/src/ap/hostapd.c b/src/ap/hostapd.c
+index 0ac87ed..7adf6aa 100644
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -193,6 +193,8 @@ static void hostapd_reload_bss(struct hostapd_data *hapd)
+ 
+ 	ieee802_11_set_beacon(hapd);
+ 	hostapd_update_wps(hapd);
++	/* an ACL offloaded to the driver follows a config reload */
++	hostapd_set_acl(hapd);
+ 
+ 	if (hapd->conf->ssid.ssid_set &&
+ 	    hostapd_set_ssid(hapd, hapd->conf->ssid.ssid,
+@@ -1815,6 +1817,13 @@ setup_mld:
+ 	if (start_beacon && hostapd_start_beacon(hapd, flush_old_stations) < 0)
+ 		return -1;
+ 
++	/*
++	 * A BSS added to a running interface: its ACL reaches the driver now
++	 * (the interface setup below pushes it for the BSSes it starts).
++	 */
++	if (start_beacon && hapd->iface->state == HAPD_IFACE_ENABLED)
++		hostapd_set_acl(hapd);
++
+ 	if (hapd->wpa_auth && wpa_init_keys(hapd->wpa_auth) < 0)
+ 		return -1;
+ 
+@@ -2780,7 +2789,13 @@ static int hostapd_setup_interface_complete_sync(struct hostapd_iface *iface,
+ 
+ 	ap_list_init(iface);
+ 
+-	hostapd_set_acl(hapd);
++	/*
++	 * Every BSS: with the ACL offloaded hostapd_notif_assoc() skips its own
++	 * check on every BSS of the interface, so a secondary BSS whose list
++	 * never reached the driver would be enforced by nobody.
++	 */
++	for (j = 0; j < iface->num_bss; j++)
++		hostapd_set_acl(iface->bss[j]);
+ 
+ 	/*
+ 	 * WPS UPnP module can be initialized only when the "upnp_iface" is up.

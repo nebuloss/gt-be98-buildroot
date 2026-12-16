@@ -787,7 +787,7 @@ mode)	[ $# = 1 ] || [ $# = 2 ] || { err "usage: mode <vid> [<bridge>]"; exit 2; 
 	valid_vid "$1" || exit 2
 	vid_mode "$1" "${2:-}"; echo "$MODE" ;;
 sync)	lock || exit 1; cmd_sync; r=$?; unlock; exit $r ;;
-trunk-add) [ $# -ge 1 ] && [ $# -le 3 ] || { err "usage: trunk-add <dev> [<peer MAC>]"; exit 2; }
+trunk-add) [ $# -ge 1 ] && [ $# -le 3 ] || { err "usage: trunk-add <dev> [<peer MAC>|-] [<vid>[,<vid>...]|all]"; exit 2; }
 	lock || exit 1; cmd_trunk_add "$@"; r=$?; unlock; exit $r ;;
 trunk-del) [ $# = 1 ] || { err "usage: trunk-del <dev>"; exit 2; }
 	lock || exit 1; cmd_trunk_del "$@"; r=$?; unlock; exit $r ;;

@@ -59,7 +59,7 @@ mutant "no carry plan line" 's/				print "carry " carryv\[j\] " " cbr\[carryv\[j
 mutant "the -L object's bridge ignored" 's/cbr\[carryv\[j\]\] = (carryv\[j\] in objbr) ? objbr\[carryv\[j\]\] : /cbr[carryv[j]] = /'
 mutant "a VID an SSID already carries gets a carry line too" 's/for (j = 1; j <= ncarry; j++) if (!(carryv\[j\] in tvseen)) {/for (j = 1; j <= ncarry; j++) {/'
 mutant "management never on a carry VLAN" 's/			if (!mgi) for (j = 1; j <= ncarry; j++) if (stmgmt == "" || carryv\[j\] == stmgmt + 0) { mgc = carryv\[j\]; break }/			mgc = 0/'
-mutant "the plan rewrite drops carry lines" 's/	bhtrunk|bhmgmt|carry) echo/	bhtrunk|bhmgmt) echo/'
+mutant "the plan rewrite drops carry lines" 's/	bhtrunk|bhmgmt|carry|staband) echo/	bhtrunk|bhmgmt|staband) echo/'
 mutant "no feature mesh_carry" 's/^	feature mesh_carry 1$/	feature mesh_carry 0/'
 mutant "no feature mesh_bh_carry" 's/^	feature mesh_bh_carry 1$/	feature mesh_bh_carry 0/'
 mutant_l2 "a recorded backhaul member the kernel deleted is trusted (q749)" '/\[RC17.2 q749\] a recorded member/,+2{/\[ -e "\$SYSNET\/\$s" \]/d}'

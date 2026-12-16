@@ -53,9 +53,12 @@
 #
 # Schedules (schedule= of a network or radio in the list): the list is
 # rendered for the current local time (gt-be98-wifi-sched now: only with a
-# synchronised clock, else every schedule counts as on), so a network or
-# radio outside its windows is simply not in the plan; the reload above
-# removes and adds its BSSes. The daemon gt-be98-wifi-sched (started and
+# synchronised clock, else each schedule takes its schedule_default, on by
+# default), so a network or radio outside its windows is simply not in the
+# plan; the reload above removes and adds its BSSes. A network that is its
+# radio's first BSS while another network of the radio runs is PARKED
+# instead (plan park line, park_apply): its BSS alone is stopped (STOP_AP,
+# hostapd patch 0012) and started again (UPDATE_BEACON), never the radio. The daemon gt-be98-wifi-sched (started and
 # stopped with this service, pid /run/gt-be98-wifi-sched.pid) checks at
 # every minute boundary and reloads when the schedule state changed.
 # WIFI_SCHED_TZ (same files): the schedules' POSIX TZ string, empty = UTC.
@@ -81,18 +84,22 @@
 # monitor names its radio: radios <the bit of the radio whose frequency range
 # holds the channel> (iw phy info, "Supported wiphy radios").
 #
-# The AP MLD (Wi-Fi 7 multi-link: a network with mld_ap=1, gt-be98-wifi-gen,
-# plan line "mld"; open-wifi docs/MLO-PROD2-2026-11-24.md 19 and ledger
-# MLD-RADIO-RESTART): mld0 is created before any radio starts (iw phy <phy>
-# interface add mld0 type __ap addr <the 6 GHz link BSSID> radios <the 6 GHz
-# and 5 GHz-high radios>), the radios are added MAP first (6 GHz, then
+# The AP MLDs (Wi-Fi 7 multi-link: each network with mld_ap=1, gt-be98-wifi-gen,
+# one plan line "mld" per MLD, mld0 mld1 ..., at most the generator's MLDMAX;
+# open-wifi docs/MLO-PROD2-2026-11-24.md 19 and ledger MLD-RADIO-RESTART):
+# EVERY planned MLD interface is created before any radio starts (iw phy <phy>
+# interface add mld<k> type __ap addr <its 6 GHz link BSSID> radios <the 6 GHz
+# and 5 GHz-high radios>: the driver provisions the MLD addresses in each
+# radio's core-down window before its first WLC_UP, an MLD made later is
+# refused), all MLDs share the two link radios; the radios are added MAP first (6 GHz, then
 # 2.4 GHz, then 5 GHz-high: hostapd numbers the links in that order), each
-# keyed by its netdev (the radios share one wiphy). Any change of the MLD or
-# of a link radio's config, and a link radio that would be restarted alone
+# keyed by its netdev (the radios share one wiphy). Any change of the MLD set,
+# of an MLD or of a link radio's config, and a link radio that would be restarted alone
 # (a re-added link gets a new link id, which the driver refuses), restarts
 # hostapd WHOLE: the old process is awaited (TERM, up to HOSTAPD_STOP_WAIT
-# = 30 s: with an MLD its exit takes 12-15 s), its MLD control socket and
-# mld0 removed, then started again. Other radios keep the per-radio path.
+# = 30 s: with an MLD its exit takes 12-15 s), its MLD control sockets and
+# every MLD interface removed, then started again. Other radios keep the
+# per-radio path.
 #
 # Driver re-probe (open-wifi radio_rebind, INV-RECOVERY): the driver may
 # remove and re-probe ONE radio after a firmware trap; its netdev comes back
@@ -169,6 +176,12 @@
 # LEDs (led=0|1 of a radio in the list): $STATE/leds lists the radios whose
 # LED is off (WIFI_LEDS_OFF="bcawlN ..."); gt-be98-leds reads it, and is run
 # after every start and reload.
+#
+# TX power (txpower=N of a radio in the list, plan line "txpower <band>
+# <dev> <dBm>"): `iw dev <dev> set txpower limit <N*100>` after every start
+# and reload (open-wifi .set_tx_power: the firmware qtxpower, still clamped
+# by the regulatory limits); $STATE/txpower lists the radios set, and a
+# radio no longer listed goes back to `auto` (the firmware's own target).
 #
 # Station (Wi-Fi uplink, client mode: a station= block of the list): the
 # radio's netdev bcawlN becomes a STATION run by wpa_supplicant (the
@@ -256,6 +269,21 @@
 # 0.0.0.0 query can win the IGMP querier election against the LAN router's and
 # silence it. The repeated network's bridge never queries (the uplink LAN
 # does). gt-be98-netguard keeps the port flags too.
+# Rate limits (network rate_down/rate_up/rate_sta, gt-be98-wifi-gen; plan
+# lines "rate <ifname> <down> <up>" and "ratesta <ifname> <mac> <down> <up>",
+# kbit/s, 0 = none) are set on each BSS netdev once its BSS runs: the
+# download (to the clients) by an HTB root, class 1:1 = the network's cap
+# (10 Gbit/s when it has none), a class per rate_sta under it (flower
+# dst_mac) and the default class 1:ffff, every leaf fq_codel; the upload by
+# an ingress qdisc: per rate_sta a flower src_mac police that drops what
+# exceeds and lets the rest CONTINUE to the network's police (prio 2, every
+# frame). The open driver offers no frame of a netdev with an ingress hook
+# to the Runner (open-wifi ATF-RATE), and the Runner's download comes back
+# through the root qdisc, so offloaded flows are limited too. What this
+# service set is recorded in $STATE/rate/<ifname> (the plan lines); a
+# netdev whose record matches and whose qdiscs are still there is left
+# alone, one hostapd re-created (qdiscs gone) or whose lines changed is
+# set again, and a netdev no longer listed is cleared. Stop clears them all.
 # Firmware: /lib/firmware/brcm/bca (gt-be98-vendor-firmware).
 # shellcheck disable=SC2034 # read by openrc-run
 description="Open Wi-Fi driver + hostapd (optional)"
@@ -274,6 +302,7 @@ WIFI_STEER=${GT_BE98_WIFI_STEER:-/usr/sbin/gt-be98-wifi-steer}
 WIFI_RFSCAN=${GT_BE98_WIFI_RFSCAN:-/usr/sbin/gt-be98-rfscan}
 WIFI_L2=${GT_BE98_L2:-/usr/sbin/gt-be98-l2}
 WIFI_MESH=${GT_BE98_WIFI_MESH:-/usr/sbin/gt-be98-mesh}
+TC=${GT_BE98_TC:-tc}
 # the network objects (the web UI's list): the bridges of the SSIDs' networks
 NETWORKS_FILE=${GT_BE98_NETWORKS:-/etc/gt-be98-networks.conf}
 # after a reload the wired LAN's VLAN jacks re-resolve their networks (a
@@ -310,7 +339,18 @@ wifi_loaded() { grep -q '^bca_pcie_ipc ' /proc/modules; }
 # line reloads the module (start: unloaded first; reload: stop + start).
 KO_SINGLE=${GT_BE98_WIFI_KO_SINGLE:-/usr/lib/gt-be98-open-wifi/bca_pcie_ipc-single.ko}
 SYSMOD=${GT_BE98_SYSMODULE:-/sys/module}
-ko_mlo_wanted() { grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null; }
+# [KO-LIST-PATH] the network list's path BEFORE apply_hostapd's ap_override has run: start and reload
+# decide the module build (ko_mismatch / ko_for_list) and the MLO member set (mlo_members_want) first,
+# when WIFI_NETWORKS is still unset in a fresh service run (the web UI writes it to the -ap file only);
+# reading "${WIFI_NETWORKS:-/dev/null}" there kept the single-radio build loaded for an AP MLD (q623/q624:
+# "MLD: bcawl2 (phy1) and bcawl1 (phy3) are not on one wiphy", every radio refused).
+WIFI_AP_CONF=${GT_BE98_WIFI_AP_CONF:-/etc/conf.d/gt-be98-wifi-ap}
+wifi_networks_path() {
+	local n=${WIFI_NETWORKS:-}
+	[ -n "$n" ] || n=$(sed -n 's/^WIFI_NETWORKS="\{0,1\}\([A-Za-z0-9/_.-]*\)"\{0,1\}$/\1/p' "$WIFI_AP_CONF" 2>/dev/null | tail -n1)
+	echo "$n"
+}
+ko_mlo_wanted() { local n; n=$(wifi_networks_path); [ -n "$n" ] && grep -Eq '^[[:space:]]*mld_ap=1[[:space:]]*$' "$n" 2>/dev/null; }
 # the module file the list wants ("" = modprobe, the image's own build)
 ko_for_list() {
 	if bench_sta_mlo; then echo "$WIFI_BENCH_STA_MLO"; return 0; fi
@@ -326,26 +366,40 @@ bench_sta_mlo() {
 	ewarn "WIFI_BENCH_STA_MLO $WIFI_BENCH_STA_MLO: no such file (the bench station-MLO module): ignored"
 	return 1
 }
+# [KO-IDENT] is the loaded bca_pcie_ipc the module file $1? 0 yes, 1 no, 2 unknown. By its GNU build id: the
+# loaded module's note (sysfs notes) is found among the file's bytes. NOT srcversion: this kernel has no
+# MODULE_SRCVERSION_ALL and the driver no MODULE_VERSION, so both srcversions read empty and ko_mismatch
+# never fired on the box (q626: an AP MLD added on the single-radio build, "not on one wiphy", every radio
+# refused; only an mld_2g change reloaded the module). srcversion stays as the fallback when no note is readable.
+ko_loaded_is() {
+	local n=$SYSMOD/bca_pcie_ipc/notes/.note.gnu.build-id h have want
+	[ -f "$1" ] || return 2
+	if [ -r "$n" ]; then
+		h=$(od -An -v -tx1 "$n" 2>/dev/null | tr -d ' \n')
+		if [ -n "$h" ]; then od -An -v -tx1 "$1" 2>/dev/null | tr -d ' \n' | grep -q "$h"; return; fi
+	fi
+	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
+	want=$(modinfo -F srcversion "$1" 2>/dev/null)
+	[ -n "$have" ] && [ -n "$want" ] || return 2
+	[ "$have" = "$want" ]
+}
 # 0 = the loaded module is not the build the list wants (an MLO image only)
 ko_mismatch() {
-	local have single
+	local s
 	if bench_sta_mlo; then
 		wifi_loaded || return 1
-		have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
-		single=$(modinfo -F srcversion "$WIFI_BENCH_STA_MLO" 2>/dev/null)
-		[ -n "$have" ] && [ -n "$single" ] && [ "$have" != "$single" ]
+		ko_loaded_is "$WIFI_BENCH_STA_MLO"; [ $? = 1 ]
 		return
 	fi
 	[ -z "${WIFI_KO:-}" ] && [ -f "$KO_SINGLE" ] && wifi_loaded || return 1
-	have=$(cat "$SYSMOD/bca_pcie_ipc/srcversion" 2>/dev/null)
-	single=$(modinfo -F srcversion "$KO_SINGLE" 2>/dev/null)
-	[ -n "$have" ] && [ -n "$single" ] || return 1
-	if ko_mlo_wanted; then [ "$have" = "$single" ]; else [ "$have" != "$single" ]; fi
+	ko_loaded_is "$KO_SINGLE"; s=$?
+	[ $s = 2 ] && return 1
+	if ko_mlo_wanted; then [ $s = 0 ]; else [ $s = 1 ]; fi
 }
 
 # the web UI's settings (parsed, not sourced); WIFI_TRUNK defaults to rnr0
 ap_override() {
-	local f=/etc/conf.d/gt-be98-wifi-ap t
+	local f=$WIFI_AP_CONF t
 	[ -f "$f" ] || return 0
 	HOSTAPD_CONFS=$(sed -n 's/^HOSTAPD_CONFS="\([^"$`\;]*\)"$/\1/p' "$f" | tail -n1)
 	WIFI_BRIDGES=$(sed -n 's/^WIFI_BRIDGES="\([A-Za-z0-9 ]*\)"$/\1/p' "$f" | tail -n1)
@@ -516,6 +570,116 @@ mcast_ports() {
 	return 0
 }
 
+# ---- rate limits (header; plan: rate / ratesta) ----
+
+# the rate/ratesta lines of the plan for BSS netdev $1
+rate_lines() { awk -v i="$1" '($1 == "rate" || $1 == "ratesta") && $2 == i' "$STATE/gen/plan" 2>/dev/null; }
+
+# the BSS netdevs the plan limits, one per line
+rate_ifs() { awk '$1 == "rate" { print $2 }' "$STATE/gen/plan" 2>/dev/null; }
+
+# the police burst of $1 kbit/s, bytes: 50 ms of it, at least 16000
+rate_burst() { local b=$(($1 * 125 / 20)); [ "$b" -lt 16000 ] && b=16000; echo "$b"; }
+
+# remove what rate_set put on $1 (absent qdiscs are not an error)
+rate_clear() {
+	"$TC" qdisc del dev "$1" root > /dev/null 2>&1
+	"$TC" qdisc del dev "$1" ingress > /dev/null 2>&1
+	rm -f "$STATE/rate/$1"
+}
+
+# the qdiscs of netdev $1 that the lines of rate_set ask for are there
+rate_present() {
+	local q
+	q=$("$TC" qdisc show dev "$1" 2> /dev/null) || return 1
+	if awk '$1 == "rate" && $3 > 0 { f = 1 } $1 == "ratesta" && $4 > 0 { f = 1 } END { exit !f }' "$STATE/rate/$1"; then
+		case "$q" in *"qdisc htb 1: root"*) ;; *) return 1 ;; esac
+	fi
+	if awk '$1 == "rate" && $4 > 0 { f = 1 } $1 == "ratesta" && $5 > 0 { f = 1 } END { exit !f }' "$STATE/rate/$1"; then
+		case "$q" in *"qdisc ingress ffff:"*) ;; *) return 1 ;; esac
+	fi
+	return 0
+}
+
+# set the limits of lines file $2 on netdev $1; 1 when a tc command failed
+rate_set() {
+	local i=$1 f=$2 cap d u n=16 c t m sd su rc=0
+	read -r t _ d u < "$f"
+	if [ "$d" -gt 0 ] || awk '$1 == "ratesta" && $4 > 0 { f = 1 } END { exit !f }' "$f"; then
+		cap=$d; [ "$cap" -gt 0 ] || cap=10000000
+		"$TC" qdisc replace dev "$i" root handle 1: htb default ffff || rc=1
+		"$TC" class add dev "$i" parent 1: classid 1:1 htb rate "${cap}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
+		"$TC" class add dev "$i" parent 1:1 classid 1:ffff htb rate "${cap}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
+		"$TC" qdisc add dev "$i" parent 1:ffff fq_codel || rc=1
+		while read -r t _ m sd su; do
+			[ "$t" = ratesta ] && [ "$sd" -gt 0 ] || continue
+			[ "$sd" -gt "$cap" ] && sd=$cap
+			n=$((n + 1)); c=$(printf '%x' "$n")
+			"$TC" class add dev "$i" parent 1:1 classid "1:$c" htb rate "${sd}kbit" ceil "${sd}kbit" quantum 1514 || rc=1
+			"$TC" qdisc add dev "$i" parent "1:$c" fq_codel || rc=1
+			"$TC" filter add dev "$i" parent 1: protocol all prio 1 flower dst_mac "$m" classid "1:$c" || rc=1
+		done < "$f"
+	fi
+	if [ "$u" -gt 0 ] || awk '$1 == "ratesta" && $5 > 0 { f = 1 } END { exit !f }' "$f"; then
+		"$TC" qdisc add dev "$i" ingress || rc=1
+		while read -r t _ m sd su; do
+			[ "$t" = ratesta ] && [ "$su" -gt 0 ] || continue
+			"$TC" filter add dev "$i" parent ffff: protocol all prio 1 flower src_mac "$m" \
+				action police rate "${su}kbit" burst "$(rate_burst "$su")" conform-exceed drop/continue || rc=1
+		done < "$f"
+		if [ "$u" -gt 0 ]; then
+			"$TC" filter add dev "$i" parent ffff: protocol all prio 2 flower \
+				action police rate "${u}kbit" burst "$(rate_burst "$u")" conform-exceed drop/ok || rc=1
+		fi
+	fi
+	return $rc
+}
+
+# make the BSS netdevs' limits what the plan says (header); 1 when one failed
+rate_apply() {
+	local i rc=0
+	mkdir -p "$STATE/rate"
+	for i in "$STATE"/rate/*; do
+		[ -f "$i" ] || continue
+		i=${i##*/}
+		case " $(rate_ifs | tr '\n' ' ') " in *" $i "*) continue ;; esac
+		if [ -e "$SYSNET/$i" ]; then
+			ebegin "Rate limits off on $i"
+			rate_clear "$i"
+			eend 0
+		fi
+		rm -f "$STATE/rate/$i"
+	done
+	for i in $(rate_ifs); do
+		[ -e "$SYSNET/$i" ] || { rm -f "$STATE/rate/$i"; continue; }
+		rate_lines "$i" > "$STATE/rate/.$i"
+		if cmp -s "$STATE/rate/.$i" "$STATE/rate/$i" && rate_present "$i"; then
+			rm -f "$STATE/rate/.$i"; continue
+		fi
+		rate_clear "$i"
+		ebegin "Rate limits on $i ($(awk '$1 == "rate" { printf "down %s up %s kbit/s", $3, $4 } $1 == "ratesta" { n++ } END { if (n) printf ", %d client(s)", n }' "$STATE/rate/.$i"))"
+		if rate_set "$i" "$STATE/rate/.$i"; then
+			mv -f "$STATE/rate/.$i" "$STATE/rate/$i"; eend 0
+		else
+			# half-set limits are worse than none: cleared, retried on the next apply
+			rate_clear "$i"; rm -f "$STATE/rate/.$i"; eend 1 "tc refused a rate limit on $i (sch_htb/sch_ingress/cls_flower/act_police?)"; rc=1
+		fi
+	done
+	return $rc
+}
+
+# every limit this service set (stop)
+rate_stop() {
+	local i
+	for i in "$STATE"/rate/*; do
+		[ -f "$i" ] || continue
+		i=${i##*/}
+		[ -e "$SYSNET/$i" ] && rate_clear "$i"
+		rm -f "$STATE/rate/$i"
+	done
+	return 0
+}
+
 # create (or adopt an existing) bridge $1: no STP, forward_delay 0, up;
 # $2 = its multicast querier (mcast_bridge), default 0
 br_create() {
@@ -571,9 +735,11 @@ net_up() {
 	grep -qx "$1" "$STATE/l2nets" 2>/dev/null || echo "$1" >> "$STATE/l2nets"
 }
 
-# [L2-VLAN-MOVE] held bridges no longer listed whose VLAN a listed bridge wants: let go first
+# [L2-VLAN-MOVE] the held bridges WIFI_BRIDGES no longer lists whose VLAN a
+# listed bridge wants: let go (before the new ones' net_up)
 net_yield() {
 	local b n v ov
+	# shellcheck disable=SC2013 # one validated name per line
 	for b in $(cat "$STATE/l2nets" 2>/dev/null); do
 		case " ${WIFI_BRIDGES:-} " in *" $b "*) continue ;; esac
 		ov=$("$WIFI_L2" vid "$b" 2>/dev/null) || continue
@@ -617,8 +783,8 @@ conf_check() {
 	for v in $(sed -nE 's/^(interface|bss)=/\1:/p' "$c"); do
 		case "$v" in
 		interface:bcawl[0-9]*|bss:bcawl[0-9]*) ;;
-		# the AP MLD's link (gt-be98-wifi-gen mld_ap=1): a later BSS of a link radio, never its first
-		bss:mld0) ;;
+		# an AP MLD's link (gt-be98-wifi-gen mld_ap=1, mld0 mld1 ...): a later BSS of a link radio, never its first
+		bss:mld[0-9]) ;;
 		*) eerror "$c: ${v#*:} is not a Wi-Fi netdev (bcawl*)"; return 1 ;;
 		esac
 	done
@@ -998,8 +1164,7 @@ prev_restorable() {
 	# back with the plan's own MLD, both links from their previous settings
 	m=$(mld_want)
 	if [ -n "$m" ] && mld_radio "$d"; then
-		set -- $m
-		for o in "$3" "$4"; do
+		for o in $(mld_devs "$m"); do
 			[ -f "$STATE/good/$o/unit" ] && [ "$(cat "$STATE/good/$o/mld" 2>/dev/null)" = "$m" ] || return 1
 		done
 		PREV_LINK=1
@@ -1364,7 +1529,7 @@ gen_networks() {
 	# the schedules are read at the current local time, if it can be trusted
 	if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
 		now=$("$WIFI_SCHED" now 2>/dev/null) ||
-			ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, every scheduled network and radio runs"
+			ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
 	fi
 	macs=$(radio_macs)
 	wifi_max_bss
@@ -1389,7 +1554,7 @@ gen_networks() {
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
-		-L "$NETWORKS_FILE" $cc -S ${mz:+-Z "$mz"} ${ex:+-E "$ex"} $sm ||
+		-L "$NETWORKS_FILE" $cc -S -G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" ${mz:+-Z "$mz"} ${ex:+-E "$ex"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run
@@ -1526,6 +1691,36 @@ write_leds() {
 
 leds_apply() { [ -x /usr/sbin/gt-be98-leds ] && /usr/sbin/gt-be98-leds apply > /dev/null 2>&1; }
 
+# the TX power ceilings of the plan (txpower=N); a radio set before and no
+# longer listed goes back to auto
+txp_apply() {
+	local t b d v rc=0
+	mkdir -p "$STATE"
+	: > "$STATE/txpower.new"
+	while read -r t b d v; do
+		[ "$t" = txpower ] || continue
+		case "$d" in bcawl[0-9]) ;; *) continue ;; esac
+		case "$v" in ''|*[!0-9]*) continue ;; esac
+		if iw dev "$d" set txpower limit "$((v * 100))"; then
+			einfo "TX power $d ($b): at most $v dBm"
+			echo "$d" >> "$STATE/txpower.new"
+		else
+			eerror "TX power $d ($b): set $v dBm failed"
+			rc=1
+		fi
+	done <<-EOF
+	$(awk '$1 == "txpower"' "$STATE/gen/plan" 2>/dev/null)
+	EOF
+	# shellcheck disable=SC2013 # one validated name per line
+	for d in $(cat "$STATE/txpower" 2>/dev/null); do
+		case "$d" in bcawl[0-9]) ;; *) continue ;; esac
+		grep -qx "$d" "$STATE/txpower.new" && continue
+		iw dev "$d" set txpower auto && einfo "TX power $d: auto"
+	done
+	mv -f "$STATE/txpower.new" "$STATE/txpower"
+	return $rc
+}
+
 # the effective L2 settings, for gt-be98-netguard
 write_l2() {
 	local vl is ib
@@ -1568,6 +1763,8 @@ stop_legacy() {
 # ---- the station (uplink) of a radio (plan: station <band> <dev> <conf> <sum> <first>) ----
 
 sta_plan() { awk '$1 == "station" { print $2, $3, $4, $5, $6 }' "$STATE/gen/plan" 2>/dev/null; }
+# station $1 joins 4-address (plan: repeater <dev> 4addr|multiap <bridge>)
+sta_rep_mode() { awk -v d="$1" '$1 == "repeater" && $2 == d && ($3 == "4addr" || $3 == "multiap") { f = 1 } END { exit !f }' "$STATE/gen/plan" 2>/dev/null; }
 
 # the band the client Wi-Fi runs on (generator -Y): the one gt-be98-wifi-sta's
 # band step chose ($STATE/sta-band), while the plan has a band order
@@ -1658,6 +1855,19 @@ sta_prepare() {
 			vif_add "$d" "$f" || { rc=1; continue; }
 			new=restart	# an AP interface appeared under a running station
 		fi
+		# [lane wps-sta 12-08] a 4-address / Multi-AP station joins in the radio's
+		# core-down window: the firmware takes its 4-address link (dwds) and
+		# Multi-AP role (map, map_profile) only there, and a BEACONING AP of
+		# the radio closes it (open-wifi MESH-BACKHAUL-DRIVER.md 6: "NOT
+		# applied"). So on a radio whose APs run (a single-radio leaf such as
+		# the RT-BE86U, or a GT-BE98 leaf with fronthaul on the backhaul
+		# radio), a station that is about to (re)join takes them down first;
+		# the AP phase brings them back after the join (stations before APs)
+		if [ -f "$STATE/applied/$d" ] && sta_rep_mode "$d" &&
+			{ [ "$new" = restart ] || "$WIFI_STA" joins "$d" "$c" "$s" > /dev/null 2>&1; }; then
+			ewarn "station $d: a 4-address join while the radio's APs beacon would miss its core-down window: hostapd leaves the radio until the station has joined"
+			unit_remove "$d"
+		fi
 		if "$WIFI_STA" up "$d" "$c" "$s" $new; then id_record "$d"; else rc=1; fi
 		fr1=$("$WIFI_STA" freq "$d" 2>/dev/null)
 		[ "$fr0" = "$fr1" ] || [ $rc != 0 ] || rc=2
@@ -1718,31 +1928,46 @@ sta_mon_apply() {
 # band disabled, or left without a network). gt-be98-wifi-gen refuses a monitor
 # on a member there (a monitor needs its radio's netdev down). The 2.4 GHz
 # radio bcawl3 is no member (open-wifi MLO-TWO-MEMBERS, MLO-PROD2 23): its
-# netdev follows its config like any plain radio.
+# netdev follows its config like any plain radio, except on a load whose
+# group has it as its third member (MLO-3LINK-2G4, $STATE/mlo.members 3).
+member_up() {	# $1: the netdev of a member radio
+	[ -e "$SYSNET/$1" ] || return 0
+	[ $(( $(cat "$SYSNET/$1/flags" 2>/dev/null || echo 0) & 1 )) = 1 ] && return 0
+	ip link set dev "$1" up 2>/dev/null && einfo "$1: up (an MLO group member with no BSS, MLO-PROD2 20)" ||
+		ewarn "$1: up failed (an MLO group member down keeps the other members from serving)"
+}
 members_up() {
 	local d p5 p6
 	p5=$(cat "$SYSNET/bcawl1/phy80211/name" 2>/dev/null)
 	p6=$(cat "$SYSNET/bcawl2/phy80211/name" 2>/dev/null)
 	[ -n "$p5" ] && [ "$p5" = "$p6" ] || return 0
 	for d in bcawl2 bcawl1; do
-		[ -e "$SYSNET/$d" ] || continue
-		[ $(( $(cat "$SYSNET/$d/flags" 2>/dev/null || echo 0) & 1 )) = 1 ] && continue
-		ip link set dev "$d" up 2>/dev/null && einfo "$d: up (an MLO group member with no BSS, MLO-PROD2 20)" ||
-			ewarn "$d: up failed (an MLO group member down keeps the other members from serving)"
+		member_up "$d"
 	done
+	# [MLO-3LINK-2G4] the 2.4 GHz radio on a load whose group has it
+	[ "$(cat "$STATE/mlo.members" 2>/dev/null)" = 3 ] && member_up bcawl3
 	return 0
 }
 
-# ---- the AP MLD (gt-be98-wifi-gen mld_ap=1; open-wifi ledger MLD-RADIO-RESTART,
+# ---- the AP MLDs (gt-be98-wifi-gen mld_ap=1; open-wifi ledger MLD-RADIO-RESTART,
 # design note MLO-PROD2 19) ----
-# the plan's MLD: "<ifname> <address> <6 GHz link dev> <5 GHz-high link dev> <network>" ("" = none)
-mld_want() { awk '$1 == "mld" { print $2, $3, $4, $5, $6; exit }' "$STATE/gen/plan" 2>/dev/null; }
-# is radio netdev $1 a link radio of the planned (or applied) MLD?
+# the plan's MLDs, one line each, mld0 first: "<ifname> <address> <6 GHz link
+# dev> <5 GHz-high link dev> <network> [<2.4 GHz link dev>]" ("" = none; the
+# 2.4 GHz link with mld_2g=1 on a 3-member load, MLO-3LINK-2G4)
+mld_want() { awk '$1 == "mld" { print $2, $3, $4, $5, $6 ($7 != "" ? " " $7 : "") }' "$STATE/gen/plan" 2>/dev/null; }
+# the link radios of the MLD lines $1, each once, the 6 GHz (MAP) one first, then
+# the 5 GHz-high one, then a 2.4 GHz link (every MLD has the generator's 6g and 5gh)
+mld_devs() { printf '%s\n' "$1" | awk 'NF >= 4 { if (!s[$3]++) printf "%s ", $3; if (!s[$4]++) printf "%s ", $4 } NF >= 6 { d2[++n] = $6 } END { for (i = 1; i <= n; i++) if (!s[d2[i]]++) printf "%s ", d2[i] }'; }
+# is radio netdev $1 a link radio of the planned (or applied) MLDs?
 mld_radio() {
 	local m
 	m=$(mld_want); [ -n "$m" ] || m=$(cat "$STATE/mld" 2>/dev/null)
-	set -- "$1" $m
-	[ -n "${4:-}" ] && { [ "$1" = "$4" ] || [ "$1" = "$5" ]; }
+	[ -n "$1" ] && in_list " $(mld_devs "$m") " "$1"
+}
+# 0 = a planned MLD interface does not exist (1: none missing, or none planned)
+mld_missing() {
+	local ifn rest
+	mld_want | { while read -r ifn rest; do [ -e "$SYSNET/$ifn" ] || exit 0; done; exit 1; }
 }
 # the index of the radio of wiphy $1 whose frequency range holds MHz $2
 # (iw phy info, "Supported wiphy radios"); empty on a single-radio wiphy
@@ -1753,34 +1978,93 @@ wiphy_radio_of() {
 		r && /\* Idx [0-9]+:/ { i = $3; sub(/:/, "", i); next }
 		r && /Frequency Range:/ { if ($3 + 0 <= f + 0 && f + 0 <= $6 + 0) { print i; exit } }'
 }
-# the radio mask of the MLD: the radios of its 6 GHz and 5 GHz-high links
+# the radio mask of the MLD: the radios of its 6 GHz and 5 GHz-high links, and
+# with $2 = 1 its 2.4 GHz link (MLO-3LINK-2G4)
 mld_mask() {
-	local phy=$1 r6 r5
+	local phy=$1 r6 r5 r2 m
 	r6=$(wiphy_radio_of "$phy" 6135); r5=$(wiphy_radio_of "$phy" 5500)
 	[ -n "$r6" ] && [ -n "$r5" ] && [ "$r6" != "$r5" ] || return 1
-	printf '0x%x\n' $(((1 << r6) | (1 << r5)))
+	m=$(((1 << r6) | (1 << r5)))
+	if [ "${2:-0}" = 1 ]; then
+		r2=$(wiphy_radio_of "$phy" 2437)
+		[ -n "$r2" ] && [ "$r2" != "$r6" ] && [ "$r2" != "$r5" ] || return 1
+		m=$((m | (1 << r2)))
+	fi
+	printf '0x%x\n' "$m"
 }
-# create the MLD interface (before any member radio starts: the driver writes
-# the firmware's MLD address table in the radios' core-down window)
+# create EVERY planned MLD interface, mld0 first (before any member radio
+# starts: the driver writes the firmware's MLD address table in the radios'
+# core-down window, and refuses an MLD made after a link radio's first
+# WLC_UP); $STATE/mld records those made (mld_down removes them)
 mld_create() {
-	local ifn a d6 d5 nid phy p5 mask
-	read -r ifn a d6 d5 nid <<-EOF
+	local ifn a d6 d5 nid d2 phy p5 p2 mask rc=0 made=''
+	while read -r ifn a d6 d5 nid d2; do
+		[ -n "$ifn" ] || continue
+		case "$ifn" in mld[0-9]) ;; *) eerror "MLD interface '$ifn' refused (mld0..mld9 only)"; rc=1; continue ;; esac
+		phy=$(radio_phy "$d6") && p5=$(radio_phy "$d5") || { rc=1; continue; }
+		[ "$phy" = "$p5" ] || { eerror "MLD: $d6 ($phy) and $d5 ($p5) are not on one wiphy: not the MLO build of the Wi-Fi driver"; rc=1; continue; }
+		if [ -n "$d2" ]; then
+			p2=$(radio_phy "$d2") || { rc=1; continue; }
+			[ "$phy" = "$p2" ] || { eerror "MLD: $d2 ($p2) is not on $phy: the 2.4 GHz link needs the 3-member MLO load (MLO-3LINK-2G4)"; rc=1; continue; }
+		fi
+		mask=$(mld_mask "$phy" "$([ -n "$d2" ] && echo 1 || echo 0)") || { eerror "MLD: no 6 GHz / 5 GHz-high${d2:+ / 2.4 GHz} radio in wiphy $phy's radio list (iw phy $phy info)"; rc=1; continue; }
+		[ -e "$SYSNET/$ifn" ] && { iw dev "$ifn" del 2>/dev/null || :; }
+		ebegin "Creating the AP MLD $ifn ($a, radios $mask on $phy)"
+		iw phy "$phy" interface add "$ifn" type __ap addr "$a" radios "$mask"
+		eend $? || { rc=1; continue; }
+		made="$made$ifn $a $d6 $d5 $nid${d2:+ $d2}
+"
+		# [MLO-STALE-MLD-DELETE-TRAP] the firmware holds this MLD's tables until
+		# the module reloads: recorded for the load (cleared when it reloads)
+		grep -qx "$a" "$STATE/mld.load" 2>/dev/null || echo "$a" >> "$STATE/mld.load"
+	done <<-EOF
 	$(mld_want)
 	EOF
-	[ -n "$ifn" ] || return 0
-	case "$ifn" in mld0) ;; *) eerror "MLD interface '$ifn' refused (mld0 only)"; return 1 ;; esac
-	phy=$(radio_phy "$d6") || return 1
-	p5=$(radio_phy "$d5") || return 1
-	[ "$phy" = "$p5" ] || { eerror "MLD: $d6 ($phy) and $d5 ($p5) are not on one wiphy: not the MLO build of the Wi-Fi driver"; return 1; }
-	mask=$(mld_mask "$phy") || { eerror "MLD: no 6 GHz / 5 GHz-high radio in wiphy $phy's radio list (iw phy $phy info)"; return 1; }
-	[ -e "$SYSNET/$ifn" ] && { iw dev "$ifn" del 2>/dev/null || :; }
-	ebegin "Creating the AP MLD $ifn ($a, radios $mask on $phy)"
-	iw phy "$phy" interface add "$ifn" type __ap addr "$a" radios "$mask"
-	eend $? || return 1
-	echo "$ifn $a $d6 $d5 $nid" > "$STATE/mld"
-	# [MLO-STALE-MLD-DELETE-TRAP] the firmware holds this MLD's tables until
-	# the module reloads: recorded for the load (cleared when it reloads)
-	grep -qx "$a" "$STATE/mld.load" 2>/dev/null || echo "$a" >> "$STATE/mld.load"
+	if [ -n "$made" ]; then printf '%s' "$made" > "$STATE/mld"; else rm -f "$STATE/mld"; fi
+	return $rc
+}
+# [MLO-3LINK-2G4] (open-wifi docs/MLO-3LINK-2G4-2026-12-08.md): the firmware
+# MLO group's members are fixed per module load (MLO-RE-FIRMWARE 34.4), so a
+# 2.4 GHz MLD link (gt-be98-wifi-gen mld_2g=1) needs the module loaded with
+# the 2.4 GHz radio as a member. The driver reads stock's own record
+# wl_mlo_config from the optional firmware file MLO_MEMBERS_FILE at load
+# (no module parameter); without it the group is 6 GHz + 5 GHz-high.
+MLO_MEMBERS_FILE=${MLO_MEMBERS_FILE:-/lib/firmware/brcm/bca/GT-BE98-mlo.txt}
+# the member count the network list asks for: 3 when a network has both
+# mld_ap=1 and mld_2g=1, else 2. Textual (the generator needs the loaded
+# radios, so it cannot run before the load): a network the generator then
+# refuses leaves a 3-member load with no 2.4 GHz link (warned by it, -G)
+mlo_members_want() {
+	local n; n=$(wifi_networks_path)	# [KO-LIST-PATH]
+	[ -n "$n" ] && [ -f "$n" ] || { echo 2; return; }
+	awk '
+		function flush() { if (inn && ma && m2) f = 1 }
+		{ sub(/\r$/, ""); k = $0; sub(/=.*/, "", k); gsub(/[ \t]/, "", k); v = $0; sub(/^[^=]*=/, "", v); gsub(/[ \t]/, "", v) }
+		k == "network" || k == "radio" || k == "station" || k == "backhaul" { flush(); inn = (k == "network"); ma = 0; m2 = 0; next }
+		inn && k == "mld_ap" { ma = (v == "1") }
+		inn && k == "mld_2g" { m2 = (v == "1") }
+		END { flush(); print (f ? 3 : 2) }' "$n"
+}
+# before a module load: the driver's member file for the wanted set, and the
+# record of what this load runs with ($STATE/mlo.members)
+mlo_members_prepare() {
+	local w
+	w=$(mlo_members_want)
+	mkdir -p "$STATE"
+	if [ "$w" = 3 ]; then
+		mkdir -p "${MLO_MEMBERS_FILE%/*}" && printf 'wl_mlo_config=-1 1 0 2\n' > "$MLO_MEMBERS_FILE" ||
+			{ ewarn "MLO: $MLO_MEMBERS_FILE not written: the 2.4 GHz radio stays out of the MLO group"; w=2; }
+		[ "$w" = 3 ] && einfo "MLO: the 2.4 GHz radio joins the MLO group for this load (mld_2g=1)"
+	else
+		rm -f "$MLO_MEMBERS_FILE"
+	fi
+	echo "$w" > "$STATE/mlo.members"
+}
+# 0 = the loaded module's member set differs from the one the list asks for
+# (a module loaded without this service's record ran without the file: 2)
+mlo_members_stale() {
+	wifi_loaded || return 1
+	[ "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" != "$(mlo_members_want)" ]
 }
 # [MLO-STALE-MLD-DELETE-TRAP] (open-wifi ledger, product c2898ec7; q512): after
 # the last AP MLD of a module load is deleted the firmware keeps its bsscfg
@@ -1796,39 +2080,41 @@ mld_stale() {
 	( gen_networks ) > /dev/null 2>&1
 	[ -z "$(mld_want)" ]
 }
-# after hostapd is gone: its MLD control socket and the MLD interface
+# after hostapd is gone: the MLD control sockets and interfaces of every
+# recorded MLD
 mld_down() {
-	local ifn
-	ifn=$(awk '{ print $1; exit }' "$STATE/mld" 2>/dev/null)
-	[ -n "$ifn" ] || return 0
-	case "$ifn" in mld0) ;; *) return 0 ;; esac
-	rm -f "${HOSTAPD_CTRL:-$RUNDIR/hostapd}/$ifn" "${HOSTAPD_CTRL:-$RUNDIR/hostapd}/${ifn}_link"*
-	if [ -e "$SYSNET/$ifn" ]; then iw dev "$ifn" del 2>/dev/null || ewarn "MLD: $ifn not deleted"; fi
+	local ifn rest
+	[ -f "$STATE/mld" ] || return 0
+	while read -r ifn rest; do
+		case "$ifn" in mld[0-9]) ;; *) continue ;; esac
+		rm -f "${HOSTAPD_CTRL:-$RUNDIR/hostapd}/$ifn" "${HOSTAPD_CTRL:-$RUNDIR/hostapd}/${ifn}_link"*
+		if [ -e "$SYSNET/$ifn" ]; then iw dev "$ifn" del 2>/dev/null || ewarn "MLD: $ifn not deleted"; fi
+	done < "$STATE/mld"
 	rm -f "$STATE/mld" "$STATE/mld.applied"
 }
-# what the MLD depends on: its plan line and its link radios' units
+# what the MLDs depend on: the plan's MLD set (every line) and the link radios' units
 mld_sum() {
-	local m
+	local m d
 	m=$(mld_want); [ -n "$m" ] || return 0
-	set -- $m
-	{ echo "$m"; cat "$STATE/want/$3" "$STATE/want/$4" 2>/dev/null; } | sha256sum | cut -d' ' -f1
+	{ echo "$m"; for d in $(mld_devs "$m"); do cat "$STATE/want/$d" 2>/dev/null; done; } | sha256sum | cut -d' ' -f1
 }
-# the other link radio of the planned AP MLD than $1
+# the other link radio of the planned AP MLDs than $1
 mld_links_other() {
-	local m
-	m=$(mld_want)
-	set -- "$1" $m
-	if [ "$1" = "$4" ]; then echo "$5"; else echo "$4"; fi
+	set -- "$1" $(mld_devs "$(mld_want)")
+	if [ "$1" = "$2" ]; then echo "$3"; else echo "$2"; fi
 }
 # the order the radios are added in: the MAP (6 GHz link) radio first, then
 # the 2.4 GHz member, then the 5 GHz-high link (hostapd numbers the MLD
-# links in parse order; MLO-PROD2 19 rule 1), then the others
+# links in parse order; MLO-PROD2 19 rule 1), then the others. With a 2.4
+# GHz LINK (MLO-3LINK-2G4: the plan's 7th mld field) 6g, 5gh, 2g: the link ids
+# must be the radios' mlo_units 0/1/2 (MLD-LINKID-REFUSED otherwise)
 mld_order() {
-	local m d6 d5 d2 first='' d
+	local m d6 d5 d2 order first='' d
 	m=$(mld_want); [ -n "$m" ] || { echo "$1"; return; }
-	set -- "$1" $m
-	d6=$4; d5=$5; d2=$(awk '$1 == "radio" && $2 == "2g" { print $3; exit }' "$STATE/gen/plan" 2>/dev/null)
-	for d in $d6 $d2 $d5; do in_list " $1 " "$d" && first="$first $d"; done
+	set -- "$1" $(mld_devs "$m")
+	d6=$2; d5=$3; d2=$(awk '$1 == "radio" && $2 == "2g" { print $3; exit }' "$STATE/gen/plan" 2>/dev/null)
+	if [ -n "${4:-}" ]; then order="$d6 $d5 $4"; else order="$d6 $d2 $d5"; fi
+	for d in $order; do in_list " $1 " "$d" && first="$first $d"; done
 	for d in $1; do in_list " $first " "$d" || first="$first $d"; done
 	echo "$first"
 }
@@ -1865,7 +2151,10 @@ apply_hostapd() {
 	fi
 	vlan_prune "$subs"
 	subs=
-	# [L2-VLAN-MOVE] the old bridge of a VLAN that moves lets go first
+	# [L2-VLAN-MOVE] a VLAN moving to another bridge (a mesh leaf's carry=
+	# bridge brwifi<200000+V> yielding to the bridge of a network that now
+	# has V, or back): the old bridge lets go FIRST, else gt-be98-l2 refuses
+	# the new one (one bridge per VLAN of a trunk) until a restart
 	net_yield
 	# bridges and their trunk VLANs first: hostapd must find them
 	for b in ${WIFI_BRIDGES:-}; do
@@ -1946,20 +2235,22 @@ apply_hostapd() {
 		"$WIFI_STA" route || rc=1
 		sta_mon_apply
 		mon_apply || rc=1
+		txp_apply || rc=1
 		members_up
 		ids_prune "$(ids_want "")"
 		mesh_apply || rc=1
 		return $rc
 	fi
-	# [MLD-RADIO-RESTART] an AP MLD that appeared, went away or changed (its
-	# plan line or a link radio's unit), or lost its interface: hostapd is
-	# restarted whole, the old process awaited (hap_daemon_stop)
+	# [MLD-RADIO-RESTART] an AP MLD that appeared, went away or changed (the
+	# plan's MLD lines, i.e. the MLD set, or a link radio's unit), or lost its
+	# interface: hostapd is restarted whole, the old process awaited
+	# (hap_daemon_stop), every MLD made again before the radios
 	# (mld.tried: the MLD last attempted; a link radio that keeps failing is
 	# retried by its own bounded backoff, each due retry one full restart)
 	MLD_FULL_DONE=0 MLD_NEED_FULL=0 MLD_RESTORE=0 PREV_NEW=''
 	m=$(mld_want)
 	if [ -n "$m" ] || [ -f "$STATE/mld" ]; then
-		if [ -z "$m" ] || [ "$(mld_sum)" != "$(cat "$STATE/mld.tried" 2>/dev/null)" ] || [ ! -e "$SYSNET/mld0" ]; then
+		if [ -z "$m" ] || [ "$(mld_sum)" != "$(cat "$STATE/mld.tried" 2>/dev/null)" ] || mld_missing; then
 			hap_running && einfo "the AP MLD or one of its link radios changed: full hostapd restart (MLD-RADIO-RESTART)"
 			hap_daemon_stop
 			MLD_FULL_DONE=1
@@ -1979,8 +2270,8 @@ apply_hostapd() {
 		d=${p##*/}
 		case " $want " in *" $d "*) ;; *) unit_remove "$d" ;; esac
 	done
-	# the AP MLD's interface, before any of its member radios starts
-	if [ -n "$(mld_want)" ] && [ ! -e "$SYSNET/mld0" ]; then mld_create || rc=1; fi
+	# every AP MLD's interface, before any of their member radios starts
+	if mld_missing; then mld_create || rc=1; fi
 	for d in $(mld_order "$want"); do
 		unit_apply "$d" || rc=1
 	done
@@ -2025,14 +2316,15 @@ apply_hostapd() {
 		for d in $(mld_order "$want"); do unit_apply "$d" || rc=1; done
 	fi
 	if [ -n "$(mld_want)" ]; then
-		m=$(mld_want); set -- $m
-		if [ -f "$STATE/applied/$3" ] && [ -f "$STATE/applied/$4" ]; then mld_sum > "$STATE/mld.applied"
+		m=$(mld_devs "$(mld_want)"); set -- $m
+		if [ -f "$STATE/applied/$1" ] && [ -f "$STATE/applied/$2" ]; then mld_sum > "$STATE/mld.applied"
 		else rm -f "$STATE/mld.applied"; rc=1; fi
 	else
 		rm -f "$STATE/mld.applied"
 	fi
 	isolate_ports "$brs"
 	mcast_ports "$brs"
+	rate_apply || rc=1
 	# virtual interfaces, VLANs and bridges no longer listed, now that no BSS
 	# uses them
 	vif_prune "${STA_FIRSTS:-}"
@@ -2047,6 +2339,7 @@ apply_hostapd() {
 	[ ! -x "$WIFI_L2" ] || "$WIFI_L2" sync > /dev/null 2>&1 || ewarn "gt-be98-l2 sync: a bridge's trunk VLAN could not follow its mode"
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1
+	txp_apply || rc=1
 	members_up
 	ids_prune "$(ids_want "$want")"
 	mesh_apply || rc=1
@@ -2132,6 +2425,61 @@ sched_start() {
 	sched_running && return 0
 	start-stop-daemon --start --background --make-pidfile --pidfile "$SCHED_PID" \
 		--exec "$WIFI_SCHED" -- run
+}
+
+# [wifisched] hostapd's control socket of BSS $1
+hap_bss() {
+	local i=$1
+	shift
+	hostapd_cli -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -i "$i" "$@" 2>&1
+}
+
+# [wifisched] THE PARKED ANCHORS (plan: park <band> <dev> <ifname> <id>): a
+# network scheduled off that is its radio's first BSS while another network
+# of the radio runs. Its BSS stops ALONE: every station deauthenticated
+# (hostapd's own kick, the PMF order of the driver), then STOP_AP (hostapd
+# patch 0012: it stays stopped until UPDATE_BEACON). The radio, its other
+# BSSes and their clients are not touched (a REMOVE of a first BSS removes
+# the whole radio). Run after every apply: a radio restarted since starts
+# the BSS again, so a parked BSS is parked again (STOP_AP of a BSS not
+# beaconing answers FAIL: harmless). A BSS that left the park list and still
+# runs is started again (UPDATE_BEACON) and its group key re-installed
+# (REKEY_GTK: the driver's stop_ap set the BSS's wsec to 0; an open BSS
+# answers FAIL, harmless). $STATE/parked: what is parked now.
+park_apply() {
+	local plan="$STATE/gen/plan" want='' was live i m n
+	[ -f "$plan" ] && want=$(awk '$1 == "park" { printf "%s ", $4 }' "$plan")
+	was=$(cat "$STATE/parked" 2>/dev/null)
+	live=$(hap_live)
+	for i in $want; do
+		in_list "$live" "$i" || continue
+		n=0
+		for m in $(hap_bss "$i" list_sta | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'); do
+			hap_bss "$i" deauthenticate "$m" reason=3 > /dev/null
+			n=$((n + 1))
+		done
+		if ! in_list " $was " "$i"; then
+			slog "schedule: BSS $i parked (its network is off; the radio's first BSS: stopped alone, $n client(s) deauthenticated)"
+			einfo "hostapd: BSS $i parked (scheduled off)"
+		fi
+		hap_bss "$i" STOP_AP > /dev/null
+	done
+	for i in $was; do
+		in_list " $want " "$i" && continue
+		in_list "$live" "$i" || continue
+		if [ "$(hap_bss "$i" UPDATE_BEACON | tail -n1)" = OK ]; then
+			hap_bss "$i" REKEY_GTK > /dev/null
+			slog "schedule: BSS $i unparked (its network is on again)"
+			einfo "hostapd: BSS $i started again (schedule)"
+		else
+			# hostapd's park mark is cleared even so: its next beacon
+			# update (any) starts it; reported, never retried in a loop
+			ewarn "hostapd: BSS $i: UPDATE_BEACON failed: it stays stopped until its next beacon update or a restart of its radio"
+			slog "schedule: BSS $i: UPDATE_BEACON failed (still stopped)"
+		fi
+	done
+	mkdir -p "$STATE"
+	echo "$want" > "$STATE/parked"
 }
 
 sched_stop() {
@@ -2294,6 +2642,7 @@ orphans_stop() {
 stop_hostapd() {
 	local d
 	stop_legacy
+	rate_stop
 	hap_daemon_stop
 	mesh_stop
 	# the stations after the APs, then their routing and interfaces
@@ -2313,7 +2662,7 @@ stop_hostapd() {
 }
 
 start() {
-	local k
+	local stale= k
 	svc_lock
 	# what an earlier failed start, or anything else, left running
 	orphans_stop
@@ -2329,16 +2678,22 @@ start() {
 	fi
 	# [MLO-STALE-MLD-DELETE-TRAP] (mld_stale): a module that held an AP MLD
 	# the list no longer has is unloaded first (a stop that kept it loaded)
+	stale=
 	if wifi_loaded && ko_mismatch; then
 		ewarn "the loaded Wi-Fi module is not the build the network list needs (an AP MLD: the MLO build; none: the single-radio build): reloading it"
 		slog "start: reloading the Wi-Fi module: $( ko_mlo_wanted && echo 'the list has an AP MLD (the MLO build)' || echo 'the list has no AP MLD (the single-radio build)')"
-		ebegin "Unloading bca_pcie_ipc"
-		rmmod bca_pcie_ipc
-		eend $?
-		rm -f "$STATE/radio-macs"
+		stale=1
 	elif wifi_loaded && mld_stale; then
 		ewarn "the loaded Wi-Fi module held an AP MLD the network list no longer has: reloading it (MLO-STALE-MLD-DELETE-TRAP)"
 		slog "start: reloading the Wi-Fi module: it held an AP MLD the network list no longer has (MLO-STALE-MLD-DELETE-TRAP)"
+		stale=1
+	# [MLO-3LINK-2G4] a load with another MLO member set than the list asks for (mld_2g)
+	elif wifi_loaded && mlo_members_stale; then
+		ewarn "the loaded Wi-Fi module runs another MLO member set than the network list asks for (mld_2g): reloading it (MLO-3LINK-2G4)"
+		slog "start: reloading the Wi-Fi module: another MLO member set (mld_2g, MLO-3LINK-2G4)"
+		stale=1
+	fi
+	if [ -n "$stale" ]; then
 		ebegin "Unloading bca_pcie_ipc"
 		rmmod bca_pcie_ipc
 		eend $?
@@ -2347,6 +2702,8 @@ start() {
 	if ! wifi_loaded; then
 		# a fresh load: the firmware holds no MLD yet
 		rm -f "$STATE/mld.load"
+		# [MLO-3LINK-2G4] the MLO group's members for this load
+		mlo_members_prepare
 		ebegin "Loading bca_pcie_ipc ${WIFI_ARGS}"
 		# shellcheck disable=SC2086 # WIFI_ARGS: module parameters
 		k=$(ko_for_list)
@@ -2356,8 +2713,10 @@ start() {
 		# [MLO-REBIND-FUTILE] the driver's dead-member messages so far (gt-be98-wifi-reprobe)
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
+	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
+	park_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
 		# run stop, so nothing of it may stay running
@@ -2397,7 +2756,7 @@ start() {
 
 # new settings without reloading the driver: only what changed
 reload() {
-	local rc
+	local rc stale
 	svc_lock
 	# a reload queued behind a stop (or run while one runs): nothing to do,
 	# and it must not start hostapd or a daemon again
@@ -2421,9 +2780,18 @@ reload() {
 		[ -n "$LAN_FOLLOW" ] && $LAN_FOLLOW > /dev/null 2>&1
 		return $rc
 	fi
+	# [MLO-3LINK-2G4] so is a change of the MLO group's members (mld_2g)
+	stale=
 	if mld_stale; then
 		ewarn "the last MLO network is gone: reloading the Wi-Fi module (the firmware keeps the AP MLD's tables until it reloads: MLO-STALE-MLD-DELETE-TRAP)"
 		slog "reload: the last MLO network is gone: reloading the Wi-Fi module (MLO-STALE-MLD-DELETE-TRAP)"
+		stale=1
+	elif mlo_members_stale; then
+		ewarn "the MLO group's members change (mld_2g): reloading the Wi-Fi module (the firmware fixes them per load: MLO-3LINK-2G4)"
+		slog "reload: the MLO group's members change (mld_2g): reloading the Wi-Fi module (MLO-3LINK-2G4)"
+		stale=1
+	fi
+	if [ -n "$stale" ]; then
 		svc_unlock
 		WIFI_UNLOAD_ON_STOP=yes stop
 		start
@@ -2434,6 +2802,7 @@ reload() {
 	fi
 	apply_hostapd
 	rc=$?
+	park_apply
 	sched_start
 	reprobe_start
 	steer_apply	# a kv network added or gone
@@ -2464,7 +2833,7 @@ stop() {
 		rmmod bca_pcie_ipc
 		eend $?
 		rm -f "$STATE/radio-macs"
-		wifi_loaded || rm -f "$STATE/mld.load"
+		wifi_loaded || rm -f "$STATE/mld.load" "$STATE/mlo.members"
 	fi
 	svc_unlock
 }
@@ -2527,6 +2896,7 @@ status() {
 		rc=1
 	done
 	[ -s "$STATE/gen/sched" ] && einfo "schedules: $(tr '\n' ' ' < "$STATE/gen/sched")"
+	[ -n "$(tr -d ' \n' < "$STATE/parked" 2>/dev/null)" ] && einfo "parked (scheduled off, the radio's first BSS stopped alone): $(cat "$STATE/parked")"
 	live=$(hap_live)
 	for p in "$STATE"/applied/*; do
 		[ -f "$p" ] || continue

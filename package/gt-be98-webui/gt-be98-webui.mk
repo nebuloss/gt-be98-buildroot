@@ -7,6 +7,18 @@
 # Hook for the webui-go port (separate repository and build): installs a
 # prebuilt delivery from a local directory; nothing is downloaded or built.
 # www-portal/, www-captive/ and scripts/ are never installed.
+#
+# Web UI pin of the build (the delivery is chosen by WEBUI_DIR in the build conf, built on the build host with
+# gt-be98-webui-go tools/build-delivery.sh; nothing in this file selects it):
+# dev-int 2026-12-08 (imgdev2+): wu-features-2026-12-08 2e8e4e3df83dff8216510c6bfa6774978400fcad,
+#  --version gt-be98-rc16-20-g2e8e4e3, delivery webui.dev-int-2e8e4e3,
+#  webui sha256 6177d6e296400324b4af5cce901f2c92a3e5b0fcf16060993b5d9a0f2831e244 (RC17: 5c69a41, 5efeaba6...)
+# dev-int 2026-12-08 (imgdev3): wu-dev-int-2026-12-08 ebe35cef57985c0b53c9825e58a0ed8709669dc3 = wu-features 2e8e4e3
+#  + wu-stastats d999a48 + wu-wifisched 0ef4352 + wu-thermal bd38023, --version gt-be98-rc16-27-gebe35ce,
+#  delivery webui.dev-int3-ebe35ce, webui sha256 53fc443e2ea29e4d81698db8d83a8f5c33b2829c05267fc16d6eef7e4b4c4e62
+# imgdev9 2026-12-14: webui-acs-auto-2026-12-14 c42db291b6715c4b6c67a2d629671ab10d5dddf4 = dev-int5 444b77a + channel=auto
+#  reaches the generator (ACS), --version gt-be98-rc17.1-24-gc42db29, delivery webui.dev-int6-c42db29,
+#  webui sha256 9982104ccf074fba74382c70eb4ad9791182d8fca74c3cc8d9bbabfa7b0b0d43
 GT_BE98_WEBUI_SOURCE =
 GT_BE98_WEBUI_LICENSE = see gt-be98-webui-go
 GT_BE98_WEBUI_DIR_SRC = $(call qstrip,$(BR2_PACKAGE_GT_BE98_WEBUI_DIR))
