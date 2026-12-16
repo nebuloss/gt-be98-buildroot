@@ -22,6 +22,17 @@
 #   ROOTFSURL a non-empty ROOTFS_URL in rescue/ml-defaults (the initramfs
 #             copy) or ml-bootfs.info (images directory only)
 #   HOMEPATH  a build-host home path (/home/<name>/) in any file
+#   WIFIKEY   a Wi-Fi secret in the Wi-Fi configuration: a passphrase=,
+#             wpa_passphrase=, sae_password=, psk= or wpa_psk= line with a
+#             value in etc/hostapd/, etc/wpa_supplicant*, etc/conf.d/gt-be98-*
+#             (*.example files excepted: their CHANGE-ME values are the
+#             documentation). A release carries no network's key: the owner
+#             sets it in the web UI (the RT-BE86U's first-boot client bridge
+#             has none; a lab BRIDGE_PASSPHRASE must never reach it)
+#   BOARD     (images directory) the rootfs's /etc/gt-be98-release "board"
+#             line and ml-bootfs.info's "board:" line name the same board
+#             (neither = the GT-BE98): the flash kit refuses a box by the
+#             latter, the OS configures itself by the former
 # Lab patterns, supplied at run time ONLY (never commit them; derive them
 # from the lab harness on the build host):
 #   -e ERE      extended regex (repeatable), e.g. a lab IP range
@@ -77,6 +88,7 @@ readpats() {	# file
 }
 
 FAILS=0
+RBOARD=
 fail() { FAILS=$((FAILS + 1)); echo "FAIL $*"; }
 note() { echo "ok   $*"; }
 
@@ -138,6 +150,12 @@ check_root() {	# rootfs dir
 	# a path that starts at /home (not e.g. the stock /tmp/home/root)
 	x=$(grep -rlaE -e '(^|[^A-Za-z0-9._/-])/home/[A-Za-z0-9._-]+/' "$R" 2>/dev/null | rel)
 	[ -z "$x" ] && note "HOMEPATH no /home/<name>/ path" || fail "HOMEPATH build-host home path in: $x"
+
+	x=$(for f in "$R"/etc/hostapd "$R"/etc/wpa_supplicant* "$R"/etc/conf.d/gt-be98-*; do [ -e "$f" ] && echo "$f"; done |
+		xargs -r grep -rlIE -e '^[[:space:]]*(passphrase|wpa_passphrase|sae_password|psk|wpa_psk)=[^[:space:]]' 2>/dev/null |
+		grep -v '\.example$' | rel)
+	[ -z "$x" ] && note "WIFIKEY no Wi-Fi key in the Wi-Fi configuration" || fail "WIFIKEY a Wi-Fi key in: $x"
+	RBOARD=$(sed -n 's/^board \([A-Za-z0-9-]*\).*/\1/p' "$R/etc/gt-be98-release" 2>/dev/null | head -n 1)
 }
 
 check_extras() {	# images dir
@@ -151,6 +169,14 @@ check_extras() {	# images dir
 	fi
 	x=$(echo $x)
 	[ -z "$x" ] && note "ROOTFSURL no ROOTFS_URL" || fail "ROOTFSURL ROOTFS_URL set in: $x"
+	if [ -f "$d/ml-bootfs.info" ]; then
+		x=$(sed -n 's/^board: \([A-Za-z0-9-]*\).*/\1/p' "$d/ml-bootfs.info" | head -n 1)
+		if [ "${x:-GT-BE98}" = "${RBOARD:-GT-BE98}" ]; then
+			note "BOARD ${x:-GT-BE98} (rootfs and ml-bootfs.info agree)"
+		else
+			fail "BOARD the rootfs says ${RBOARD:-GT-BE98}, ml-bootfs.info says ${x:-GT-BE98}"
+		fi
+	fi
 }
 
 check_patterns() {	# dirs/files...
@@ -236,6 +262,10 @@ selftest() {
 	printf 'HASH=%s\n' 012345678901234567890123456789012345678901234567890123456789abc > "$S/etc/notes"
 	printf '\000version 203.0.114.3 home=/home\000/tmp/home/root/.ssh\000' > "$S/usr/bin/tool"
 	echo 'alicedata not a user word: xalice; other host 198.51.100.70' > "$S/root/readme"
+	# WIFIKEY near misses: an empty passphrase=, a commented one, the .example
+	mkdir -p "$S/etc/hostapd"
+	printf 'station=5gl\n# passphrase= (the web UI)\npassphrase=\n' > "$S/etc/hostapd/networks.conf"
+	printf 'passphrase=CHANGE-ME-NOW\n' > "$S/etc/hostapd/networks.conf.example"
 	P=$T/patterns
 	printf '# lab patterns (selftest)\nre:203\\.0\\.113\\.[0-9]+\nfixed:labhost.example\nuser:alice\nip:198.51.100.7\n' > "$P"
 
@@ -274,6 +304,8 @@ selftest() {
 	plant labfixed; echo 'url http://labhost.example/x' > "$D/etc/notes2"; expect lab-fixed-string 1 PATTERN "$D"
 	plant user; echo 'owner alice' > "$D/etc/notes3"; expect lab-user-word 1 PATTERN "$D"
 	plant labaddr; printf '\000peer=198.51.100.7:8089\000' > "$D/usr/bin/tool4"; expect lab-ip-exact 1 PATTERN "$D"
+	plant wifikey; mkdir -p "$D/etc/hostapd"; printf 'station=5gl\nssid=Up\npassphrase=correcthorse1\n' > "$D/etc/hostapd/networks.conf"; expect wifikey 1 WIFIKEY "$D"
+	plant wifikey-conf; printf 'BRIDGE_X=1\n  sae_password=abcdefgh\n' > "$D/etc/conf.d/gt-be98-wifi"; expect wifikey-confd 1 WIFIKEY "$D"
 	# images directory: the initramfs source and the image description
 	if command -v "${MKSQUASHFS:-mksquashfs}" >/dev/null 2>&1 &&
 	   { [ -n "${UNSQUASHFS:-}" ] || command -v unsquashfs >/dev/null 2>&1; }; then
@@ -287,6 +319,14 @@ selftest() {
 		printf 'WDT_MAX=600\nRESCUE=0\nROOTFS_URL=\n' > "$I/rescue/ml-defaults"
 		printf 'cmdline ip=203.0.113.4\n' >> "$I/ml-bootfs.info"
 		expect images-pattern-extras 1 PATTERN "$I"
+		echo 'boot: RESCUE=0 WDT_MAX=600 ROOTFS_URL=<none> NAND=rw-jffs' > "$I/ml-bootfs.info"
+		echo 'board: RT-BE86U (rt-be86u.dts, MPM 0x0)' >> "$I/ml-bootfs.info"
+		expect images-board-mismatch 1 BOARD "$I"
+		plant b86; echo 'board RT-BE86U' >> "$D/etc/gt-be98-release"
+		"${MKSQUASHFS:-mksquashfs}" "$D" "$I/rootfs.squashfs" -noappend -all-root -no-progress -quiet >/dev/null 2>&1
+		expect images-board-rtbe86u 0 '' "$I"
+		echo 'boot: RESCUE=0 WDT_MAX=600 ROOTFS_URL=<none> NAND=rw-jffs' > "$I/ml-bootfs.info"
+		expect images-board-gt-kit-86-rootfs 1 BOARD "$I"
 		plant sq-hostkey; echo key > "$D/etc/ssh/ssh_host_rsa_key"
 		"${MKSQUASHFS:-mksquashfs}" "$D" "$T/hk.squashfs" -noappend -all-root -no-progress -quiet >/dev/null 2>&1
 		expect squashfs-hostkey 1 HOSTKEY "$T/hk.squashfs"
