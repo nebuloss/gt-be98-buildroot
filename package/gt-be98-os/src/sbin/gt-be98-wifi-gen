@@ -956,7 +956,7 @@
 #                                   the join (an uplink with hostapd
 #                                   wds_sta=1, or a Broadcom DWDS AP);
 #                                   multiap: Multi-AP backhaul STA
-#                                   (wpa_supplicant multi_ap_backhaul_sta=1 and multi_ap_profile=2,
+#                                   (wpa_supplicant multi_ap_backhaul_sta=1, profile 1: never 2, see STA-MAP-PROFILE,
 #                                   an EasyMesh/Multi-AP backhaul BSS; the
 #                                   join is refused by an AP without it).
 #                                   Either one is bridged into the repeated=
@@ -3403,10 +3403,13 @@ END {
 			# a Multi-AP backhaul STA: wpa_supplicant asks for the backhaul BSS
 			# and turns nl80211 4addr on from the association response of the AP
 			if (strep == "multiap") print "\tmulti_ap_backhaul_sta=1" > f
-			# [multiap 12-08] and says it is profile 2: the primary VLAN of the root
-			# (its multi_ap_vlanid) then applies to the link (open-wifi
-			# MESH-BACKHAUL-DRIVER.md §2b)
-			if (strep == "multiap") print "\tmulti_ap_profile=2" > f
+			# ⛔[STA-MAP-PROFILE 12-17] NO multi_ap_profile=2 on a station (profile 1, as
+			# before 8b49adf). The open-wifi driver hands the wpa_supplicant profile to the
+			# firmware Multi-AP role (map_profile), and at profile 2 that firmware puts a
+			# Default 802.1Q subelement with VLAN ID 0 into its association request (a
+			# subelement only a backhaul BSS may send); hostapd refuses VLAN ID 0
+			# (check_multi_ap_ie: INVALID_ELEMENT) and deauths the leaf, reason 1, on every
+			# join (qbrtwin4). A profile-2 leaf needs the firmware VLAN setting reverse-engineered first.
 			# roaming between the BSSes of the SSID on this band (header fallback=):
 			# a scan every 30 s below -70 dBm, every 3600 s above
 			if (stbssid == "") print "\tbgscan=\"simple:30:-70:3600\"" > f

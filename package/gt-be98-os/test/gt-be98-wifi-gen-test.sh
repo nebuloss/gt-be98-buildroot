@@ -1924,7 +1924,7 @@ check "repeated: a repeated line (no VLAN, no address), the VLAN network unchang
 check "repeater: plan line (dev mode bridge)" "repeater bcawl1 multiap brwifi60" "$(grep '^repeater ' "$T/o/plan")"
 check "repeated: its BSSes in its bridge (2g anchor, 5gh slot 1)" "bcawl3-1 brwifi60|bcawl1-1 brwifi60|" \
 	"$(awk '$1 == "bss" && $5 == 60 { print $3, $8 }' "$T/o/plan" | tr '\n' '|')"
-check "repeater multiap: multi_ap_backhaul_sta=1 and multi_ap_profile=2 (multiap 12-08) in the network block" "	multi_ap_backhaul_sta=1|	multi_ap_profile=2" "$(grep 'multi_ap' "$T/o/sta-bcawl1.conf" | tr '\n' '|' | sed 's/|$//')"
+check "repeater multiap: multi_ap_backhaul_sta=1 and NO multi_ap_profile (STA-MAP-PROFILE 12-17: profile 1) in the network block" "	multi_ap_backhaul_sta=1" "$(grep 'multi_ap' "$T/o/sta-bcawl1.conf" | tr '\n' '|' | sed 's/|$//')"
 conf_ok "repeater"
 sta_ok "repeater multiap" "ctrl=/run/wpa_supplicant networks=1 up-link key_mgmt=0x400 pmf=2 sae_pwe=2 psk=- sae_password=12 bssid=- scan_ssid=1"
 # control: 4addr mode = the same plan, no Multi-AP line (the driver's 4addr comes from the service)
@@ -2047,8 +2047,11 @@ check "leaf: plan lines repeater <dev> multiap - and bhtrunk <dev> <vids>" "repe
 	"$(grep -E '^(repeater|bhtrunk) ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
 check "leaf: the networks stay VLAN networks (the trunk carries vlan=)" "net 1 brwifi1 10 0|net 2 brwifi2 20 0" \
 	"$(grep '^net ' "$T/o/plan" | tr '\n' '|' | sed 's/|$//')"
-check "leaf: multi_ap_backhaul_sta=1, multi_ap_profile=2, scan_ssid=1 (the backhaul is hidden)" "	multi_ap_backhaul_sta=1|	multi_ap_profile=2|	scan_ssid=1" "$(grep -E 'multi_ap|scan_ssid' "$T/o/sta-bcawl1.conf" | sort | tr '\n' '|' | sed 's/|$//')"
+check "leaf: multi_ap_backhaul_sta=1, scan_ssid=1 (the backhaul is hidden), no multi_ap_profile (STA-MAP-PROFILE)" "	multi_ap_backhaul_sta=1|	scan_ssid=1" "$(grep -E 'multi_ap|scan_ssid' "$T/o/sta-bcawl1.conf" | sort | tr '\n' '|' | sed 's/|$//')"
 sta_ok "leaf trunk" "ctrl=/run/wpa_supplicant networks=1 mesh-bh key_mgmt=0x400 pmf=2 sae_pwe=2 psk=- sae_password=12 bssid=- scan_ssid=1"
+# ⛔[STA-MAP-PROFILE 12-17] a station never says multi_ap_profile=2 (its firmware then sends a VLAN ID 0
+#  subelement the root's hostapd refuses): every station file of this output, whatever its repeater mode
+check "STA-MAP-PROFILE: no station conf carries multi_ap_profile=2" "0" "$(cat "$T"/o/sta-*.conf 2>/dev/null | grep -c 'multi_ap_profile=2')"
 { stab 5gh ssid=mesh-bh security=sae passphrase=saepassword1 repeater=multiap trunk=1; } > "$T/lf3"
 gen "$T/lf3"; check "leaf with no network: bhtrunk <dev> -" "0 bhtrunk bcawl1 -" "$? $(grep '^bhtrunk ' "$T/o/plan")"
 sed 's/^trunk=1$/trunk=0/' "$T/lf1" > "$T/lf2"
