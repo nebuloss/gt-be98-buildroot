@@ -1544,8 +1544,11 @@ gen_networks() {
 	[ -f "$STATE/mld.load" ] && mz=$(tr '\n' ' ' < "$STATE/mld.load") && mz=${mz% }
 	# [MAC-ALLOC] the Runner ports' addresses: no BSSID takes one, and a
 	# BSS block that holds one moves (gt-be98-wifi-gen -E, gt-be98-macalloc)
+	# (RT-BE86U only, like gt-be98-macaddr's allocation: the GT-BE98's MAC-ALLOC
+	# is undecided, its BSSIDs stay RC17.3's)
 	ex=
-	if [ -x "$MACADDR_TOOL" ] && mkdir -p "$STATE" &&
+	if grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null &&
+	   [ -x "$MACADDR_TOOL" ] && mkdir -p "$STATE" &&
 	   "$MACADDR_TOOL" --claims > "$STATE/addr-claims" 2>/dev/null && [ -s "$STATE/addr-claims" ]; then
 		ex=$STATE/addr-claims
 	fi

@@ -148,15 +148,23 @@ ports() {
 # derived, hash) in port order, each moved when another port already has
 # it. "IFACE MAC SOURCE" per port with a source; SOURCE "remapped" = moved.
 # $1 = a port to include even when sysfs has none of that name.
+# The allocation runs on the RT-BE86U only (its image's release file says
+# "board RT-BE86U"): the owner has not decided MAC-ALLOC for the GT-BE98,
+# whose ports keep their RC17.3 addresses (each port its own wanted1, a
+# duplicate included). The release file is written at build time, from the
+# board option: no setting.
+RELEASE=${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}
+board_alloc() { grep -qx 'board RT-BE86U' "$RELEASE" 2>/dev/null; }
+
 alloc() {
-	local i w l='' res
+	local i w l='' res=
 	for i in $( { ports; [ -n "${1:-}" ] && echo "$1"; } | sort -u -t r -k 3n); do
 		w=$(wanted1 "$i") || continue
 		l="$l$i ${w% *} ${w#* }
 "
 	done
 	[ -n "$l" ] || return 0
-	res=$(printf %s "$l" | awk '
+	board_alloc && res=$(printf %s "$l" | awk '
 		$3 == "override" || $3 == "factory" { print "fixed", $1, $2; next }
 		{ d[++n] = "addr " $1 " " $2 }
 		END { for (k = 1; k <= n; k++) print d[k] }' | sh "$MACALLOC")

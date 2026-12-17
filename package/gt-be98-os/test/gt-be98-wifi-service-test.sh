@@ -397,9 +397,17 @@ check "5 networks on one radio, driver cap 8: rc 0, 5 BSSes" "0 5" "$rc $(awk '$
 # holding b2:..:a1 (the 2.4 GHz radio's first stock secondary, prefix b2)
 # moves that radio's block to the next stock LA prefix (ba)
 printf '#!/bin/sh\n[ "$1" = --claims ] && echo "rnr4 b2:00:5e:00:53:a1"\n' > "$T/bin/macaddr-stub"; chmod +x "$T/bin/macaddr-stub"
+# (RT-BE86U only: the GT-BE98's image has no "board" line, its BSSIDs stay
+# RC17.3's, no -E, no claims file)
+printf 'release-mode no\n' > "$T/release"; export GT_BE98_RELEASE_FILE="$T/release"
+MACADDR_TOOL=$T/bin/macaddr-stub; WIFI_MAX_BSS=; apply; MACADDR_TOOL=$T/bin/absent
+check "MAC-ALLOC: GT-BE98 image: no -E, claims ignored, the block stays at b2" "0 absent 1 b2:00:5e:00:53:a1" \
+	"$rc $([ -e "$T/run/gt-be98-wifi/addr-claims" ] && echo present || echo absent) $(awk '$1 == "bss" && $7 == "b2:00:5e:00:53:a1"' "$G/plan" | wc -l | tr -d ' ') $(awk '$1 == "bss" && $2 == "bcawl3" && $6 == 1 { print $7 }' "$G/plan")"
+printf 'release-mode no\nboard RT-BE86U\n' > "$T/release"
 MACADDR_TOOL=$T/bin/macaddr-stub; WIFI_MAX_BSS=; apply; MACADDR_TOOL=$T/bin/absent
 check "MAC-ALLOC: the ports' addresses passed (-E): rc 0, claims kept, b2:..:a1 unused, the block moved to ba" "0 rnr4 b2:00:5e:00:53:a1 0 ba:00:5e:00:53:a1" \
 	"$rc $(cat "$T/run/gt-be98-wifi/addr-claims") $(awk '$1 == "bss" && $7 == "b2:00:5e:00:53:a1"' "$G/plan" | wc -l | tr -d ' ') $(awk '$1 == "bss" && $2 == "bcawl3" && $6 == 1 { print $7 }' "$G/plan")"
+rm -f "$T/release"; unset GT_BE98_RELEASE_FILE
 rm -f "$T"/iw-phy*
 apply
 check "5 networks on one radio, no cap advertised (4): refused" "1" "$rc"

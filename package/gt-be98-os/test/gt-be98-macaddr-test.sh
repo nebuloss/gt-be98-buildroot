@@ -117,5 +117,22 @@ check "no source status" "- none" "$(sh "$S" --status | awk '$1=="rnr1"{print $3
 check "no source apply keeps" "rnr1: no MAC source, keeping 4e:aa:bb:cc:dd:01" "$(sh "$S" --apply rnr1)"
 sh "$S" --apply eth0 2>/dev/null; check "non-rnr refused" 1 $?
 
+# [MAC-ALLOC] board gate: a duplicate (a port key equal to another port's
+# derived address) is moved on the RT-BE86U only; the GT-BE98 (no "board"
+# line, or no release file) keeps RC17.3's addresses, the duplicate included
+reset
+printf 'ethaddr=00:11:22:33:44:50\0' > "$T/uboot_env"
+port rnr2 4e:aa:bb:cc:dd:02 1 BROADCAST,MULTICAST
+echo 'RNR_MAC1=02:11:22:33:44:52' > "$T/conf.d/gt-be98-macaddr"
+export GT_BE98_RELEASE_FILE="$T/release"
+printf 'open-ethernet x\nrelease-mode no\n' > "$T/release"
+check "GT-BE98: no allocation, duplicate kept" "02:11:22:33:44:52 derived" "$(sh "$S" --status 2>/dev/null | awk '$1=="rnr2"{print $3, $4}')"
+rm -f "$T/release"
+check "no release file: no allocation" "02:11:22:33:44:52 derived" "$(sh "$S" --status 2>/dev/null | awk '$1=="rnr2"{print $3, $4}')"
+printf 'open-ethernet x\nboard RT-BE86U\n' > "$T/release"
+check "RT-BE86U: duplicate moved" remapped "$(sh "$S" --status 2>/dev/null | awk '$1=="rnr2"{print $4}')"
+check "RT-BE86U: the key keeps its address" "02:11:22:33:44:52 override" "$(sh "$S" --status 2>/dev/null | awk '$1=="rnr1"{print $3, $4}')"
+unset GT_BE98_RELEASE_FILE
+
 [ $fail = 0 ] && echo "all passed"
 exit $fail
