@@ -111,7 +111,8 @@
 # ow-unified-2026-12-16 a1d6c01b (be86u-bridge): imgdev9 33f610cb + the RT-BE86U board/product line (board table,
 #  per-build firmware selection, 67263 voltage step, one-radio board, SCAN-STALL, MAC-FROM-BOARD gated on the board):
 #  the int side's FW-LAYOUT GATE and per-load MLO member set kept; a board with < 2 MLO members forms no group.
-GT_BE98_OPEN_WIFI_VERSION = a1d6c01bcd7fe3fdfb2907b14b43667e47d3b71a
+# SPLIT (12-17, bisection only, never released): ow back to kauai18's 71530534 to separate ow from the product scripts
+GT_BE98_OPEN_WIFI_VERSION = 71530534900f65d1a00157beedd61e5b290ff34a
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
