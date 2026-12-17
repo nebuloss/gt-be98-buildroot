@@ -32,7 +32,8 @@
 #                         id=<hex|auto> why=<text>", "pd6 <prefix/len|->",
 #                         "wan <netdev>", "forwarding 0|1", "forwarding6 0|1",
 #                         "dnsmasq pid=<pid|-> restarts=<n> hups=<n>
-#                         static=<n>"
+#                         static=<n>", per network "portal <id> <user|captive>:<port>|-
+#                         allowed=<n> why=<text>"
 #   gt-be98-gw leases     dnsmasq's lease table, one line per lease: "lease
 #                         <network id|-> <mac> <ip> <expiry epoch|0> <name|*>
 #                         static=<0|1>" (static: the lease is a reservation of
@@ -40,9 +41,16 @@
 #   gt-be98-gw mgmt-addrs one line per admin listen address of the networks
 #                         with management on: "mgmt <id> inet|inet6 <address>
 #                         <bridge>" (cheap: own files only, at most one fork)
-#   gt-be98-gw features   "features gateway ipv6 mgmt-addrs" (the web UI's handshake: it
+#   gt-be98-gw features   "features gateway ipv6 mgmt-addrs portal" (the web UI's handshake: it
 #                         offers the gateway mode, and its IPv6 fields, only
 #                         when the OS says so)
+#   gt-be98-gw captive allow|deny <id> <mac>   GUEST PORTAL (captive): the
+#                         device may use network <id> (allow) or is held at the
+#                         portal again (deny); its flows are deleted either way.
+#                         The list lives in $GW (/run): a reboot, a config save
+#                         or the portal turned off forgets it; the web UI
+#                         re-allows the devices its own settings keep
+#   gt-be98-gw captive list <id>   the allowed devices, one MAC per line
 #   gt-be98-gw nft-text <wan>     the rule set of the current state (tests)
 #   gt-be98-gw dnsmasq-text       dnsmasq's config of the current state (tests)
 #   gt-be98-gw hosts-text         its static leases of the current state (tests)
@@ -53,6 +61,15 @@
 #   network=<id> name=<pct> vlan=<vid> subnet=<A.B.C.D/P> mode=gateway
 #   isolate=0|1 mgmt=0|1 [dhcp=0|1 dhcp_start=<ip> dhcp_end=<ip> lease=<t>
 #   dns=<ip>[,<ip>...] domain=<name>] [ipv6=off|slaac|dhcpv6 ipv6_prefix_id=<hex 0..ffff>]
+#   [portal=user:<port>|captive:<port>]
+# portal (GUEST PORTAL, the web UI's user / captive portal of this network,
+# written by it while that portal is on; absent = none): only on a guest
+# network (isolate=1 mgmt=0; elsewhere it is ignored, logged), port 1024..65535.
+# Input accepts tcp/<port> from that network's bridge only (the web UI's portal
+# server listens on the network's gateway address). captive: a device whose MAC
+# is not allowed (gt-be98-gw captive allow) is forwarded nothing (DHCP, DNS and
+# the portal reach the box itself) and its tcp/80 is DNATed to the portal; the
+# admin ports stay closed (mgmt=0) whatever the portal.
 # isolate (default 0): no forwarding to or from any other gateway network
 # (internet kept). mgmt (default 1, 0 when isolate=1 and mgmt= is absent):
 # the box's SSH (22) and web UI (80, 443) reachable from that network. DHCP
@@ -409,7 +426,7 @@ v6calc() {
 # ---- the network list -----------------------------------------------------------------
 # the mode=gateway lines of the list, one per line, in file order:
 # "<id> <vid> <subnet|-> <isolate|-> <mgmt|-> <dhcp|-> <start|-> <end|-> <lease|->
-# <dns|-> <domain|-> <ipv6|-> <ipv6_prefix_id|->"
+# <dns|-> <domain|-> <ipv6|-> <ipv6_prefix_id|-> <portal|->"
 # (- = the key is absent; values with a character outside the expected set
 # are kept as "?" so that the check refuses them, never re-interpreted)
 gw_lines() {
@@ -424,7 +441,8 @@ gw_lines() {
 			v("isolate", "^[01]$"), v("mgmt", "^[01]$"), v("dhcp", "^[01]$"),
 			v("dhcp_start", "^[0-9.]+$"), v("dhcp_end", "^[0-9.]+$"), v("lease", "^[0-9a-z]+$"),
 			v("dns", "^[0-9.,]+$"), v("domain", "^[0-9a-z][0-9a-z.-]*$"),
-			v("ipv6", "^(off|slaac|dhcpv6)$"), tolower(v("ipv6_prefix_id", "^[0-9A-Fa-f]+$")) }' "$NETWORKS"
+			v("ipv6", "^(off|slaac|dhcpv6)$"), tolower(v("ipv6_prefix_id", "^[0-9A-Fa-f]+$")),
+			v("portal", "^(user|captive):[0-9]+$") }' "$NETWORKS"
 }
 
 # ---- what the box has -------------------------------------------------------------------
@@ -488,7 +506,9 @@ wan_port_jack() {
 # rendered), N_V6WHY why its IPv6 is not used (a bad ipv6= turns it off, a
 # bad id refuses it)
 net_init() {
-	N_ID=$1 N_VID=$2 N_CIDR=$3 N_ERR= N_DWHY= N_LOCAL= N_V6WHY=
+	local pp
+	N_ID=$1 N_VID=$2 N_CIDR=$3 N_ERR= N_DWHY= N_LOCAL= N_V6WHY= N_PWHY=
+	N_POR=${14:--}
 	N_DNS=${10:--} N_DOMAIN=${11:--}
 	[ "$N_DOMAIN" = - ] && N_DOMAIN=
 	N_V6=${12:--} N_PID=${13:--}
@@ -506,6 +526,21 @@ net_init() {
 	N_MGMT=$5; if [ "$N_MGMT" = - ]; then N_MGMT=1; [ "$N_ISO" = 1 ] && N_MGMT=0; fi
 	N_DHCP=$6; [ "$N_DHCP" = - ] && N_DHCP=1
 	N_LEASE=$9; [ "$N_LEASE" = - ] && N_LEASE=12h
+	# GUEST PORTAL: a guest network's only (header); else off, never a refusal of the network
+	case "$N_POR" in
+	-) ;;
+	user:*|captive:*)
+		pp=${N_POR#*:}
+		if [ "$N_ISO" != 1 ] || [ "$N_MGMT" != 0 ]; then
+			N_PWHY="portal on a guest network only (isolate=1, mgmt=0): portal off"; N_POR=-
+		else
+			case "$pp" in
+			0*|*[!0-9]*|??????*) N_PWHY="portal port '$pp': 1024..65535: portal off"; N_POR=- ;;
+			*) [ "$pp" -ge 1024 ] && [ "$pp" -le 65535 ] || { N_PWHY="portal port '$pp': 1024..65535: portal off"; N_POR=-; } ;;
+			esac
+		fi ;;
+	*) N_PWHY="portal '$N_POR': user:<port> or captive:<port>: portal off"; N_POR=- ;;
+	esac
 	N_SUB=
 	case "$N_ID" in ''|0*|*[!0-9]*) N_ERR="network id '$1'"; return ;; esac
 	[ ${#N_ID} -le 5 ] || { N_ERR="network id '$1' (1..99999)"; return; }
@@ -570,7 +605,7 @@ net_stop() {
 	case "$s" in local|routed) ct_defer "$(subnet_of "$c")" ;; esac
 	sed -i "/^net $id /d" "$GW/applied" 2>/dev/null
 }
-net_destroy() { rm -f "$GW/net/$1"; }
+net_destroy() { rm -f "$GW/net/$1" "$GW/captive.$1"; }
 
 # the gateway bridge $1 takes the shared router MAC (header: ROUTER MAC)
 gw_mac() {
@@ -819,6 +854,59 @@ set_text() {	# <name> <elements, ", " separated>
 	[ -n "$2" ] && echo "		elements = { $2 }"
 	echo "	}"
 }
+# GUEST PORTAL: the running networks with a portal, "<id> <bridge> <gateway address> <user|captive> <port>"
+portal_nets() {
+	local f id p
+	for f in "$GW/net"/*; do
+		[ -f "$f" ] || continue
+		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
+		case "$(st_get "$id" state)" in local|routed) ;; *) continue ;; esac
+		p=$(st_get "$id" portal)
+		case "$p" in user:*|captive:*) ;; *) continue ;; esac
+		echo "$id $(st_get "$id" bridge) $(st_get "$id" cidr | sed 's|/.*||') ${p%%:*} ${p#*:}"
+	done
+}
+# one set of allowed MACs per captive network, filled from $GW/captive.<id> (the reload keeps them)
+portal_sets() {
+	local id b a k p m e
+	portal_nets | while read -r id b a k p; do
+		[ "$k" = captive ] || continue
+		e=
+		while read -r m; do
+			case "$m" in [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) e="$e${e:+, }$m" ;; esac
+		done < "$GW/captive.$id" 2>/dev/null
+		echo "	set cap_$id {"
+		echo "		type ether_addr;"
+		[ -n "$e" ] && echo "		elements = { $e }"
+		echo "	}"
+	done
+}
+# the portal's rules of chain $1 (forward, input) or the nat chain (nat)
+portal_rules() {
+	local id b a k p n=0
+	portal_nets > "$GW/portal.tmp"
+	case "$1" in
+	forward)
+		while read -r id b a k p; do
+			[ "$k" = captive ] && echo "		iifname \"$b\" ether saddr != @cap_$id counter drop"
+		done < "$GW/portal.tmp" ;;
+	input)
+		while read -r id b a k p; do
+			echo "		iifname \"$b\" tcp dport $p accept"
+		done < "$GW/portal.tmp" ;;
+	nat)
+		grep -q ' captive ' "$GW/portal.tmp" && {
+			echo "	chain portal_dnat {"
+			echo "		type nat hook prerouting priority dstnat; policy accept;"
+			while read -r id b a k p; do
+				[ "$k" = captive ] && echo "		iifname \"$b\" ether saddr != @cap_$id meta nfproto ipv4 tcp dport 80 dnat ip to $a:$p"
+			done < "$GW/portal.tmp"
+			echo "	}"
+		} ;;
+	esac
+	rm -f "$GW/portal.tmp"
+}
+
 # the rule set (stdout) for WAN netdev $1; nothing but the deletes when no
 # network is active
 nft_text() {
@@ -836,11 +924,15 @@ nft_text() {
 	set_text mgmt "$A_MGMT"
 	set_text nat "$A_NATB"
 	set_text v6 "$A_V6"
+	portal_sets
 	cat <<-EOF
 		chain forward {
 			type filter hook forward priority filter; policy accept;
 			oifname @gw ct state established,related accept
 			oifname @gw ct status dnat accept
+	EOF
+	portal_rules forward
+	cat <<-EOF
 			iifname @nat oifname "$w" meta nfproto ipv4 accept
 			iifname @v6 oifname "$w" meta nfproto ipv6 accept
 			iifname @iso counter drop
@@ -858,10 +950,14 @@ nft_text() {
 			iifname @gw meta l4proto ipv6-icmp accept
 			iifname @gw udp dport 547 accept
 			iifname @mgmt tcp dport { $MGMT_PORTS } accept
+	EOF
+	portal_rules input
+	cat <<-EOF
 			iifname @gw counter drop
 		}
-	}
 	EOF
+	portal_rules nat
+	echo "}"
 	[ -n "$A_NAT" ] || return 0
 	cat <<-EOF
 	table ip $NAT_TABLE {
@@ -1075,7 +1171,7 @@ l2_bridge() {
 }
 
 cmd_apply() {
-	local f id vid sub iso mgmt dh st en le dns dom v6 pid acc= n=0 why l d c b s rc=0 prev_iso prev_mgmt prev_s prev_why old
+	local f id vid sub iso mgmt dh st en le dns dom v6 pid por acc= n=0 why l d c b s rc=0 prev_iso prev_mgmt prev_s prev_why old prev_por
 	local addrs cnets nat_why=
 	if [ -f "$ROUTER_APPLIED" ] && [ -n "$(gw_lines)" ]; then
 		router_refused=1
@@ -1087,9 +1183,9 @@ cmd_apply() {
 	wan_port_jack && nat_why="the WAN port $WAN_PORT is a LAN jack (LAN_PORT_$WAN_PORT): no NAT through it"
 	: > "$GW/wanted.new"
 	# init + check every gateway line (file order: the first one keeps a subnet)
-	while read -r id vid sub iso mgmt dh st en le dns dom v6 pid; do
+	while read -r id vid sub iso mgmt dh st en le dns dom v6 pid por; do
 		[ -n "$id" ] || continue
-		net_init "$id" "$vid" "$sub" "$iso" "$mgmt" "$dh" "$st" "$en" "$le" "${dns:--}" "${dom:--}" "${v6:--}" "${pid:--}"
+		net_init "$id" "$vid" "$sub" "$iso" "$mgmt" "$dh" "$st" "$en" "$le" "${dns:--}" "${dom:--}" "${v6:--}" "${pid:--}" "${por:--}"
 		why=$N_ERR
 		case "$N_ID" in ''|0*|*[!0-9]*) log "a mode=gateway line without a valid network= id: skipped"; continue ;; esac
 		if [ -z "$why" ] && [ -n "$router_refused" ]; then why="router mode is applied (gt-be98-router): gateway networks and router mode exclude each other (D-GW5)"; fi
@@ -1153,8 +1249,10 @@ cmd_apply() {
 			echo "dns $N_DNS"; echo "domain ${N_DOMAIN:--}"
 			echo "refused ${why:+1}"; echo "why_refused $why"; echo "why_local $N_LOCAL"; echo "why_dhcp $N_DWHY"
 		echo "ipv6 $N_V6"; echo "pid $N_PID"; echo "why6_shape $N_V6WHY"
+		echo "portal $N_POR"; echo "why_portal $N_PWHY"
 		} > "$GW/plan.$N_ID"
 		[ -z "$N_DWHY" ] || [ -n "$why" ] || log "network $N_ID: DHCP off: $N_DWHY"
+		[ -z "$N_PWHY" ] || [ -n "$why" ] || log "network $N_ID: $N_PWHY"
 		N_START= N_END=
 	done <<-EOF
 	$(gw_lines)
@@ -1188,7 +1286,7 @@ cmd_apply() {
 		[ -f "$f" ] || continue
 		id=${f##*/plan.}
 		prev_s=$(st_get "$id" state); prev_iso=$(st_get "$id" isolate); prev_mgmt=$(st_get "$id" mgmt)
-		prev_why=$(st_get "$id" why)
+		prev_why=$(st_get "$id" why); prev_por=$(st_get "$id" portal)
 		old=$(st_get "$id" bridge)
 		why=$(sed -n 's/^why_refused //p' "$f")
 		s=inactive b=-
@@ -1226,10 +1324,14 @@ cmd_apply() {
 		if [ "$s" != inactive ] && [ "$prev_s" = "$s" ]; then
 			[ "$prev_mgmt" = 1 ] && [ "$(sed -n 's/^mgmt //p' "$f")" = 0 ] && MGMT_NARROW="${MGMT_NARROW:-} $id"
 			[ "$prev_iso" = 0 ] && [ "$(sed -n 's/^isolate //p' "$f")" = 1 ] && ISO_NARROW="${ISO_NARROW:-} $id"
+			# a portal turned captive holds every device at the portal: their flows go
+			case "$prev_por:$(sed -n 's/^portal //p' "$f")" in captive:*:captive:*) ;; *:captive:*) CAP_NARROW="${CAP_NARROW:-} $id" ;; esac
 		fi
+		# the allowed devices belong to a running captive portal only (/run: never saved)
+		case "$s:$(sed -n 's/^portal //p' "$f")" in local:captive:*|routed:captive:*) ;; *) rm -f "$GW/captive.$id" ;; esac
 		{
 			echo "state $s"; echo "bridge $b"
-			sed -n '/^\(vid\|cidr\|subnet\|isolate\|mgmt\|dhcp\|dhcp_start\|dhcp_end\|lease\|dns\|domain\|ipv6\|pid\|why6_shape\) /p' "$f"
+			sed -n '/^\(vid\|cidr\|subnet\|isolate\|mgmt\|dhcp\|dhcp_start\|dhcp_end\|lease\|dns\|domain\|ipv6\|pid\|why6_shape\|portal\|why_portal\) /p' "$f"
 			echo "why $why"
 			if [ "$s" != inactive ] && [ "$prev_s" != "$s" ]; then echo "starts $(( $(counter "$id" starts) + 1 ))"
 			else echo "starts $(counter "$id" starts)"; fi
@@ -1339,7 +1441,11 @@ narrow() {
 		ct_del "$(st_get "$id" subnet)"
 		log "network $id: NAT refused (its flows deleted)"
 	done
-	ISO_NARROW= MGMT_NARROW= LOCAL_NARROW=
+	for id in ${CAP_NARROW:-}; do
+		ct_del "$(st_get "$id" subnet)"
+		log "network $id: captive portal on (its flows deleted: every device starts at the portal)"
+	done
+	ISO_NARROW= MGMT_NARROW= LOCAL_NARROW= CAP_NARROW=
 }
 
 cmd_stop() {
@@ -1376,12 +1482,57 @@ v6_addr_state() {
 	*) echo up ;;
 	esac
 }
+# GUEST PORTAL (captive): allow|deny <id> <mac>; list <id>. MACs never reach the log.
+cmd_captive() {
+	local op=$1 id=$2 m=${3:-} b n ip
+	case "$id" in ''|0*|*[!0-9]*) echo "gt-be98-gw captive: network id '$id'" >&2; return 2 ;; esac
+	[ "$op" = list ] && { cat "$GW/captive.$id" 2>/dev/null; return 0; }
+	m=$(echo "$m" | tr 'A-F' 'a-f')
+	case "$m" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) echo "gt-be98-gw captive: not a MAC address" >&2; return 2 ;;
+	esac
+	case "$(st_get "$id" state):$(st_get "$id" portal)" in
+	local:captive:*|routed:captive:*) ;;
+	*) echo "gt-be98-gw captive: network $id runs no captive portal" >&2; return 1 ;;
+	esac
+	b=$(st_get "$id" bridge)
+	case "$op" in
+	allow)
+		grep -qx "$m" "$GW/captive.$id" 2>/dev/null || { (umask 077; echo "$m" >> "$GW/captive.$id"); }
+		nft add element inet "$NFT_TABLE" "cap_$id" "{ $m }" || return 1 ;;
+	deny)
+		if [ -f "$GW/captive.$id" ]; then
+			grep -vx "$m" "$GW/captive.$id" > "$GW/captive.$id.tmp"; mv -f "$GW/captive.$id.tmp" "$GW/captive.$id"
+		fi
+		nft delete element inet "$NFT_TABLE" "cap_$id" "{ $m }" 2>/dev/null ;;
+	*) echo "gt-be98-gw captive: allow, deny or list" >&2; return 2 ;;
+	esac
+	# its flows (the portal's DNAT, or what it may no longer do) start again
+	if command -v conntrack >/dev/null 2>&1; then
+		for ip in $(ip neigh show dev "$b" 2>/dev/null | awk -v m="$m" '{ for (i = 2; i < NF; i++) if ($i == "lladdr" && tolower($(i + 1)) == m) print $1 }'); do
+			case "$ip" in *:*) conntrack -D -f ipv6 -s "$ip" >/dev/null 2>&1 ;; *) conntrack -D -s "$ip" >/dev/null 2>&1 ;; esac
+		done
+	fi
+	n=$(grep -c . "$GW/captive.$id" 2>/dev/null); n=${n:-0}
+	log "network $id: captive portal: a device ${op}ed ($n allowed)"
+	return 0
+}
+
 cmd_status() {
 	local f id m v p x w
 	for f in "$GW/net"/*; do
 		[ -f "$f" ] || continue
 		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
 		echo "net $id $(st_get "$id" state) $(st_get "$id" bridge) $(st_get "$id" cidr) isolate=$(st_get "$id" isolate) mgmt=$(st_get "$id" mgmt) starts=$(counter "$id" starts) refusals=$(counter "$id" refusals) why=$(st_get "$id" why)"
+	done
+	# GUEST PORTAL: "portal <id> <user|captive:port|-> allowed=<n> why=<text>"
+	for f in "$GW/net"/*; do
+		[ -f "$f" ] || continue
+		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
+		p=$(st_get "$id" portal); [ -n "$p" ] || p=-
+		x=$(grep -c . "$GW/captive.$id" 2>/dev/null); x=${x:-0}
+		echo "portal $id $p allowed=$x why=$(st_get "$id" why_portal)"
 	done
 	for f in "$GW/net"/*; do
 		[ -f "$f" ] || continue
@@ -1512,7 +1663,8 @@ reroute) lock || exit 1; cmd_apply; r=$?; unlock; exit $r ;;
 stop)	lock || exit 1; cmd_stop; r=$?; unlock; exit $r ;;
 status)	cmd_status ;;
 leases)	cmd_leases ;;
-features) echo "features gateway ipv6 mgmt-addrs" ;;
+features) echo "features gateway ipv6 mgmt-addrs portal" ;;
+captive) [ $# -ge 2 ] || exit 2; lock || exit 1; cmd_captive "$@"; r=$?; unlock; exit $r ;;
 mgmt-addrs) cmd_mgmt_addrs ;;
 nft-text) [ $# = 1 ] || exit 2; nft_text "$1" ;;
 dnsmasq-text) wan_ctx; dnsmasq_text ;;
