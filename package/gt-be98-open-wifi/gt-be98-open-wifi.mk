@@ -108,7 +108,10 @@
 # dev-int 2026-12-12 (imgdev7): om-imgdev7-2026-12-12 45884c91 = imgdev6 11df8def + RINGDEL-ORDER 171e076f
 #  (an AP stop deletes its peers' flow rings after the bss down) + 6G-CHAN from RC17.2 (93a3484c).
 # imgdev8 2026-12-14: om-thermal-start-2026-12-14 33f610cb = imgdev7 45884c91 + THERMAL-START (thermal object started once the endpoint gate opens)
-GT_BE98_OPEN_WIFI_VERSION = 33f610cb7aa1eeb3c446a71bb8cc7c6e6c2130c7
+# ow-rc17.4-int-2026-12-17 446547d9 (int lane, RC17.4): RC17.3 33f610cb + leak scrub (docs) + main 43ea40f5 census re-record
+#  + G9 helper bca_probe_registered() + ADDBA-GUARD (fw_fix_addba_burst keeps the firmware's ADDBA guard clear, drops only the
+#  forced resend: a second TID gets its Block Ack; qim16)
+GT_BE98_OPEN_WIFI_VERSION = 446547d92c3186a771598a1eeecbb10f2d1a316c
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
