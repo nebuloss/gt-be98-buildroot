@@ -720,7 +720,9 @@ set to `WAN_IF=rnr0` (the LAN port: a plain DHCP client, never bridged),
 provisioned** in the local configuration (`WEBUI_PASSWORD`, or
 `WEBUI_PASSWORD_HASH`): the build writes `/etc/webui/auth.conf` (`SALT=`,
 `HASH=sha256(SALT || password)`, the webui's own format, imported into its
-`webui.db` on the first start). Without one the service stays disabled, and
+`webui.db` on the first start). Without one the service is enabled only when
+the webui binary has the first-login setup token (lab and release images
+alike), else it stays disabled, and
 `gt-be98-webui-guard` (required by `webui`) refuses a manual start of an
 unprovisioned webui, so it never serves an open first-run page on the LAN.
 The guard does start a webui with the first-login setup token (`webui
