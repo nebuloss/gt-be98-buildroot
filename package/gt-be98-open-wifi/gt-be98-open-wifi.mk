@@ -113,7 +113,9 @@
 #  forced resend: a second TID gets its Block Ack; qim16)
 # ow-rc17.5-cand-2026-12-18 208fd269 (int lane, RC17.5 candidate): RC17.4 446547d9 + CQM-K67 (3bd2a151 cherry-picked: the
 #  4.19-only cqm_config guard dropped every CQM RSSI notify on v7.2, so a station's bgscan never saw a signal edge)
-GT_BE98_OPEN_WIFI_VERSION = 208fd26957fe4b63360e3197e37bb3263b100bf5
+# ow-rc17.5-cand-2026-12-18 42dbca66 (int lane, RC17.5 candidate b): 208fd269 + CQM-INIT-EDGE (80701868 cherry-picked: report
+#  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
+GT_BE98_OPEN_WIFI_VERSION = 42dbca66c7682c63cbeadebf4509716f55db2d56
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
