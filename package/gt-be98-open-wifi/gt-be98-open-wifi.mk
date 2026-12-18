@@ -113,7 +113,8 @@
 #  the int side's FW-LAYOUT GATE and per-load MLO member set kept; a board with < 2 MLO members forms no group.
 # ow-unified-cqm-2026-12-18 12d15330 (be86u-bridge, TEST): a1d6c01b + CQM-K67 (the 4.19-only cqm_config guard dropped every
 #  CQM notify on v7.2: WARN bca_cfg80211_cqm.c:428; ow main fix 3bd2a151). For the RT-BE86U STA arm (prod86lab7).
-GT_BE98_OPEN_WIFI_VERSION = 12d153305c58401c4a5b9bed6de6c66d8a623422
+# ow-unified-cqm-2026-12-18 5b979995 (TEST): + CQM-INIT-EDGE (LOW on arm when already under the band). prod86lab8.
+GT_BE98_OPEN_WIFI_VERSION = 5b979995dac7d57f0a51d02f74e1aea2f4e78bc6
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
