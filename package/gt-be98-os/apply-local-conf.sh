@@ -29,8 +29,9 @@
 #   WEBUI_PASSWORD_HASH  SALT:HASH as the webui stores it (HASH =
 #                        sha256(SALT || password), hex). Either one writes
 #                        /etc/webui/auth.conf and ENABLES the webui service;
-#                        neither: the webui stays disabled (never first-run
-#                        open setup on the LAN).
+#                        neither: enabled with the first-login setup token
+#                        when the binary has it (lab and release alike), else
+#                        disabled (never first-run open setup on the LAN).
 #   BRIDGE_SSID          RT-BE86U (the first-boot client Wi-Fi bridge,
 #   BRIDGE_SECURITY      /etc/hostapd/networks.conf of board/rt-be86u): the
 #   BRIDGE_PASSPHRASE    upstream network the station joins: its SSID (1-32
@@ -240,16 +241,18 @@ if [ -x "$TARGET_DIR/usr/sbin/webui" ]; then
 		ln -s /etc/init.d/gt-be98-webui-guard "$RL/gt-be98-webui-guard"
 		ln -s /etc/init.d/webui "$RL/webui"
 		webui=enabled
-	elif [ "$REL" = y ]; then
+	elif [ "$REL" = y ] || grep -aq 'setup-token' "$TARGET_DIR/usr/sbin/webui"; then
 		# first login with the setup token; the guard refuses a binary
-		# without it at boot (it would be open to the LAN)
+		# without it at boot (it would be open to the LAN). A lab image
+		# without a password starts the same way as a release (it used to
+		# leave the webui disabled: "stopped" on every lab twin of a release)
 		grep -aq 'setup-token' "$TARGET_DIR/usr/sbin/webui" ||
 			warn "release: this webui binary has no first-login setup token: gt-be98-webui-guard will not start it"
 		ln -s /etc/init.d/gt-be98-webui-guard "$RL/gt-be98-webui-guard"
 		ln -s /etc/init.d/webui "$RL/webui"
 		webui="enabled, no password (first login: setup token in /run/webui/setup-token)"
 	else
-		webui="installed, disabled (no WEBUI_PASSWORD)"
+		webui="installed, disabled (no WEBUI_PASSWORD, and this webui has no setup token)"
 	fi
 fi
 echo "gt-be98-os: local configuration applied (release: ${REL:-n}, keys: $nkeys, telnet: $en, webui: $webui, bridge: $bridge, overlay: $overlay)"

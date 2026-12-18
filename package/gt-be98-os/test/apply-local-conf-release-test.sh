@@ -89,6 +89,16 @@ grep -q 'no setup token' "$T/out" && ko "release: warned about a webui that has 
 target; printf '#!/bin/sh\n' > "$TD/usr/sbin/webui"; conf "SSH_AUTHORIZED_KEYS=$T/ak"; run y
 grep -q 'no first-login setup token' "$T/out" && ok "release: warns about a webui without the token" || ko "release: no warning for an old webui"
 
+# 3b. WEBUI-LAB-TOKEN: a lab image without a password starts the webui with the
+# setup token, like a release; a lab webui without the token stays disabled
+target; conf "SSH_AUTHORIZED_KEYS=$T/ak"; run ""
+[ -L "$TD/etc/runlevels/default/webui" ] && [ -L "$TD/etc/runlevels/default/gt-be98-webui-guard" ] && [ ! -e "$TD/etc/webui/auth.conf" ] &&
+	ok "WEBUI-LAB-TOKEN: lab, no password: webui + guard enabled, no auth.conf" || ko "WEBUI-LAB-TOKEN: lab webui not enabled: $(tail -1 "$T/out")"
+grep -q 'first login: setup token' "$T/out" && ok "WEBUI-LAB-TOKEN: lab says how the first login works" || ko "WEBUI-LAB-TOKEN: no first-login line"
+target; printf '#!/bin/sh\n' > "$TD/usr/sbin/webui"; conf "SSH_AUTHORIZED_KEYS=$T/ak"; run ""
+[ ! -e "$TD/etc/runlevels/default/webui" ] && grep -q 'installed, disabled' "$T/out" &&
+	ok "WEBUI-LAB-TOKEN: lab webui without the token stays disabled" || ko "WEBUI-LAB-TOKEN: tokenless lab webui enabled"
+
 # 4. the release target passes release-check; the lab target does not
 target; conf "SSH_AUTHORIZED_KEYS=$T/ak"; run y
 sh "$RC" -u tester -s testhost "$TD" > "$T/rc.out" 2>&1 && ok "release target passes release-check" || { ko "release target fails release-check"; cat "$T/rc.out"; }

@@ -93,8 +93,9 @@ WIFI_MLO=
 # 1 = also install the board's own Wi-Fi firmware build (RT-BE86U only; the driver prefers it)
 WIFI_BOARD_FW=
 # Web UI admin password. Set either of these to ENABLE the webui service at
-# boot; with neither, the webui stays disabled (it never runs its first-run
-# open setup on the LAN). WEBUI_PASSWORD: >= 6 characters, stored in the image
+# boot; with neither, the webui starts with the first-login setup token when
+# the binary has it (/run/webui/setup-token, root only), else it stays disabled
+# (it never runs its first-run open setup on the LAN). WEBUI_PASSWORD: >= 6 characters, stored in the image
 # only as /etc/webui/auth.conf (SALT + sha256(SALT || password)).
 # WEBUI_PASSWORD_HASH: "SALT:HASH" in that same format.
 WEBUI_PASSWORD=
