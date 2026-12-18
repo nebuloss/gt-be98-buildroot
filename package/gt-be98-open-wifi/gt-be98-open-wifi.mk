@@ -111,7 +111,9 @@
 # ow-rc17.4-int-2026-12-17 446547d9 (int lane, RC17.4): RC17.3 33f610cb + leak scrub (docs) + main 43ea40f5 census re-record
 #  + G9 helper bca_probe_registered() + ADDBA-GUARD (fw_fix_addba_burst keeps the firmware's ADDBA guard clear, drops only the
 #  forced resend: a second TID gets its Block Ack; qim16)
-GT_BE98_OPEN_WIFI_VERSION = 446547d92c3186a771598a1eeecbb10f2d1a316c
+# ow-rc17.5-cand-2026-12-18 208fd269 (int lane, RC17.5 candidate): RC17.4 446547d9 + CQM-K67 (3bd2a151 cherry-picked: the
+#  4.19-only cqm_config guard dropped every CQM RSSI notify on v7.2, so a station's bgscan never saw a signal edge)
+GT_BE98_OPEN_WIFI_VERSION = 208fd26957fe4b63360e3197e37bb3263b100bf5
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
