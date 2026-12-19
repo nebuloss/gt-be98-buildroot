@@ -2339,6 +2339,8 @@ apply_hostapd() {
 	sta_mon_apply
 	# a client bridge's network carries no wired trunk VLAN (gt-be98-l2
 	# reads the plan's repeater lines): the bridges follow the new plan
+	# [BOARD-GATE] RT-BE86U only
+	! grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null ||
 	[ ! -x "$WIFI_L2" ] || "$WIFI_L2" sync > /dev/null 2>&1 || ewarn "gt-be98-l2 sync: a bridge's trunk VLAN could not follow its mode"
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1

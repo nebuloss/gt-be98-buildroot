@@ -68,11 +68,16 @@ conf_get() {
 	sed -n "s/^$1=\"\\{0,1\\}\\([$2]*\\)\"\\{0,1\\}\$/\\1/p" "$LAN_CONF" 2>/dev/null | tail -n1
 }
 
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 WIFI_CONFS=${GT_BE98_WIFI_CONFS:-/etc/conf.d/gt-be98-wifi-ap /etc/conf.d/gt-be98-wifi}
 # rc 0 when the box is a mesh LEAF: a station block of the Wi-Fi network list
 # with trunk=1 (the configuration only, as rnr0's role)
 is_leaf() {
 	local f nl
+	board_rtbe86u || return 1	# [BOARD-GATE] a GT-BE98 is never a mesh leaf here
 	nl=
 	for f in $WIFI_CONFS; do
 		[ -f "$f" ] || continue
@@ -215,7 +220,7 @@ put_result() {
 fail_json() {	# port kind secs message
 	j=$(printf '{"port":"%s","kind":"%s","seconds":%s,"state":"refused","at":%s,"frames":0,"untagged":null,"vlans":[],"not_probed":[],"switch":{},"error":"%s"}' \
 		"$1" "$2" "${3:-0}" "$(date +%s)" "$(jstr "$4")")
-	case "$1" in [4-7]|rnr0|rnr[2-6]) put_result "$1" "$j" ;; esac
+	case "$1" in [4-7]|rnr0|rnr2|rnr3) put_result "$1" "$j" ;; rnr[4-6]) ! board_rtbe86u || put_result "$1" "$j" ;; esac
 	printf '%s\n' "$j"
 	say "gt-be98-lan detect: $4"
 	exit 1
@@ -245,6 +250,7 @@ detect() {
 	port=${1:-}; secs=${2:-}
 	case "$port" in [4-7]) kind=jack; dev=rnr1 ;; rnr0|rnr[2-6]) kind=runner; dev=$port ;;
 		*) fail_json "$port" "" 0 "port must be a jack 4..7 or rnr0, rnr2..rnr6" ;; esac
+	case "$port" in rnr[4-6]) board_rtbe86u || fail_json "$port" "" 0 "port must be a jack 4..7 or rnr0, rnr2, rnr3" ;; esac
 	case "$secs" in ''|*[!0-9]*) fail_json "$port" "$kind" 0 "seconds must be $SECS_MIN..$SECS_MAX" ;; esac
 	[ "$secs" -ge $SECS_MIN ] && [ "$secs" -le $SECS_MAX ] || fail_json "$port" "$kind" 0 "seconds must be $SECS_MIN..$SECS_MAX"
 	secs=$((secs + 0))
@@ -304,7 +310,7 @@ detect() {
 }
 
 detect_status() {
-	case "${1:-}" in [4-7]|rnr0|rnr[2-6]) ;; *) say "usage: gt-be98-lan detect-status <4..7|rnr0|rnr2..rnr6>"; exit 2 ;; esac
+	case "${1:-}" in [4-7]|rnr0|rnr2|rnr3) ;; rnr[4-6]) board_rtbe86u || { say "usage: gt-be98-lan detect-status <4..7|rnr0|rnr2|rnr3>"; exit 2; } ;; *) say "usage: gt-be98-lan detect-status <4..7|rnr0|rnr2..rnr6>"; exit 2 ;; esac
 	if [ -r "$RUN_DIR/detect-$1.json" ]; then cat "$RUN_DIR/detect-$1.json"
 	else printf '{"port":"%s","state":"none"}\n' "$1"; fi
 }

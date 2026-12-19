@@ -146,6 +146,10 @@ WIFI_REPEATERS=${GT_BE98_WIFI_REPEATERS:-/run/gt-be98-wifi/repeaters}
 LAN_CONF=${GT_BE98_LAN_CONF:-/etc/conf.d/gt-be98-lan}
 L2_STATE=${GT_BE98_L2_STATE:-${GT_BE98_RUN:-/run}/gt-be98-l2}
 LAN_APPLIED=${GT_BE98_LAN_APPLIED:-${GT_BE98_RUN:-/run}/gt-be98-lan.applied}
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 LAN_TRIPPED=${GT_BE98_LAN_TRIPPED:-${GT_BE98_RUN:-/run}/gt-be98-lan.tripped}
 # the latch lock, shared with gt-be98-lan (its lan_lock_try: the same code)
 LAN_LOCK=$LAN_TRIPPED.lock
@@ -696,9 +700,33 @@ bh_uplink() {
 # older one (a bare jack's rule without its <jack>.<vid>, before 2026-12-11)
 # is reloaded, not adopted
 bh_adoptable() {
+	# [BOARD-GATE] a GT-BE98 runs its RC's table (bare rnr2, rnr3; no rnr0, rnr4..rnr6)
+	if ! board_rtbe86u; then grep -q -F "ether saddr $1 iifname \"rnr2\""; return; fi
 	grep -q -F "ether saddr $1 iifname \"rnr2*\""
 }
+# [BOARD-GATE] the GT-BE98's table: its RC's, verbatim
+bh_ruleset_gt() {
+	cat <<-EOF
+	table bridge gt_be98_bh_guard
+	delete table bridge gt_be98_bh_guard
+	table bridge gt_be98_bh_guard {
+		counter loop_rnr1 { }
+		counter loop_rnr2 { }
+		counter loop_rnr3 { }
+		counter loop_other { }
+		chain pre {
+			type filter hook prerouting priority -300; policy accept;
+			iifname "bhs.*" accept
+			ether saddr $1 iifname "rnr1.*" counter name loop_rnr1 drop
+			ether saddr $1 iifname "rnr2" counter name loop_rnr2 drop
+			ether saddr $1 iifname "rnr3" counter name loop_rnr3 drop
+			ether saddr $1 counter name loop_other drop
+		}
+	}
+	EOF
+}
 bh_ruleset() {
+	if ! board_rtbe86u; then bh_ruleset_gt "$@"; return; fi
 	cat <<-EOF
 	table bridge gt_be98_bh_guard
 	delete table bridge gt_be98_bh_guard
@@ -1132,6 +1160,8 @@ selftest() {
 	LT=rnr0 tcheck detach rnr3.20 brwifi200020 'trunk rnr0\nuplink rnr0\nvid 20\nmade_bridge 1\nmade_vlan 1\nuser wifi\nuser lan\nwired lan rnr3.20 1\n' " rnr3"	# a bridge on a wired trunk: never a trunk jack (a stale porttag)
 	tcheck keep   rnr6.20 brwifi200020 "${B}wired lan rnr6.20 1\n" " rnr6"		# the last jack (rnr6) too
 	TPORTS_APPLIED= TRIP_LIST=$NL; LT=
+	# [BOARD-GATE] the RT-BE86U's table (its release file's board line)
+	BGR=$(mktemp); printf 'board RT-BE86U\n' > "$BGR"; BGR_SAVE=${GT_BE98_RELEASE_FILE-}; export GT_BE98_RELEASE_FILE="$BGR"
 	# the loop guard's rule set: every bare jack's rule matches its VLAN sub-interfaces too
 	for jp in rnr2 rnr3 rnr4 rnr5 rnr6; do
 		n=$((n + 1))
@@ -1149,6 +1179,22 @@ selftest() {
 	n=$((n + 1))
 	if bh_ruleset 02:00:00:00:00:02 | bh_adoptable 02:00:00:00:00:01; then echo "FAIL bh guard: another station's table adopted"; fail=$((fail + 1))
 	else echo "ok   bh guard: another station's table reloaded"; fi
+	# [BOARD-GATE] a GT-BE98 (no board line): its RC's table, verbatim (bare rnr2,
+	# rnr3; no rnr0, rnr4..rnr6), adopted in that form only
+	printf 'release=x\n' > "$BGR"
+	n=$((n + 1))
+	if [ "$(bh_ruleset 02:00:00:00:00:01)" = "$(bh_ruleset_gt 02:00:00:00:00:01)" ] &&
+	   bh_ruleset 02:00:00:00:00:01 | grep -q -F 'iifname "rnr2" counter name loop_rnr2 drop' &&
+	   ! bh_ruleset 02:00:00:00:00:01 | grep -q -E 'loop_rnr[0456]'; then echo "ok   bh guard (GT-BE98): the RC table, bare rnr2/rnr3, no rnr0/rnr4..rnr6"
+	else echo "FAIL bh guard (GT-BE98): not the RC table"; fail=$((fail + 1)); fi
+	n=$((n + 1))
+	if bh_ruleset 02:00:00:00:00:01 | bh_adoptable 02:00:00:00:00:01; then echo "ok   bh guard (GT-BE98): its table adopted"
+	else echo "FAIL bh guard (GT-BE98): its table not adopted"; fail=$((fail + 1)); fi
+	n=$((n + 1))
+	printf 'board RT-BE86U\n' > "$BGR"; x=$(bh_ruleset 02:00:00:00:00:01); printf 'release=x\n' > "$BGR"
+	if printf '%s\n' "$x" | bh_adoptable 02:00:00:00:00:01; then echo "FAIL bh guard (GT-BE98): an RT-BE86U-form table adopted"; fail=$((fail + 1))
+	else echo "ok   bh guard (GT-BE98): an RT-BE86U-form table reloaded"; fi
+	if [ -n "$BGR_SAVE" ]; then export GT_BE98_RELEASE_FILE="$BGR_SAVE"; else unset GT_BE98_RELEASE_FILE; fi; rm -f "$BGR"
 	# lan_conf reads the applied file of gt-be98-lan: <expect "R0LAN VN_rnr0"> <trunk> <applied lines>
 	LCA=$(mktemp)
 	acheck0() {

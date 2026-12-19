@@ -140,6 +140,10 @@ TIMEOUT=${GT_BE98_TIMEOUT:-timeout}
 HAPCLI=${GT_BE98_HOSTAPD_CLI:-hostapd_cli}
 PLAN=$RUNDIR/gt-be98-wifi/gen/plan
 WIFI_CONF=${GT_BE98_WIFI_CONF:-/etc/conf.d/gt-be98-wifi}
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 ST=$RUNDIR/gt-be98-rfscan
 
 log() { $LOGGER -t gt-be98-rfscan -- "$*" 2>/dev/null || echo "gt-be98-rfscan: $*" >&2; }
@@ -157,7 +161,8 @@ band_dev() {
 	local d m
 	d=$(awk -v b="$1" '$1 == "radio" && $2 == b && $3 ~ /^[A-Za-z0-9_.-]+$/ { print $3; exit }' "$PLAN" 2>/dev/null)
 	[ -n "$d" ] && { echo "$d"; return; }
-	m=$(sed -n 's/^WIFI_RADIO_DEVS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$WIFI_CONF" 2>/dev/null | tail -1)
+	m=
+	board_rtbe86u && m=$(sed -n 's/^WIFI_RADIO_DEVS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$WIFI_CONF" 2>/dev/null | tail -1)
 	if [ -n "$m" ]; then
 		for d in $m; do
 			case "$d" in "$1="*) d=${d#*=}; case "$d" in *[!A-Za-z0-9_.-]* | '') ;; *) echo "$d" ;; esac; return ;; esac

@@ -1382,6 +1382,11 @@ MACALLOC=${GT_BE98_MACALLOC:-$(dirname "$0")/gt-be98-macalloc}
 MALIB=$(sh "$MACALLOC" --awk) || exit 1
 EXTF=${EXTF:-}
 [ -n "$EXTF" ] && [ -r "$EXTF" ] && [ -f "$EXTF" ] || EXTF=
+# [BOARD-GATE] the RT-BE86U's radio set and MAC-ALLOC blocks run only where the
+# image's release file says "board RT-BE86U" (build time, no setting): a GT-BE98
+# renders as its RC did
+B86=0
+grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null && B86=1
 [ -n "$NETS" ] && [ -n "$OUT" ] || usage
 [ -f "$NETS" ] || { echo "gt-be98-wifi-gen: $NETS: no such file" >&2; exit 1; }
 case "$NOW" in
@@ -1421,7 +1426,7 @@ S=${SLOTS:-/dev/null}
 # the network objects (-L): absent or unreadable = none (header)
 [ -n "$NETOBJ" ] && [ -r "$NETOBJ" ] && [ -f "$NETOBJ" ] || NETOBJ=
 
-LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
+LC_ALL=C awk -v board86="$B86" -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
 	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v extf="$EXTF" -v staband="$STABAND" -v stamlo="$STAMLO" "$MALIB"'
@@ -2592,6 +2597,7 @@ END {
 		# refused only when a radio=, station= or backhaul= block names it; the
 		# networks with it in bands= render nowhere there (as a radio with no
 		# address, below). The default -d names all four.
+		if (!board86 && !(b in dev)) { err("no netdev for radio " b " (-d)"); continue }
 		if (!(b in dev)) {
 			if ((b in rseen) || (nsta && stab == b) || (bhi && bhband == b)) err("radio " b ": not on this board (no netdev for it in -d)")
 			else for (i = 1; i <= nnet; i++) if ((i, b) in hasb) { warn("radio " b ": not on this board (-d): its networks are not rendered there"); break }
@@ -2851,13 +2857,15 @@ END {
 	if (extf != "") while ((getline xl < extf) > 0) {
 		if (split(xl, xf, " ") >= 2 && ma_fixed(xf[1], xf[2]) != "") owner[tolower(xf[2])] = xf[1]
 	}
-	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (b in bmac) ma_fixed("radio " b, bmac[b]) }
-	for (a in cseen) ma_fixed(cseen[a], a)
+	if (board86) {
+		for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (b in bmac) ma_fixed("radio " b, bmac[b]) }
+		for (a in cseen) ma_fixed(cseen[a], a)
+	}
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
 		if (!(b in bmac)) continue
 		anc[b] = bmac[b]; blk[b] = defblk(b); aix[b] = lastbyte(bmac[b]) % 8
-		if (b != "6g") {
+		if (board86 && b != "6g") {
 			x = ma_block("radio " b, blk[b], 1)
 			if (x != "") blk[b] = x
 			else warn("radio " b ": no free address block for its secondaries near " blk[b])
@@ -2869,9 +2877,21 @@ END {
 			parsemac(bmac[b], tmo)
 			if (int(tmo[0] / 2) % 2 == 0) {
 				cand = hex2(tmo[0] + 2) substr(bmac[b], 3, 12) ":" hex2(tmo[5] - tmo[5] % 8)
-				x = ma_block("radio " b, cand, 0)
-				if (x != "") { anc[b] = x; blk[b] = x; aix[b] = 0 }
-				else warn("radio 6g: no free locally administered block near " cand ": the anchor stays the radio address")
+				if (board86) {
+					x = ma_block("radio " b, cand, 0)
+					if (x != "") { anc[b] = x; blk[b] = x; aix[b] = 0 }
+					else warn("radio 6g: no free locally administered block near " cand ": the anchor stays the radio address")
+				} else {
+					# [BOARD-GATE] the GT-BE98: the RC rule, verbatim
+					ok6 = 1
+					for (s = 0; s <= 7; s++) {
+						x = substr(cand, 1, 15) hex2(tmo[5] - tmo[5] % 8 + s)
+						for (bj = 1; bj <= nbands; bj++) if ((BANDS[bj] in bmac) && bmac[BANDS[bj]] == x) ok6 = 0
+						if (x in cseen) ok6 = 0
+					}
+					if (ok6) { anc[b] = cand; blk[b] = cand; aix[b] = 0 }
+					else warn("radio 6g: the locally administered block of " cand " holds an address in use: the anchor stays the radio address")
+				}
 			}
 		}
 		# a custom anchor (slot 0)

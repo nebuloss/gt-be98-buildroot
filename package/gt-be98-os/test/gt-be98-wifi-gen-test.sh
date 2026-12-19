@@ -12,6 +12,10 @@
 # station config must parse with wpa_supplicant.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [BOARD-GATE] these checks exercise the RT-BE86U leaf line (one-radio board, MAC-ALLOC
+# blocks): its image's release file says "board RT-BE86U". The GT-BE98's side:
+# the merge-base checks (RC rule) and gt-be98-wifi-service-test.sh's GT-BE98 case
+BG86=$(mktemp); printf 'release=test\nboard RT-BE86U\n' > "$BG86"; export GT_BE98_RELEASE_FILE="$BG86"
 # [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
 export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 G="$here/../src/sbin/gt-be98-wifi-gen"

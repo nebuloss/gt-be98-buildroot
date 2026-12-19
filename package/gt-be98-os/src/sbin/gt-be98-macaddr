@@ -138,7 +138,8 @@ ports() {
 	# the ports only: rnrN, never a VLAN sub-interface (rnr0.80 shares its
 	# parent's address and is no port of this policy)
 	for p in "$SYSNET"/rnr*; do
-		case ${p##*/} in rnr*[!0-9]*) continue ;; esac
+		# [BOARD-GATE] RT-BE86U only (a GT-BE98 lists them as its RC did)
+		case ${p##*/} in rnr*[!0-9]*) ! board_alloc || continue ;; esac
 		[ -e "$p" ] && echo "${p##*/}"
 	done
 }
@@ -236,7 +237,7 @@ case "${1:-}" in
 	rc=0
 	for i in "$@"; do
 		case "$i" in
-		rnr*[!0-9]*) warn "$i: not a Runner port"; rc=1 ;;
+		rnr*[!0-9]*) if board_alloc; then warn "$i: not a Runner port"; rc=1; else apply "$i" || rc=1; fi ;;
 		rnr[0-9]*) apply "$i" || rc=1 ;;
 		*) warn "$i: not a Runner port"; rc=1 ;;
 		esac

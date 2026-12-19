@@ -163,6 +163,10 @@ CONFD=${GT_BE98_CONFD:-/etc/conf.d/gt-be98-wifi}
 LOGDIR=${GT_BE98_LOGDIR:-/var/log}
 STATE=$RUNDIR/gt-be98-wifi
 S=$STATE/sta
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 # dnsmasq's files: NOT under $S (0700). dnsmasq drops to user nobody BEFORE it
 # sets its inotify watch on the resolv-file's directory (dnsmasq 2.93
 # dnsmasq.c: setuid at :787, inotify_dnsmasq_init at :857, inotify.c
@@ -249,7 +253,7 @@ rep_want() { repeater "$1" > /dev/null && ! fallen "$1" && echo on || echo off; 
 # [STA-TRUNK-RELOAD] the station is a mesh leaf's TRUNK (plan line "bhtrunk
 # <dev> ..."): its join is to a Multi-AP backhaul BSS, which admits no other
 # station, so it never falls back to 3-address
-trunk_sta() { awk -v d="$1" '$1 == "bhtrunk" && $2 == d { f = 1 } END { exit !f }' "$STATE/gen/plan" 2>/dev/null; }
+trunk_sta() { board_rtbe86u || return 1; awk -v d="$1" '$1 == "bhtrunk" && $2 == d { f = 1 } END { exit !f }' "$STATE/gen/plan" 2>/dev/null; }
 # ---- the fallback state of station $1: $S/<dev>.fb ("state bridging|bridged|
 # fallen", "trial <epoch>", "since <epoch>", "why <text>") ----
 now() { echo "${GT_BE98_NOW:-$(date +%s)}"; }
@@ -477,7 +481,7 @@ up() {
 		# [STA-TRUNK-RELOAD] every join is a new bridging trial: a trial
 		# from an earlier join (a reload restarts wpa_supplicant) would
 		# expire at once and fall back a link that is only rejoining
-		if repeater "$d" > /dev/null && ! fallen "$d"; then fb_set "$d" "state bridging" "trial $(now)"; fi
+		if board_rtbe86u && repeater "$d" > /dev/null && ! fallen "$d"; then fb_set "$d" "state bridging" "trial $(now)"; fi
 		log "$d: wpa_supplicant started"
 	fi
 	echo "$sum" > "$S/$d.sum"
@@ -762,7 +766,7 @@ fbcheck() {
 	trunk_sta "$d" && return 0
 	# a link that WAS bridged and is not now (a rejoin, a supplicant
 	# restart) gets a new trial, not a verdict on the old one
-	if [ "$(fb_get "$d" state)" = bridged ]; then fb_set "$d" "state bridging" "trial $t"; return 0; fi
+	if board_rtbe86u && [ "$(fb_get "$d" state)" = bridged ]; then fb_set "$d" "state bridging" "trial $t"; return 0; fi
 	tr=$(fb_get "$d" trial)
 	[ -n "$tr" ] || { fb_set "$d" "state bridging" "trial $t"; return 0; }
 	[ $(( t - tr )) -ge "$STA_BRIDGE_WAIT" ] || return 0
@@ -818,7 +822,8 @@ linkwatch() {
 		lw_put "$d" "$t" 0 "$svc" "$gap"
 		return 0
 	fi
-	sig=$(lw_stall "$d") || sig=
+	sig=
+	! board_rtbe86u || sig=$(lw_stall "$d") || sig=
 	if [ -n "$sig" ] && [ $((t - svc)) -ge "$gap" ]; then
 		next=3	# [D4] the firmware stall: straight to the service restart
 	else

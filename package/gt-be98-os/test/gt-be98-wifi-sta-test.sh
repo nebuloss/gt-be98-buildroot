@@ -13,6 +13,10 @@
 set -u
 case "${SH:-sh}" in *busybox*) echo "skip: SH=$SH (busybox applets shadow the fakes, see the header)"; exit 0 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
+# [BOARD-GATE] these checks exercise the RT-BE86U leaf line (mesh leaf, its jacks
+# rnr3..rnr6, ...): its image's release file says "board RT-BE86U". The GT-BE98's
+# side of each gate: gt-be98-boardgate-test.sh
+BG86=$(mktemp); printf 'release=test\nboard RT-BE86U\n' > "$BG86"; export GT_BE98_RELEASE_FILE="$BG86"
 H="$here/../src/sbin/gt-be98-wifi-sta"
 T=$(mktemp -d)
 # the fakes' sleepers are found by their pid files

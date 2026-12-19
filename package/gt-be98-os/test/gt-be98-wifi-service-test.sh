@@ -1427,9 +1427,18 @@ rm -f "$T/iw-phy9"
 # RT-BE86U first-boot default (board/rt-be86u): one radio, 5gl=bcawl1, the
 # client bridge (station 4-address on network 1's bridge). No error and no
 # warning, scanning (no ssid) and joined; no other radio touched.
+# [BOARD-GATE] a GT-BE98 image (no board line) with the RT-BE86U's radio set: the
+# generator refuses the absent radios, as RC did (no plan, rc 1)
 B86=$here/../src/board/rt-be86u
 cp "$B86/gt-be98-networks.conf" "$T/objs"
 WIFI_RADIO_DEVS="5gl=bcawl1"
+rm -f "$T"/assoc-* "$T"/freq-*
+printf 'release=x\n' > "$T/release86"; export GT_BE98_RELEASE_FILE="$T/release86"
+cp "$B86/networks.conf" "$T/nets"; : > "$T/stalog"; : > "$T/brlog"; apply
+check "GT-BE98 (no board line) with WIFI_RADIO_DEVS=5gl=bcawl1: the generator refuses the three absent radios 2g, 5gh, 6g (RC behaviour)" \
+	"3" "$(grep -c 'no netdev for radio' "$T/out")"
+# the RT-BE86U: its release file's board line
+printf 'release=x\nboard RT-BE86U\n' > "$T/release86"
 rm -f "$T"/assoc-* "$T"/freq-*
 cp "$B86/networks.conf" "$T/nets"; : > "$T/stalog"; : > "$T/brlog"; apply
 check "RT-BE86U default (no ssid): rc 0, no error or warning, the station on bcawl1, no AP" \
@@ -1443,7 +1452,7 @@ check "RT-BE86U default + upstream set: rc 0, no error or warning, SAE+PSK on th
 	"$rc $(grep -c '^  [E!] ' "$T/out") $(grep -c '^	key_mgmt=WPA-PSK SAE$' "$G/sta-bcawl1.conf")"
 check "RT-BE86U: no other radio in the plan (2g, 5gh, 6g absent, nothing on bcawl0/2/3)" "0" \
 	"$(grep -cE 'bcawl[023]' "$G/plan")"
-unset WIFI_RADIO_DEVS
+unset WIFI_RADIO_DEVS GT_BE98_RELEASE_FILE; rm -f "$T/release86"
 # ---- rate limits (network rate_down/rate_up/rate_sta -> plan rate/ratesta -> tc, rate_apply) ----
 hap_down_all; : > "$T/tclog"; rm -f "$T"/tc-*
 { net 1 home psk2 password1 2g 10; printf 'rate_down=20000\nrate_up=5000\nrate_sta=02:00:5e:00:53:01 4000 1000\nrate_sta=02:00:5e:00:53:02 30000 0\n'; } > "$T/nets"; apply

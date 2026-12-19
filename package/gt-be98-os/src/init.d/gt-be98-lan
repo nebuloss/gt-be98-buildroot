@@ -134,6 +134,10 @@ description="Wired LAN: VLAN jacks in their networks' bridges, or a routed br-la
 LAN_CONF=${LAN_CONF_FILE:-/etc/conf.d/gt-be98-lan}
 # the role of rnr0 (`gt-be98-lan rnr0-role`: lan|uplink, the one decision)
 LANTOOL=${GT_BE98_LANTOOL:-/usr/sbin/gt-be98-lan}
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 APPLIED=${GT_BE98_LAN_APPLIED:-/run/gt-be98-lan.applied}
 DNSMASQ_PID=/run/gt-be98-lan-dnsmasq.pid
 # routed wired LAN (owner D19: routed-only through the bridge, never an rnr0
@@ -188,6 +192,7 @@ GW_FOLLOW=${GT_BE98_GW_FOLLOW-rc-service --ifstarted gt-be98-gw reload}
 extra_commands="features"
 features() {
 	local l=
+	board_rtbe86u || { echo "features tagged networks netbridges"; return 0; }
 	[ "$("$LANTOOL" leaf 2>/dev/null)" = yes ] && l=" leaf"
 	echo "features tagged networks netbridges leaftrunk$l"
 }
@@ -264,7 +269,8 @@ profile_parse() {
 # rnr3 (rnr1 is its RTL8372 uplink); the RT-BE86U's rnr3..rnr6 (its jacks
 # labelled 4..1, no rnr1/rnr2). A board without a port simply has no such
 # netdev: its profile is skipped at apply ("no such interface").
-BARE_PORTS="rnr2 rnr3 rnr4 rnr5 rnr6"
+BARE_PORTS="rnr2 rnr3"
+board_rtbe86u && BARE_PORTS="rnr2 rnr3 rnr4 rnr5 rnr6"
 
 # the VLAN-jack profiles of the bare ports (GT-BE98 rnr2, rnr3; RT-BE86U
 # rnr3..rnr6; a profile on a port the board lacks: skipped at apply) into VPORTS and
@@ -278,7 +284,9 @@ vports_conf() {
 	for p in rnr0 $BARE_PORTS; do
 		# rnr0 always, a bare port whose profile is a trunk's (tagged VLANs, or
 		# native=none): a mesh leaf's LAN trunk port (trunkport_conf)
-		if [ "$p" = rnr0 ] || trunk_profile "$p"; then
+		# [BOARD-GATE] a GT-BE98 has no leaf trunk port: every profile takes the
+		# bare-port path below (rnr0 refused there)
+		if board_rtbe86u && { [ "$p" = rnr0 ] || trunk_profile "$p"; }; then
 			[ "$p" = rnr0 ] || [ "$p" != "$t" ] || { eerror "$p is the Wi-Fi trunk port (WIFI_TRUNK): refused as a LAN trunk"; return 1; }
 			trunkport_conf "$p" || return 1
 			[ "$p" != rnr0 ] || { R0_NATIVE=$TP_NATIVE R0_TAGGED=$TP_TAGGED R0_ON=$TP_ON; }
@@ -531,8 +539,9 @@ load_conf() {
 	for p in $LAN_PORTS; do
 		case "$p" in
 		rnr0) eerror "rnr0 is the uplink and management port: never a LAN port"; return 1 ;;
-		rnr[1-6]) ;;
-		*) eerror "LAN port '$p' refused: rnr1..rnr6 only"; return 1 ;;
+		rnr[1-3]) ;;
+		rnr[4-6]) board_rtbe86u || { eerror "LAN port '$p' refused: rnr1, rnr2 or rnr3 only"; return 1; } ;;
+		*) if board_rtbe86u; then eerror "LAN port '$p' refused: rnr1..rnr6 only"; else eerror "LAN port '$p' refused: rnr1, rnr2 or rnr3 only"; fi; return 1 ;;
 		esac
 		[ "$p" != "$t" ] || { eerror "$p is the Wi-Fi trunk port (WIFI_TRUNK): refused"; return 1; }
 		case " $VPORTS ${TPORTS:-} " in *" $p "*) eerror "$p has a VLAN profile (LAN_PORT_$p) and is in LAN_PORTS: one or the other"; return 1 ;; esac

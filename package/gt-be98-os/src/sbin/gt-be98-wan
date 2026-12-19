@@ -88,6 +88,10 @@ SELF=${GT_BE98_WAN_SELF:-/usr/sbin/gt-be98-wan}
 FWD=${GT_BE98_FWD:-/usr/sbin/gt-be98-fwd}
 # the LAN tool: `gt-be98-lan rnr0-role` says whether rnr0 is a mesh leaf's LAN port
 LANTOOL=${GT_BE98_LAN_TOOL:-/usr/sbin/gt-be98-lan}
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 # dhcpcd's lease files (dhcpcd 10.2.4 config.h DBDIR; LEASEFILE "%s%s.lease",
 # LEASEFILE6 that + "6")
 DHCPCD_DB=${DHCPCD_DB:-/var/db/dhcpcd}
@@ -159,7 +163,8 @@ load() {
 	case "$W_PROTO" in dhcp|static|pppoe) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static or pppoe"; return 1 ;; esac
 	case "$W_PORT" in
 	rnr[0-3]) ;;
-	rnr[4-6]) [ -e "$SYSNET/$W_PORT" ] || { echo "WAN_PORT '$W_PORT': not on this board (rnr0..rnr3; rnr4..rnr6 where present)"; return 1; } ;;
+	rnr[4-6]) board_rtbe86u || { echo "WAN_PORT '$W_PORT': rnr0..rnr3"; return 1; }
+		[ -e "$SYSNET/$W_PORT" ] || { echo "WAN_PORT '$W_PORT': not on this board (rnr0..rnr3; rnr4..rnr6 where present)"; return 1; } ;;
 	*) echo "WAN_PORT '$W_PORT': rnr0..rnr3 (rnr4..rnr6 where present)"; return 1 ;;
 	esac
 	if [ -n "$W_VLAN" ]; then
@@ -857,7 +862,9 @@ cmd_status() {
 	# role=leaf: no WAN on this box. A mesh leaf's rnr0 is its LAN port (gt-be98-lan rnr0-role):
 	# dhcpcd runs no client on it (init.d/dhcpcd), the leaf reaches the Internet through the
 	# root over its backhaul. Else role=wan.
-	if [ "$W_IF" = rnr0 ] && [ -x "$LANTOOL" ] && [ "$("$LANTOOL" rnr0-role 2>/dev/null)" = lan ]; then
+	# [BOARD-GATE] RT-BE86U only (a GT-BE98 prints no role line)
+	if ! board_rtbe86u; then :
+	elif [ "$W_IF" = rnr0 ] && [ -x "$LANTOOL" ] && [ "$("$LANTOOL" rnr0-role 2>/dev/null)" = lan ]; then
 		echo "role=leaf"
 	else
 		echo "role=wan"

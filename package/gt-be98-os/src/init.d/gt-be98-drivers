@@ -64,6 +64,8 @@ stop() {
 	eend $?
 	# the Runner's rmmod steps post e0..ec; a shutdown ends on fe again
 	# (gt-be98-boot-done posted it before this service stopped)
+	# [BOARD-GATE] RT-BE86U only
+	grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null &&
 	case "${RC_RUNLEVEL:-}" in
 	shutdown|reboot) gt-be98-postcode fe "shutdown/reboot (after the Runner unload)" ;;
 	esac

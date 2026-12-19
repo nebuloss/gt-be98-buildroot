@@ -127,6 +127,10 @@ PROCNET=${GT_BE98_PROCNET:-/proc/sys/net}
 NETWORKS=${GT_BE98_NETWORKS:-/etc/gt-be98-networks.conf}
 GW_HOLD=${GT_BE98_GW_HOLD:-$RUNDIR/gt-be98-gw/hold}
 WIFI_PLAN=${GT_BE98_WIFI_PLAN:-$RUNDIR/gt-be98-wifi/gen/plan}
+# [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
+# release file says "board RT-BE86U" (written at build time from the board
+# option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
+board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
 
 err() { echo "gt-be98-l2: $*" >&2; logger -t gt-be98-l2 -- "$*" 2>/dev/null; return 1; }
 
@@ -136,7 +140,7 @@ valid_bridge() {
 }
 # rnr0..rnr3, bhs; rnr4..rnr6 only where the board has the netdev (the
 # RT-BE86U's jacks 3..1)
-valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; rnr[4-6]) [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
+valid_trunk() { case "$1" in rnr[0-3]|bhs) return 0 ;; rnr[4-6]) board_rtbe86u && [ -e "$SYSNET/$1" ] ;; *) return 1 ;; esac; }
 # a mesh link netdev: an AP_VLAN (<bss>.sta<aid>) or a Wi-Fi station
 valid_link() {
 	case "$1" in bcawl[0-9]*|wlan[0-9]*) ;; *) return 1 ;; esac
@@ -168,7 +172,7 @@ trunk_dev() {
 # wired port $1 on trunk $2: rnr1..rnr6 (RT-BE86U jacks rnr3..rnr6); rnr0 only on a mesh leaf (trunk bhs:
 # rnr0 is not the uplink there, it is the leaf's LAN trunk)
 valid_wired() {
-	case "$1" in rnr[1-6]) return 0 ;; rnr0) [ "${2:-}" = bhs ] ;; *) return 1 ;; esac
+	case "$1" in rnr[1-3]) return 0 ;; rnr[4-6]) board_rtbe86u ;; rnr0) board_rtbe86u && [ "${2:-}" = bhs ] ;; *) return 1 ;; esac
 }
 valid_vid() {
 	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
@@ -289,7 +293,8 @@ vid_mode() {
 	MODE=vlan
 	[ -n "${2:-}" ] && [ -e "$GW_HOLD/$2" ] && { MODE=gateway; return 0; }
 	[ -n "${2:-}" ] && [ -e "$L2/uplink-wifi/$2" ] && { MODE=gateway; return 0; }
-	if [ -n "${2:-}" ] && [ -r "$WIFI_PLAN" ]; then
+	# [BOARD-GATE] RT-BE86U only: a GT-BE98's modes stay its RC's
+	if [ -n "${2:-}" ] && [ -r "$WIFI_PLAN" ] && board_rtbe86u; then
 		while read -r k w m l _; do
 			[ "$k" = repeater ] && [ "$l" = "$2" ] && { rep=1; break; }
 		done < "$WIFI_PLAN"

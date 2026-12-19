@@ -6,6 +6,10 @@
 # 802.1Q table; every check has a control that differs in one input.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [BOARD-GATE] these checks exercise the RT-BE86U leaf line (mesh leaf, its jacks
+# rnr3..rnr6, ...): its image's release file says "board RT-BE86U". The GT-BE98's
+# side of each gate: gt-be98-boardgate-test.sh
+BG86=$(mktemp); printf 'release=test\nboard RT-BE86U\n' > "$BG86"; export GT_BE98_RELEASE_FILE="$BG86"
 L2="$here/../src/sbin/gt-be98-l2"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT

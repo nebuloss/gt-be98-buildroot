@@ -59,9 +59,15 @@ sh "$S" --apply >/dev/null
 check "apply leaves rnr0" 00:11:22:33:44:50 "$(cur rnr0)"
 check "apply sets rnr1" 02:11:22:33:44:51 "$(cur rnr1)"
 # [MAC-ALLOC] a VLAN sub-interface is no port: not in --status / --claims
+# (RT-BE86U only, [BOARD-GATE]: a GT-BE98 lists it, as RC did)
 port rnr0.80 00:11:22:33:44:50 2 BROADCAST,MULTICAST,UP
+printf 'board RT-BE86U\n' > "$T/release-sub"
 check "rnr0.80 is no port (--claims)" "rnr0 00:11:22:33:44:50
-rnr1 02:11:22:33:44:51" "$(sh "$S" --claims)"
+rnr1 02:11:22:33:44:51" "$(GT_BE98_RELEASE_FILE="$T/release-sub" sh "$S" --claims)"
+printf 'release=x\n' > "$T/release-sub"
+check "GT-BE98 (no board line): rnr0.80 still listed by --status (RC behaviour)" "rnr0 rnr0.80 rnr1" \
+	"$(GT_BE98_RELEASE_FILE="$T/release-sub" sh "$S" --status 2>/dev/null | awk '{print $1}' | sort | tr '\n' ' ' | sed 's/ $//')"
+rm -f "$T/release-sub"
 rm -rf "$T/net/rnr0.80"
 check "no rebind for a down port" "" "$(grep dhcpcd "$T/ip.log")"
 
