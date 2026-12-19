@@ -117,6 +117,8 @@ rtb() {	# a target with the RT-BE86U first-boot default and the generator
 	cp "$B86/networks.conf" "$TD/etc/hostapd/networks.conf"
 	cp "$B86/gt-be98-networks.conf" "$TD/etc/gt-be98-networks.conf"
 	cp "$G" "$TD/usr/sbin/gt-be98-wifi-gen"
+	# [BOARD-GATE] the RT-BE86U image's release file carries its board line
+	echo 'board RT-BE86U' >> "$TD/etc/gt-be98-release"
 }
 rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID='Up stream'" "BRIDGE_PASSPHRASE='correct horse 1'"
 if run ""; then
@@ -172,6 +174,37 @@ rtb; ov; conf "SSH_AUTHORIZED_KEYS=$T/ak" "LAB_OVERLAY=$T/ov"
 if run y; then ko "release accepted LAB_OVERLAY"; else
 	grep -q "must be empty in a release image:.*LAB_OVERLAY" "$T/out" && ok "release refuses LAB_OVERLAY" || ko "release refused LAB_OVERLAY without naming it: $(cat "$T/out")"
 fi
+
+# 6. [BOARD-GATE] a GT-BE98 tree (no board line): the release-file argument the
+# generator now gets changes nothing (WEBUI_PASSWORD is salted at random,
+# so its hash form stands in). The same runs through a copy of the
+# script without it must give the same rc, output and tree, byte for byte.
+A0=$T/apply-local-conf.nogate.sh
+sed 's/GT_BE98_RELEASE_FILE=[^ ]* sh "$G"/sh "$G"/' "$A" > "$A0"
+[ "$(cmp -l "$A" "$A0" 2>/dev/null | wc -l)" -gt 0 ] && [ "$(diff "$A" "$A0" | grep -c '^<')" = 1 ] &&
+	ok "GT-BE98 twin: the ungated copy differs in the one generator line" || ko "GT-BE98 twin: the strip did not take exactly one line"
+gtt() {	# GT-BE98 tree, case $1: plain | gen (a bridge default reaching the generator)
+	target; mkdir -p "$TD/etc/hostapd"; cp "$G" "$TD/usr/sbin/gt-be98-wifi-gen"
+	[ "$1" = gen ] || return 0
+	cp "$B86/networks.conf" "$TD/etc/hostapd/networks.conf"
+	cp "$B86/gt-be98-networks.conf" "$TD/etc/gt-be98-networks.conf"
+}
+twin() {	# case conf-args... -> both runs compared
+	c=$1; shift
+	for v in new old; do
+		gtt "$c"; conf "$@"
+		[ $v = new ] && s=$A || s=$A0
+		GT_BE98_LOCAL_CONF=$T/conf TARGET_DIR=$TD HOST_DIR=/nonexistent GT_BE98_RELEASE= \
+			GT_BE98_RELEASE_FILE=/nonexistent sh "$s" > "$T/out.$v" 2>&1
+		echo $? > "$T/rc.$v"; rm -rf "$T/tree.$v"; mv "$TD" "$T/tree.$v"
+	done
+	cmp -s "$T/rc.new" "$T/rc.old" && cmp -s "$T/out.new" "$T/out.old" && diff -r --no-dereference "$T/tree.new" "$T/tree.old" > /dev/null &&
+		ok "GT-BE98 twin ($c, rc $(cat "$T/rc.new")): $* identical" || ko "GT-BE98 twin ($c): $* differs: $(diff "$T/out.new" "$T/out.old" | head -3)"
+}
+twin plain "SSH_AUTHORIZED_KEYS=$T/ak" "SSH_HOSTKEY_DIR=$T/hk" "WEBUI_PASSWORD_HASH=ab:0123456789012345678901234567890123456789012345678901234567890abc" "NETCONSOLE=@/rnr0,6666@192.0.2.9/"
+twin plain "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up"
+twin gen "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_PASSPHRASE='correct horse 1'"
+twin gen "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_SECURITY=sae" "BRIDGE_PASSPHRASE=short"
 
 echo "apply-local-conf release test: $pass passed, $fail failed"
 [ $fail = 0 ]

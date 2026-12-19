@@ -212,7 +212,9 @@ if [ -n "$BRIDGE_SSID$BRIDGE_PASSPHRASE$BRIDGE_SECURITY" ]; then
 	G=$TARGET_DIR/usr/sbin/gt-be98-wifi-gen
 	if [ -f "$G" ]; then
 		GT=$(mktemp -d)
-		sh "$G" -n "$NC" -o "$GT/o" -s "$GT/slots" -m "5gl=00:00:5e:00:53:a4" -C 4 -d "5gl=bcawl1" \
+		# [BOARD-GATE] the image's own release file: its board line decides (the
+		# RT-BE86U's one radio, -d 5gl=bcawl1), as on the box
+		GT_BE98_RELEASE_FILE=$TARGET_DIR/etc/gt-be98-release sh "$G" -n "$NC" -o "$GT/o" -s "$GT/slots" -m "5gl=00:00:5e:00:53:a4" -C 4 -d "5gl=bcawl1" \
 			-L "$TARGET_DIR/etc/gt-be98-networks.conf" > "$GT/err" 2>&1 ||
 			{ echo "gt-be98-os: BRIDGE_*: refused by gt-be98-wifi-gen:" >&2; sed 's/^/  /' "$GT/err" >&2; rm -rf "$GT"; exit 1; }
 		rm -rf "$GT"

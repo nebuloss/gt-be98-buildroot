@@ -32,7 +32,7 @@ mutant "the service gap never doubles" 's/lw_put "$d" "$t" 0 "$t" $((gap \* 2 > 
 mutant "no cap on the gap" 's/lw_put "$d" "$t" 0 "$t" $((gap \* 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap \* 2))/lw_put "$d" "$t" 0 "$t" $((gap * 2))/'
 mutant "an active state counts as idle" 's/^	\*)	# AUTHENTICATING, ASSOCIATING, the handshakes: it is working on it$/	XX)/'
 mutant "association does not reset" 's/^		rm -f "$S\/$d.lw"$/		:/'
-mutant "escalations not logged" 's/log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, /echo "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, /'
+mutant "escalations not logged" 's/log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none})${sig:+, firmware/echo "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none})${sig:+, firmware/'
 mutant "STA_LINKWATCH=0 ignored" 's/^	\[ "$STA_LINKWATCH" = 1 \] || return 0$/	:/'
 mutant "the monitor does not run it" 's/^			linkwatch "$d" "$c" "$s"$/			:/'
 mutant "a stale state file survives a monitor restart" 's/^	rm -f "$S"\/\*.lw 2>\/dev\/null$/	:/'
