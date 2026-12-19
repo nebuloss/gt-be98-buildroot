@@ -36,6 +36,7 @@ target() {	# fresh fake target dir in $TD
 	printf '#!/bin/sh\n# webui build with the setup-token feature\n' > "$TD/usr/sbin/webui"
 	chmod +x "$TD/usr/sbin/webui"
 	echo 'release-mode yes' > "$TD/etc/gt-be98-release"
+	BOARD=	# [BOARD-GATE] gt-be98-os.mk's GT_BE98_BOARD (rtb: RT-BE86U)
 }
 conf() {	# KEY=VALUE... -> $T/conf
 	: > "$T/conf"
@@ -43,7 +44,7 @@ conf() {	# KEY=VALUE... -> $T/conf
 }
 run() {	# release(y|"") -> rc
 	GT_BE98_LOCAL_CONF=$T/conf TARGET_DIR=$TD HOST_DIR=/nonexistent GT_BE98_RELEASE=$1 \
-		sh "$A" > "$T/out" 2>&1
+		GT_BE98_BOARD=$BOARD sh "$A" > "$T/out" 2>&1
 }
 
 # 1. each lab key: refused in release, accepted in lab mode
@@ -113,12 +114,10 @@ sh "$RC" -u tester -s testhost "$TD" > "$T/rc.out" 2>&1
 B86=$here/../src/board/rt-be86u
 G=$here/../src/sbin/gt-be98-wifi-gen
 rtb() {	# a target with the RT-BE86U first-boot default and the generator
-	target; mkdir -p "$TD/etc/hostapd"
+	target; BOARD=RT-BE86U; mkdir -p "$TD/etc/hostapd"
 	cp "$B86/networks.conf" "$TD/etc/hostapd/networks.conf"
 	cp "$B86/gt-be98-networks.conf" "$TD/etc/gt-be98-networks.conf"
 	cp "$G" "$TD/usr/sbin/gt-be98-wifi-gen"
-	# [BOARD-GATE] the RT-BE86U image's release file carries its board line
-	echo 'board RT-BE86U' >> "$TD/etc/gt-be98-release"
 }
 rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID='Up stream'" "BRIDGE_PASSPHRASE='correct horse 1'"
 if run ""; then
@@ -128,6 +127,12 @@ if run ""; then
 	[ "$(stat -c %a "$TD/etc/hostapd/networks.conf")" = 600 ] && ok "lab: the list is 0600" || ko "lab: list mode $(stat -c %a "$TD/etc/hostapd/networks.conf")"
 	grep -q 'bridge: upstream set (psk2sae)' "$T/out" && ok "lab: the summary names the bridge" || ko "lab: no bridge summary: $(tail -1 "$T/out")"
 else ko "lab: BRIDGE_SSID refused: $(cat "$T/out")"; fi
+# [BOARD-GATE] the board comes from gt-be98-os.mk, not the target (its release
+# file is written after apply-local-conf: absent on a fresh build)
+rtb; rm -f "$TD/etc/gt-be98-release"; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_PASSPHRASE='correct horse 1'"
+run "" && ok "lab: fresh RT-BE86U target (no release file yet): the generator accepts" || ko "lab: fresh RT-BE86U target refused: $(cat "$T/out")"
+rtb; BOARD=; echo 'board RT-BE86U' >> "$TD/etc/gt-be98-release"; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_PASSPHRASE='correct horse 1'"
+run "" && ko "lab: a stale target board line decided the generator" || ok "lab: without GT_BE98_BOARD a stale target board line decides nothing"
 rtb; conf "SSH_AUTHORIZED_KEYS=$T/ak" "BRIDGE_SSID=Up" "BRIDGE_SECURITY=sae" "BRIDGE_PASSPHRASE=short"
 run "" && ko "lab: a 5-character SAE passphrase accepted" ||
 	{ grep -q 'refused by gt-be98-wifi-gen' "$T/out" && ok "lab: the generator refuses a bad passphrase (build fails)" || ko "lab: refused without the generator's reason: $(cat "$T/out")"; }
@@ -194,7 +199,7 @@ twin() {	# case conf-args... -> both runs compared
 	for v in new old; do
 		gtt "$c"; conf "$@"
 		[ $v = new ] && s=$A || s=$A0
-		GT_BE98_LOCAL_CONF=$T/conf TARGET_DIR=$TD HOST_DIR=/nonexistent GT_BE98_RELEASE= \
+		GT_BE98_LOCAL_CONF=$T/conf TARGET_DIR=$TD HOST_DIR=/nonexistent GT_BE98_RELEASE= GT_BE98_BOARD= \
 			GT_BE98_RELEASE_FILE=/nonexistent sh "$s" > "$T/out.$v" 2>&1
 		echo $? > "$T/rc.$v"; rm -rf "$T/tree.$v"; mv "$TD" "$T/tree.$v"
 	done
