@@ -868,10 +868,17 @@ hap_daemon_start() {
 # build), where hostapd 2.12 would append a second radio's config to the
 # first radio's iface (hostapd_interface_init_bss matches iface->phy): the
 # netdev name then, one key per radio (as q467's arm)
+# [HAPKEY-RADIO-COUNT] only RADIO netdevs count: a radio's own extra BSSes
+# (bcawl0-1 ...) and its 4-addr AP_VLANs (bcawl0.sta0 ...) sit on the same
+# wiphy. Counting them turned the key into the netdev name on any radio that
+# already had one extra BSS or a backhaul station, so hostapd took the ADD as
+# a new PHY, failed it ("nl80211 driver initialization failed") and every
+# SSID add restarted the radio (backhaul drop; qim43, 12-21)
 hap_key() {
 	local d=$1 phy o n=0
 	phy=$(radio_phy "$d") || return 1
 	for o in "$SYSNET"/bcawl[0-9]*; do
+		case ${o##*/} in *[!a-z0-9]*) continue ;; esac
 		[ "$(cat "$o/phy80211/name" 2>/dev/null)" = "$phy" ] && n=$((n + 1))
 	done
 	if [ "$n" -gt 1 ]; then echo "$d"; else echo "$phy"; fi
