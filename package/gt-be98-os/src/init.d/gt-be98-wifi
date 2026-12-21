@@ -2072,9 +2072,14 @@ mlo_members_stale() {
 # clears the record. Any other MLO change keeps the MLD-RADIO-RESTART path.
 # 0 = the loaded module held an MLD and the network list plans none (the list
 # rendered in a subshell, nothing of the running config changed)
+# [MLD-STALE-LIST-PATH] rendered as apply_hostapd renders it: ap_override first (the web UI writes the list's
+# path to the -ap file only; conf.d has WIFI_NETWORKS= empty). Without it the render saw no list, so every
+# reload (and every start with the module loaded) beside an AP MLD read "the last MLO network is gone" and
+# reloaded the Wi-Fi module (q48 12-21: each web UI network add = every client off ~35 s)
 mld_stale() {
 	[ -s "$STATE/mld.load" ] || return 1
-	( gen_networks ) > /dev/null 2>&1
+	# (ap_override as apply; then wifi_networks_path, the KO-LIST-PATH reader, for a run whose -ap read is stubbed)
+	( ap_override; WIFI_NETWORKS=$(wifi_networks_path); gen_networks ) > /dev/null 2>&1
 	[ -z "$(mld_want)" ]
 }
 # after hostapd is gone: the MLD control sockets and interfaces of every

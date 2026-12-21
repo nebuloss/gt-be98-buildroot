@@ -1356,6 +1356,15 @@ check "KO-LIST-PATH: an AP MLD added, list path only in the -ap file: reloaded a
 unset WIFI_NETWORKS; check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (2 for mld_ap=1 without mld_2g)" "2" "$(mlo_members_want)"
 mlo_nets | sed 's/^mld_ap=1$/mld_ap=1\nmld_2g=1/' > "$T/nets"; unset WIFI_NETWORKS
 check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (3 with mld_2g=1)" "3" "$(mlo_members_want)"
+# [MLD-STALE-LIST-PATH] mld_stale renders the list as apply will (the -ap file's path, ap_override): on the box (q48, 12-21)
+# every web UI add beside an AP MLD read "the last MLO network is gone" and reloaded the Wi-Fi module: with WIFI_NETWORKS
+# empty (conf.d: WIFI_NETWORKS= set but empty, as here) the render had no list at all. Scored on mld_stale itself, the MLD of this load recorded as on the box.
+echo "02:00:00:00:00:01" > "$T/run/gt-be98-wifi/mld.load"
+{ mlo_nets; printf 'network=2\nssid=guest\nsecurity=psk2\npassphrase=password2\nbands=2g 5gl\nvlan=20\n'; } > "$T/nets"; WIFI_NETWORKS=
+check "MLD-STALE-LIST-PATH: a plain network added beside the AP MLD, list path only in the -ap file: not stale (no module reload)" "1" "$(mld_stale; echo $?)"
+{ mlo_nets 37 0; printf 'network=2\nssid=guest\nsecurity=psk2\npassphrase=password2\nbands=2g 5gl\nvlan=20\n'; } > "$T/nets"; WIFI_NETWORKS=
+check "MLD-STALE-LIST-PATH control: the MLD deleted, list path only in the -ap file: stale" "0" "$(mld_stale; echo $?)"
+rm -f "$T/run/gt-be98-wifi/mld.load"
 WIFI_NETWORKS=$SAVE_NETS; WIFI_AP_CONF=/nonexistent/gt-be98-wifi-ap
 # [KO-IDENT] as on the box: no srcversion at all (no MODULE_SRCVERSION_ALL, no MODULE_VERSION); the loaded module
 # is known by its GNU build-id note (sysfs notes), found among the module file's bytes (q626: srcversion read
