@@ -36,5 +36,13 @@ mutant "escalations not logged" 's/log "$d: linkwatch: not associated for $((t -
 mutant "STA_LINKWATCH=0 ignored" 's/^	\[ "$STA_LINKWATCH" = 1 \] || return 0$/	:/'
 mutant "the monitor does not run it" 's/^			linkwatch "$d" "$c" "$s"$/			:/'
 mutant "a stale state file survives a monitor restart" 's/^	rm -f "$S"\/\*.lw 2>\/dev\/null$/	:/'
+# [LW-RATE] (leaf 12-21: the D4 stall restarted gt-be98-wifi every ~65 s)
+mutant "LW-RATE: the -16 count reads the whole log (failures before the restart count)" 's/^	o=$(num "$(cat "$S\/$d.lwlog" 2>\/dev\/null)" 0)$/	o=0/'
+mutant "LW-RATE: the monitor marks no log size" 's/^		wc -c < "$f" > "$S\/$d.lwlog"$/		:/'
+mutant "LW-RATE: a step 3 keeps no limit for its restart" 's/^			! board_rtbe86u || printf .svc %s\\ngap %s\\n. "$t" "$(lw_get "$d" gap)" > "$S\/$d.lwsvc"$/			:/'
+mutant "LW-RATE: the monitor does not carry the limit" 's/^		lw_put "$d" "" 0 "$(sed -n .s\/^svc \/\/p. "$f")" "$(sed -n .s\/^gap \/\/p. "$f")"$/		:/'
+mutant "LW-RATE: the carry keeps the idle period" 's/^		lw_put "$d" "" 0 "$(sed/		lw_put "$d" 1 2 "$(sed/'
+mutant "LW-RATE: the GT-BE98 carries too (no board gate)" 's/^	local f d\n//; /^lw_monitor_start() {$/,/^}$/ s/^	board_rtbe86u || return 0$/	:/'
+mutant "LW-RATE: association keeps the carried limit" 's/^		rm -f "$S\/$d.lwsvc"$/		:/'
 echo "linkwatch mutants: $killed killed, $survived survived"
 [ $survived = 0 ]

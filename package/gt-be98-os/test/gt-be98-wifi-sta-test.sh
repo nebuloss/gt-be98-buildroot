@@ -463,5 +463,44 @@ check "the monitor clears the link watchdog state when it starts (no idle period
 check "the monitor runs linkwatch for every station" yes "$(sed -n '/^monitor()/,/^}/p' "$H" | grep -q 'linkwatch "$d" "$c" "$s"' && echo yes || echo no)"
 : > "$T/confd"; kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; rm -f "$LW"
 
+# ---- [LW-RATE] the D4 stall vs the service restart it causes (leaf 12-21: a step 3 every ~65 s) ----
+# The supplicant log is appended across restarts: only what follows the monitor's start counts;
+# a step 3's rate limit (svc, gap) is carried over the restart; its idle period is not.
+WL="$T/logs/wpa_supplicant-bcawl0.log"; mkdir -p "$T/logs"
+printf '#!/bin/sh\ncat "$FAKE/dmesg" 2>/dev/null\n' > "$T/bin/dmesg"; chmod +x "$T/bin/dmesg"; : > "$T/dmesg"
+lwmon() {	# the monitor's start, then stopped (no station in the plan: the loop does nothing)
+	${SH:-sh} "$H" monitor > /dev/null 2>&1 & m=$!; sleep 1; kill $m 2>/dev/null; wait $m 2>/dev/null
+}
+echo 'STA_WAIT=1' > "$T/confd"; rm -f "$LW" "$S/bcawl0.lwsvc" "$S/bcawl0.lwlog"; scan; lwsup
+printf 'CTRL-EVENT-SCAN-FAILED ret=-16\nCTRL-EVENT-SCAN-FAILED ret=-16\n' > "$WL"
+GT_BE98_NOW=50000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=50010 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "LW-RATE: 2 scans failed -16: D4, step 3 at the next poll, its limit kept for the restart (svc gap)" "rc-service gt-be98-wifi restart|svc 50010|gap 1200" \
+	"$(log 'rc-service')|$(tr '\n' '|' < "$S/bcawl0.lwsvc" 2>/dev/null | sed 's/|$//')"
+lwmon
+check "LW-RATE: the monitor's start keeps the step-3 limit, not the idle period; the log size marked" "svc=50010 gap=1200 step=0 since= lwsvc=no lwlog=$(wc -c < "$WL")" \
+	"svc=$(sed -n 's/^svc //p' "$LW") gap=$(sed -n 's/^gap //p' "$LW") step=$(sed -n 's/^step //p' "$LW") since=$(sed -n 's/^since //p' "$LW") lwsvc=$([ -f "$S/bcawl0.lwsvc" ] && echo yes || echo no) lwlog=$(cat "$S/bcawl0.lwlog" 2>/dev/null)"
+GT_BE98_NOW=50075 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=50085 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "LW-RATE: after the restart the failures logged before it do not count: no step 3" "" "$(log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)')"
+printf 'CTRL-EVENT-SCAN-FAILED ret=-16\nCTRL-EVENT-SCAN-FAILED ret=-16\n' >> "$WL"
+GT_BE98_NOW=50095 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "LW-RATE: new failures within the carried gap (1200 s): no service restart" "" "$(log 'rc-service')"
+GT_BE98_NOW=50135 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "LW-RATE: ... the plain idle steps instead (60 s: step 1), still no service restart" "|wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate 1" \
+	"$(log 'rc-service')|$(log '^wpa_cli.*(enable_network|reassociate)') $(sed -n 's/^step //p' "$LW")"
+printf 'svc 50010\ngap 1200\n' > "$S/bcawl0.lwsvc"
+assoc 5180 > "$T/wpa-state-bcawl0"; GT_BE98_NOW=50100 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "LW-RATE: associated: the carried limit forgotten too" "no no" "$([ -f "$LW" ] && echo yes || echo no) $([ -f "$S/bcawl0.lwsvc" ] && echo yes || echo no)"
+# a monitor start with no step 3 before it (a boot, an operator restart): the failures logged
+# before it still do not count
+scan; rm -f "$LW" "$S/bcawl0.lwsvc"; printf 'CTRL-EVENT-SCAN-FAILED ret=-16\nCTRL-EVENT-SCAN-FAILED ret=-16\n' > "$WL"; lwmon
+GT_BE98_NOW=60000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=60010 run linkwatch bcawl0 "$T/sta.conf" sumlw
+check "LW-RATE: no carried limit, failures only from before the monitor's start: no D4 step 3" "" "$(log 'rc-service')"
+# the GT-BE98 (no board line): no D4, no carry, the monitor clears all as before
+scan; rm -f "$LW" "$S/bcawl0.lwlog"; printf 'svc 1\ngap 1200\n' > "$S/bcawl0.lwsvc"; printf 'since 1\nstep 2\nsvc 1\ngap 1200\n' > "$LW"
+GT_BE98_RELEASE_FILE=/dev/null lwmon
+check "LW-RATE GT-BE98: the monitor clears the state, carries nothing, marks no log" "lw=no lwsvc=yes lwlog=no" \
+	"lw=$([ -f "$LW" ] && echo yes || echo no) lwsvc=$([ -f "$S/bcawl0.lwsvc" ] && echo yes || echo no) lwlog=$([ -f "$S/bcawl0.lwlog" ] && echo yes || echo no)"
+: > "$T/confd"; kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; rm -f "$LW" "$S/bcawl0.lwsvc" "$S/bcawl0.lwlog" "$WL" "$T/bin/dmesg"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

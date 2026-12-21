@@ -791,11 +791,17 @@ lw_put() {	# dev since step svc gap
 # [D4] the firmware's scan/join stall: prints what was seen, 0 when it shows.
 # The kernel lines name the radio, not the station: one station (the backhaul).
 lw_stall() {
-	local d=$1 n e
+	local d=$1 n e o
 	n=$(dmesg 2>/dev/null | awk '/STA-LINK-UP:|FSCAN INIT -> RUNNING/ { c = 0 }
 		/STA-JOIN-FAILED: WLC_E_SET_SSID status=3 \(NO_NETWORKS\)/ { c++ } END { print c + 0 }')
-	e=$(awk '/CTRL-EVENT-CONNECTED/ { c = 0 } /CTRL-EVENT-SCAN-FAILED ret=-16/ { c++ } END { print c + 0 }' \
-		"$LOGDIR/wpa_supplicant-$d.log" 2>/dev/null)
+	# [LW-RATE] the supplicant's log is appended across restarts (-f): only what it logged since
+	# the monitor's start (every gt-be98-wifi start, so every driver load: lw_monitor_start)
+	# counts, or a stall cleared by the reload is seen again at once (leaf 12-21: a step 3
+	# every ~65 s on failures logged before the reload)
+	o=$(num "$(cat "$S/$d.lwlog" 2>/dev/null)" 0)
+	[ "$(wc -c < "$LOGDIR/wpa_supplicant-$d.log" 2>/dev/null || echo 0)" -ge "$o" ] || o=0
+	e=$(tail -c +$((o + 1)) "$LOGDIR/wpa_supplicant-$d.log" 2>/dev/null |
+		awk '/CTRL-EVENT-CONNECTED/ { c = 0 } /CTRL-EVENT-SCAN-FAILED ret=-16/ { c++ } END { print c + 0 }')
 	[ "${n:-0}" -ge 3 ] || [ "${e:-0}" -ge 2 ] || return 1
 	echo "$n NO_NETWORKS joins, $e scans failed -16"
 }
@@ -809,6 +815,7 @@ linkwatch() {
 		step=$(num "$(lw_get "$d" step)" 0); svc=$(num "$(lw_get "$d" svc)" 0)
 		[ "$step" != 0 ] || [ "$svc" != 0 ] && log "$d: linkwatch: associated again (last step $step$([ "$svc" != 0 ] && echo ", a service restart at $svc"))"
 		rm -f "$S/$d.lw"
+		rm -f "$S/$d.lwsvc"
 		return 0 ;;
 	SCANNING|DISCONNECTED|INACTIVE|'') ;;
 	*)	# AUTHENTICATING, ASSOCIATING, the handshakes: it is working on it
@@ -834,6 +841,8 @@ linkwatch() {
 		if [ $((t - svc)) -ge "$gap" ]; then
 			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none})${sig:+, firmware scan/join stall ($sig)}: step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
 			lw_put "$d" "$t" 0 "$t" $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))
+			# [LW-RATE] this restart's rate limit outlives the monitor it restarts (lw_monitor_start)
+			! board_rtbe86u || printf 'svc %s\ngap %s\n' "$t" "$(lw_get "$d" gap)" > "$S/$d.lwsvc"
 			rc-service gt-be98-wifi restart > /dev/null 2>&1
 			return 0
 		fi
@@ -854,6 +863,24 @@ linkwatch() {
 	return 0
 }
 
+# [LW-RATE] (RT-BE86U) the monitor's start: the supplicants' log sizes (lw_stall counts only
+# what follows), and a linkwatch step 3's rate limit (svc, gap) carried over the restart it
+# caused, its idle period not (since empty, step 0: no idle period spans two monitors). Leaf
+# 12-21: the D4 stall restarted gt-be98-wifi every ~65 s, each restart forgetting the 600 s limit
+lw_monitor_start() {
+	local f d
+	board_rtbe86u || return 0
+	state_dir
+	for f in "$LOGDIR"/wpa_supplicant-*.log; do
+		[ -f "$f" ] || continue; d=${f##*/wpa_supplicant-}; d=${d%.log}
+		wc -c < "$f" > "$S/$d.lwlog"
+	done
+	for f in "$S"/*.lwsvc; do
+		[ -f "$f" ] || continue; d=${f##*/}; d=${d%.lwsvc}
+		lw_put "$d" "" 0 "$(sed -n 's/^svc //p' "$f")" "$(sed -n 's/^gap //p' "$f")"
+		rm -f "$f"
+	done
+}
 monitor() {
 	local b d c s f fr af now last
 	trap 'exit 0' TERM INT
@@ -861,6 +888,7 @@ monitor() {
 	# one (a service restart while not associated) would date the period from then and escalate
 	# at once, skipping steps (leaf q728: "not associated for 509s", step 2 at the first poll)
 	rm -f "$S"/*.lw 2>/dev/null
+	lw_monitor_start
 	log "monitor: every ${STA_POLL}s (processes, channel follow, link watchdog)"
 	while :; do
 		sleep "$STA_POLL" &
