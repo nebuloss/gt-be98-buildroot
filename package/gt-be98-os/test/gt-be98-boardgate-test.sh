@@ -18,9 +18,9 @@ check() {	# name want got
 
 # the gated scripts, and how many gate sites each carries (a removed gate
 # drops the count: this check names the file)
-GATED="sbin/gt-be98-lan:6 init.d/gt-be98-lan:7 init.d/gt-be98-drivers:1 sbin/gt-be98-rfscan:3
+GATED="sbin/gt-be98-lan:6 init.d/gt-be98-lan:7 init.d/gt-be98-drivers:1 sbin/gt-be98-rfscan:4
 sbin/gt-be98-wan:4 sbin/gt-be98-l2:5 sbin/gt-be98-netguard:6 sbin/gt-be98-wifi-sta:8
-init.d/gt-be98-wifi:2 sbin/gt-be98-wifi-gen:7 sbin/gt-be98-macaddr:5"
+init.d/gt-be98-wifi:2 sbin/gt-be98-wifi-gen:8 sbin/gt-be98-macaddr:5"
 
 run() {	# <src dir>: the checks against that tree
 	S=$1

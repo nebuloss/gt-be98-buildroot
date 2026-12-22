@@ -764,3 +764,17 @@ An ASUS firmware update made from stock writes the slot that is not
 running and commits it. Run from stock in slot 2, it overwrites our OS in
 slot 1. Re-run section 14.2 afterwards.
 
+## The 5 GHz radio is the whole band; an AP on the leaf; a 2.4 GHz radio later (2026-12-22)
+
+- **Radios.** Two only: the .nvm names 0x6711 (2.4 GHz, PCIe 3) and 0x602d (5 GHz, PCIe 1), and the stock
+  tree disables PCIe cores 0 and 2. There is no 6 GHz radio, so no MLO. The generator refuses a `radio=`,
+  `station=` or `backhaul=` block on 2g, 5gh or 6g here (`-d "5gl=bcawl1"`).
+- **WIDE5.** Band `5gl` is this board's one 5 GHz radio, so its channels are 36-64 and 100 up (the country
+  table of 5gh applies above 64). An uplink on channel 100 or higher is followed by the APs of the radio.
+  Before, the generator ignored it and put the AP on channel 36, which the driver refuses (-EBUSY: one
+  channel per radio). A GT-BE98, and any board with a 5gh radio, is unchanged.
+- **AP beside the backhaul.** A client bridge: `repeater=ap` in the `station=5gl` block. A mesh leaf
+  (`trunk=1`): a normal `network=` block with `bands=5gl`; its `vlan=` joins the trunk. NOT yet run on a box.
+- **2.4 GHz hook (off).** When a driver gives a 2.4 GHz netdev, name it in `WIFI_RADIO_DEVS`
+  (`/etc/conf.d/gt-be98-wifi`): `"5gl=bcawl1 2g=<netdev>"`. Networks with `2g` in `bands=` then render there.
+  The shipped value names 5gl only.
