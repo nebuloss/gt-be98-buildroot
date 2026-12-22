@@ -164,6 +164,10 @@
 # not start the radio: the 80 MHz block of 132 is 132-144, and 144 is not a
 # channel of DE): every channel of a radio's block at its width must be a
 # channel the country allows AND (-A) one the radio's wiphy lists usable.
+# [WIDE5] On the RT-BE86U (its release file, and a -d that names 5gl and no
+# 5gh) band 5gl is the board's ONE 5 GHz radio, the whole band: its channels
+# are those of 5gl and 5gh below, an uplink on either half is followed (-U)
+# and the radar moves of hostapd may use both.
 # The country table: 2g 1-13 (US 1-11); 5gl 36-64; 5gh 100-140 in the
 # ETSI DFS region (every country but US and JP; the firmware's E0 locale
 # keeps 100-140), 100-144 in JP, 100-144 + 149-165 in US; 6g up to the
@@ -1280,12 +1284,13 @@ live_chans() {
 	command -v iw > /dev/null 2>&1 || return 0
 	for x in $DEVS; do
 		b=${x%%=*} d=${x#*=}
+		w5=0; [ "$B86" = 1 ] && case " $DEVS " in *" 5gh="*) ;; *) w5=1 ;; esac
 		phy=$(cat "$SYSNET/$d/phy80211/name" 2>/dev/null) || continue
-		iw phy "$phy" info 2>/dev/null | awk -v b="$b" '
+		iw phy "$phy" info 2>/dev/null | awk -v b="$b" -v w5="$w5" '
 			/ MHz \[[0-9]+\]/ && !/disabled/ {
 				f = $2 + 0; c = $4; gsub(/[^0-9]/, "", c)
 				if (b == "2g") ok = f >= 2412 && f <= 2484
-				else if (b == "5gl") ok = f >= 5170 && f <= 5330
+				else if (b == "5gl") ok = (f >= 5170 && f <= 5330) || (w5 + 0 && f >= 5490 && f <= 5895)
 				else if (b == "5gh") ok = f >= 5490 && f <= 5895
 				else ok = f >= 5955 && f <= 7115
 				if (ok) l = l (l == "" ? "" : ",") c
@@ -1653,8 +1658,11 @@ function ratesta(s,    p, o) {
 	return 1
 }
 function rateok(v) { return isnum(v) && (v + 0 == 0 || (v + 0 >= 64 && v + 0 <= 10000000)) }
+# [WIDE5] (header) band 5gl is the whole 5 GHz band on this board
+function wide5(b) { return board86 && b == "5gl" && ("5gl" in dev) && !("5gh" in dev) }
 function chans(b, ch) {
 	if (b == "2g") return isnum(ch) && ch >= 1 && ch <= 13
+	if (wide5(b) && chans("5gh", ch)) return 1
 	if (b == "5gl") return isnum(ch) && ch >= 36 && ch <= 64 && ch % 4 == 0
 	if (b == "5gh") return isnum(ch) && ((ch >= 100 && ch <= 144 && ch % 4 == 0) || (ch >= 149 && ch <= 177 && (ch - 149) % 4 == 0))
 	if (b == "6g") return isnum(ch) && ch >= 1 && ch <= 233 && (ch - 1) % 4 == 0
@@ -1778,6 +1786,7 @@ function blkchans(b, ch, w,    lo, hi, c, l) {
 function regcountry(b, c) {
 	c += 0
 	if (b == "2g") return c >= 1 && c <= (country == "US" ? 11 : 13)
+	if (wide5(b) && c > 64) return regcountry("5gh", c)
 	if (b == "5gl") return c >= 36 && c <= 64
 	if (b == "5gh") return country == "US" ? ((c >= 100 && c <= 144) || (c >= 149 && c <= 165)) : country == "JP" ? (c >= 100 && c <= 144) : (c >= 100 && c <= 140)
 	return c >= 1 && c <= T6
@@ -2694,7 +2703,12 @@ END {
 		# 5150-5350 MHz (DE/FR included), DFS + 60 s CAC on 5250-5350.
 		# A monitor radio keeps 20 (its capture width was never measured
 		# wider on 5 GHz)
+		w5def = wide5(b) && !(b in rw)
 		if (!(b in rw)) rw[b] = (b == "6g") ? (rbe[b] ? 320 : 160) : (b == "5gl" && !rmon[b]) ? ((ccok && country != "") ? 160 : 80) : 20
+		# [WIDE5] no width= on a channel above 64: at most 80 MHz (the 160 MHz
+		# block 100-128 holds the weather-radar channels, a 600 s CAC), and
+		# the widest block of the channel the country allows
+		if (w5def && rch[b] > 64) rw[b] = regwidth(b, rch[b], rw[b] > 80 ? 80 : rw[b])
 		if (b == "6g" && rw[b] == 320 && !rbe[b]) err("radio 6g: 320 MHz needs EHT (be=1)")
 		# 320 MHz with no block inside the country band (T6): 160, said
 		if (b == "6g" && rw[b] == 320 && rbe[b] && c6(rch[b], 320) == 0 && c6(rch[b], 160) != 0) {
@@ -3105,7 +3119,10 @@ END {
 			# 5gh in every country: no block holding the weather-radar
 			# channels 120-128 (600 s CAC in the driver regdom of every
 			# country, owner 11-17), except the configured block (chl5gh)
-			print "chanlist=" (b == "5gl" ? "36-64" : chl5gh(w, ch, !acs)) > hdr
+			print "chanlist=" (b == "5gl" ? "36-64" (wide5(b) ? " " chl5gh(w, ch, !acs) : "") : chl5gh(w, ch, !acs)) > hdr
+			# [WIDE5] ACS over the whole band: 36-64, and above it what 5gh gives
+			# (below); at 160 MHz only 36-64 (100-128 holds 120-128)
+			if (acs && wide5(b)) print "freqlist=5180-5320" (w == 160 ? "" : w == 20 ? ",5500-5580,5660-5720,5745-5885" : ",5500-5560,5660-5720,5745-5885") > hdr
 			# ACS on 5gh: no block holding 120-128 (above), in MHz
 			if (acs && b == "5gh") print "freqlist=" (w == 20 ? "5500-5580" : "5500-5560") ",5660-5720,5745-5885" > hdr
 			# a numeric channel keeps its primary (owner 11-17): hostapd

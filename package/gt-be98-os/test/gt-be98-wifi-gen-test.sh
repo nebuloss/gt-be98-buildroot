@@ -2682,6 +2682,57 @@ check "repeater=ap, -Y 2g: the station and its AP on 2g (bcawl3)" "0 station 2g 
 	"$? $(awk '$1 == "station" { print $1, $2, $3 }' "$T/o/plan") $(awk '$1 == "bss" && $3 ~ /^bcawl3/ && $5 == 100001 { f = 1 } END { print f ? "yes" : "no" }' "$T/o/plan")"
 { nl 'station=6g|ssid=up|security=sae|passphrase=password9|repeater=ap|vlan=5|ap_security=psk2'; net 1 a sae password1 2g 5; } > "$T/ra6"
 rm -f "$T/slots"; gen "$T/ra6" -L "$T/objs"; check "repeater=ap on 6g with ap_security=psk2: refused (6 GHz needs WPA3)" 1 $?
+# ---- [WIDE5] the RT-BE86U's one 5 GHz radio (-d 5gl only) covers the whole band ----
+w5() { printf 'station=5gl\nssid=up\nsecurity=sae\npassphrase=password9\nrepeater=ap\nvlan=5\n'; net 1 a sae password1 5gl 5; }
+W5H="$T/o/hostapd-bcawl1.conf"
+w5c() { grep -E "^($1)=" "$W5H" | tr '\n' ' ' | sed 's/ $//'; }
+w5 > "$T/w5a"
+rm -f "$T/slots"; gen "$T/w5a" -c -L "$T/objs" -d "5gl=bcawl1" -U "5gl=5500"
+check "WIDE5: the uplink on 5500: the repeater AP follows to channel 100" "0 channel=100" "$? $(w5c channel)"
+check "WIDE5: nothing ignored" 0 "$(grep -c 'not a channel of this radio' "$T/err")"
+gen "$T/w5a" -c -L "$T/objs" -d "5gl=bcawl1" -U "5gl=5660"
+check "WIDE5: the uplink on 5660, FR: channel 132 at 40 MHz (144 is no channel of FR)" "channel=132 vht_oper_chwidth=0" "$(w5c 'channel|vht_oper_chwidth')"
+gen "$T/w5a" -c -L "$T/objs" -d "5gl=bcawl1" -U "5gl=5180"
+check "WIDE5: the uplink on 5180: channel 36" "channel=36" "$(w5c channel)"
+gen "$T/w5a" -c -L "$T/objs" -d "5gl=bcawl1" -U "5gl=5745"
+check "WIDE5: 5745 (149), FR: a radio channel, followed (the firmware is already on it)" "channel=149" "$(w5c channel)"
+gen "$T/w5a" -c -L "$T/objs" -d "5gl=bcawl1" -U "5gl=5502"
+check "WIDE5: 5502 (between channels): still ignored" "1 channel=36" "$(grep -c 'not a channel of this radio' "$T/err") $(w5c channel)"
+rm -f "$T/slots"; gen "$T/w5a" -c -L "$T/objs" -U "5gl=5500"
+check "WIDE5 control: a board with 5gh too (default -d): 5500 is not a 5gl channel" "1" "$(grep -c 'radio 5gl: the station is on 5500 MHz, not a channel' "$T/err")"
+W5GT="$T/rel-gt"; echo release=test > "$W5GT"
+rm -f "$T/slots"; GT_BE98_RELEASE_FILE="$W5GT" gen "$T/w5a" -c -L "$T/objs" -U "5gl=5500"
+check "WIDE5 control: a GT-BE98 release file: not followed" "1" "$(grep -c 'radio 5gl: the station is on 5500 MHz, not a channel' "$T/err")"
+w5r() { printf 'radio=5gl\n%b' "$1"; net 1 a sae password1 5gl 5; }
+w5r 'channel=100\nwidth=80\n' > "$T/w5b"; rm -f "$T/slots"; gen "$T/w5b" -c -d "5gl=bcawl1"
+check "WIDE5: an AP on channel 100/80 accepted, both halves in the chanlist, no weather channel" "0 channel=100 chanlist=36-64 100-112 132-144 149-177" "$? $(w5c 'channel|chanlist')"
+w5r 'channel=100\n' > "$T/w5c"; rm -f "$T/slots"; gen "$T/w5c" -c -d "5gl=bcawl1"
+check "WIDE5: channel 100 without width=: 80, never 160 (weather radar)" "0 channel=100 vht_oper_chwidth=1" "$? $(w5c 'channel|vht_oper_chwidth')"
+w5r 'channel=132\n' > "$T/w5d"; rm -f "$T/slots"; gen "$T/w5d" -c -d "5gl=bcawl1"
+check "WIDE5: channel 132 without width=, FR: 40, accepted" "0 channel=132 vht_oper_chwidth=0" "$? $(w5c 'channel|vht_oper_chwidth')"
+w5r 'channel=36\n' > "$T/w5e"; rm -f "$T/slots"; gen "$T/w5e" -c -d "5gl=bcawl1"
+check "WIDE5: channel 36 keeps the 160 MHz default" "0 channel=36 vht_oper_chwidth=2" "$? $(w5c 'channel|vht_oper_chwidth')"
+w5r 'channel=149\nwidth=80\n' > "$T/w5f"; rm -f "$T/slots"; gen "$T/w5f" -c -d "5gl=bcawl1"
+check "WIDE5: channel 149 in FR: refused (the 5gh country table)" "1 yes" "$? $(grep -q 'it is not a channel of country FR' "$T/err" && echo yes)"
+w5r 'channel=auto\nwidth=80\n' > "$T/w5g"; rm -f "$T/slots"; gen "$T/w5g" -c -d "5gl=bcawl1"
+check "WIDE5: ACS at 80: both halves, no block with 120-128" "0 freqlist=5180-5320,5500-5560,5660-5720,5745-5885" "$? $(w5c freqlist)"
+w5r 'channel=auto\nwidth=160\n' > "$T/w5h"; rm -f "$T/slots"; gen "$T/w5h" -c -d "5gl=bcawl1"
+check "WIDE5: ACS at 160: 36-64 only" "0 freqlist=5180-5320" "$? $(w5c freqlist)"
+rm -f "$T/slots"; gen "$T/w5b" -c; check "WIDE5 control: channel 100 on 5gl of a four-radio board: refused" 1 $?
+# a mesh leaf (trunk) with a fronthaul SSID on its one radio: AP + backhaul station, the uplink's channel
+{ stab 5gl ssid=mesh-bh security=sae passphrase=saepassword1 repeater=multiap trunk=1 carry=10,50 mgmt_vid=10; net 7 Home psk2sae password1 5gl 20; } > "$T/w5l"
+rm -f "$T/slots"; gen "$T/w5l" -c -d "5gl=bcawl1" -U "5gl=5500"
+check "leaf AP: the trunk leaf also serves SSID 7 on its radio, on the uplink's channel; its VLAN joins the trunk" \
+	"0 channel=100 bcawl1 20,10,50" "$? $(w5c channel) $(awk '$1 == "bss" && $5 == 7 { print $2 }' "$T/o/plan") $(awk '$1 == "bhtrunk" { print $3 }' "$T/o/plan")"
+check "leaf AP: never on the station's own netdev" "yes" "$(awk '$1 == "bss" && $5 == 7 { print ($3 != "bcawl1") ? "yes" : "no" }' "$T/o/plan")"
+# the 2.4 GHz hook: naming a 2g netdev in -d (WIFI_RADIO_DEVS) is all the generator needs; without it, 2g is refused
+{ stab 5gl ssid=mesh-bh security=sae passphrase=saepassword1 repeater=multiap trunk=1 carry=10 mgmt_vid=10; net 8 Home psk2 password1 "2g 5gl" 20; } > "$T/w5m"
+rm -f "$T/slots"; gen "$T/w5m" -c -d "5gl=bcawl1 2g=bcawl0" -m "5gl=00:00:5e:00:53:a4 2g=00:00:5e:00:53:a0"
+check "2g hook: a second radio named in -d: the SSID on both, 2.4 GHz on channel 6" "0 bcawl0 bcawl1 channel=6" \
+	"$? $(awk '$1 == "bss" { print $2 }' "$T/o/plan" | sort -u | tr '\n' ' ')$(grep '^channel=' "$T/o/hostapd-bcawl0.conf")"
+rm -f "$T/slots"; gen "$T/w5m" -c -d "5gl=bcawl1"
+check "2g hook, off by default: the board default -d renders 5 GHz only, said" "0 bcawl1 1" \
+	"$? $(awk '$1 == "bss" { print $2 }' "$T/o/plan" | sort -u) $(grep -c 'radio 2g: not on this board' "$T/err")"
 # [BENCH STA-MLO] -W (conf.d WIFI_BENCH_STA_MLO, bench only): the station on an MLO member, no BSS on 5gh/6g
 { stab 6g ssid=up security=sae passphrase=password9; net 1 a sae password1 "2g 5gl" 1; } > "$T/sm1"
 rm -f "$T/slots"; gen "$T/sm1" -W

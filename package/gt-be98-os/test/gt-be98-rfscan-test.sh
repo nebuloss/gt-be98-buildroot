@@ -543,6 +543,14 @@ check "T16b an empty list: the fixed names (5gl bcawl0, 2g bcawl3)" "bcawl0|bcaw
 printf 'WIFI_RADIO_DEVS="5gl=bc/x"\n' > "$T/wconfb"
 check "T16c a malformed netdev name: no radio" "" "$(dev_of "$T/wconfb" 5gl)"
 cp "$T/plan.keep" "$T/run/gt-be98-wifi/gen/plan"
+# [WIDE5] the RT-BE86U's 5gl is the whole 5 GHz band: its scan covers both halves (control above, T17: a
+# plan / list with a 5gh radio keeps 5gl to 36-64)
+tri > "$T/iw/phy0.channels"; echo 'radio 5gl bcawl0 /run/x/bcawl0.conf 0 bcawl0' > "$T/run/gt-be98-wifi/gen/plan"
+printf 'WIFI_RADIO_DEVS="5gl=bcawl0"\n' > "$T/wconf5"
+: > "$T/cmds"; GT_BE98_WIFI_CONF="$T/wconf5" $SH "$S" scan 5gl > /dev/null
+check "T18 WIDE5: one 5 GHz radio scans 5180 5320 5500 5720, no 2.4 or 6 GHz" "5180 5320 5500 5720" "$(sed -n 's/^bcawl0 scan //p' "$T/cmds")"
+: > "$T/cmds"; printf 'release=test\n' > "$T/relgt"; GT_BE98_RELEASE_FILE="$T/relgt" GT_BE98_WIFI_CONF="$T/wconf5" $SH "$S" scan 5gl > /dev/null
+check "T18b WIDE5 control: a GT-BE98 release file: 5180 5320 only" "5180 5320" "$(sed -n 's/^bcawl0 scan //p' "$T/cmds")"
 
 echo "$n checks"
 if [ $fail = 0 ]; then echo PASS; else echo FAIL; fi

@@ -403,13 +403,16 @@ nbr_merge() {	# <band> <new records> <now>
 # refused (BADCHAN, then -EINVAL from the driver), so an unfiltered list made
 # most of the 5/6 GHz round-robin steps fail (RC17.1 syslog: rc=234 -22).
 # Ranges: 2g < 3000 MHz, 5gl 5150..5350, 5gh 5470..5895, 6g >= 5925.
+# [WIDE5] a board whose 5gl is its one 5 GHz radio (the RT-BE86U: no 5gh in
+# WIFI_RADIO_DEVS) scans both halves on it.
 scan_list() {
-	local op
+	local op w5=0
 	op=$(op_read "$2")
-	phy_channels "$2" | awk -v b="$1" -v of="${op%% *}" '
+	[ "$1" = 5gl ] && board_rtbe86u && [ -z "$(band_dev 5gh)" ] && w5=1
+	phy_channels "$2" | awk -v b="$1" -v of="${op%% *}" -v w5="$w5" '
 		$3 == 1 { next }
 		b == "2g" && $1 >= 3000 { next }
-		b == "5gl" && ($1 < 5150 || $1 > 5350) { next }
+		b == "5gl" && ($1 < 5150 || $1 > 5350) && !(w5 + 0 && $1 >= 5470 && $1 <= 5895) { next }
 		b == "5gh" && ($1 < 5470 || $1 > 5895) { next }
 		b == "6g" && $1 < 5925 { next }
 		b == "6g" && ($2 - 5) % 16 != 0 && $1 != of { next }
