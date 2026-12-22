@@ -1,0 +1,48 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP MLD: prune a partner link's stale station in hostapd only
+
+When a station associates, hostapd_prune_associations() removes the same
+address from every other BSS. On an AP MLD the links are BSSes of one
+netdev, and the gt-be98 driver keeps one station per address there. The
+disassoc, deauth and DEL_STATION hostapd sends for the stale entry carry
+no link, so the driver ends the station's NEW association instead.
+
+Seen (KI-MLO5GH-LEGACY, qim51): a client's abandoned SAE on the 5 GHz-high
+link left an entry on that link. When the client then joined the 6 GHz
+link, "Prune association" followed its 4-way handshake within a second and
+the driver deauthenticated the new association (reason 2), again on every
+rejoin. The same happened to an MLO client joining after a stale entry.
+
+A partner link's stale entry is now freed in hostapd only, without driver
+calls (WLAN_STA_PREAUTH keeps ap_free_sta() from removing the driver
+station), and logged "MLD-PRUNE-LOCAL". Entries on other BSSes and other
+interfaces are pruned as before.
+---
+--- a/src/ap/utils.c
++++ b/src/ap/utils.c
+@@ -79,6 +79,25 @@
+ 			continue;
+ #endif /* CONFIG_IEEE80211BE */
+ 
++#ifdef CONFIG_IEEE80211BE
++		/* gt-be98 0013: a stale entry on a PARTNER LINK of the same AP MLD (an auth that was
++		 * abandoned on that link, or a link the station left) is freed in hostapd only. The
++		 * links share one netdev, and the driver keeps one station per address there: a
++		 * disassoc/deauth/remove for this address, which carries no link, ends the station's NEW
++		 * association instead (KI-MLO5GH-LEGACY mechanism 2: the new link's client was deauthed,
++		 * reason 2, right after its 4-way handshake). WLAN_STA_PREAUTH keeps ap_free_sta() from
++		 * calling the driver's station removal. */
++		if (hostapd_is_ml_partner(ohapd, data->hapd)) {
++			wpa_printf(MSG_INFO,
++				   "%s: MLD-PRUNE-LOCAL: stale entry for " MACSTR
++				   " on a partner link freed in hostapd only (no driver call)",
++				   ohapd->conf->iface, MAC2STR(osta->addr));
++			osta->flags |= WLAN_STA_PREAUTH;
++			ap_free_sta(ohapd, osta);
++			continue;
++		}
++#endif /* CONFIG_IEEE80211BE */
++
+ 		wpa_printf(MSG_INFO, "%s: Prune association for " MACSTR,
+ 			   ohapd->conf->iface, MAC2STR(osta->addr));
+ 		ap_sta_disassociate(ohapd, osta, WLAN_REASON_UNSPECIFIED);
