@@ -6,7 +6,10 @@
 
 # Hook for the webui-go port (separate repository and build): installs a
 # prebuilt delivery from a local directory; nothing is downloaded or built.
-# www-portal/, www-captive/ and scripts/ are never installed.
+# scripts/ is never installed. www-portal/ and www-captive/ (the guest
+# portals' pages, served on a guest network only: gt-be98-gw portal=) are
+# installed to /usr/share/webui when the delivery carries them (a delivery
+# older than the guest portal port has none: nothing installed).
 #
 # Web UI pin of the build (the delivery is chosen by WEBUI_DIR in the build conf, built on the build host with
 # gt-be98-webui-go tools/build-delivery.sh; nothing in this file selects it):
@@ -28,7 +31,7 @@ GT_BE98_WEBUI_DIR_SRC = $(call qstrip,$(BR2_PACKAGE_GT_BE98_WEBUI_DIR))
 # (no dirclean needed).
 ifneq ($(GT_BE98_WEBUI_DIR_SRC),)
 GT_BE98_WEBUI_VERSION = $(shell cd $(GT_BE98_WEBUI_DIR_SRC) 2>/dev/null && \
-	find webui www openrc platform.conf.example -type f 2>/dev/null | LC_ALL=C sort | \
+	find webui www www-portal www-captive openrc platform.conf.example -type f 2>/dev/null | LC_ALL=C sort | \
 	xargs -r sha256sum | sha256sum | cut -c1-12)
 else
 GT_BE98_WEBUI_VERSION = none
@@ -48,6 +51,15 @@ define GT_BE98_WEBUI_INSTALL_DELIVERY
 	cp -R $$S/www/. $(TARGET_DIR)/usr/share/webui/www/; \
 	find $(TARGET_DIR)/usr/share/webui/www -type d -exec chmod 0755 {} +; \
 	find $(TARGET_DIR)/usr/share/webui/www -type f -exec chmod 0644 {} +; \
+	for d in www-portal www-captive; do \
+		rm -rf $(TARGET_DIR)/usr/share/webui/$$d; \
+		if [ -d $$S/$$d ]; then \
+			mkdir -p $(TARGET_DIR)/usr/share/webui/$$d; \
+			cp -R $$S/$$d/. $(TARGET_DIR)/usr/share/webui/$$d/; \
+			find $(TARGET_DIR)/usr/share/webui/$$d -type d -exec chmod 0755 {} +; \
+			find $(TARGET_DIR)/usr/share/webui/$$d -type f -exec chmod 0644 {} +; \
+		fi; \
+	done; \
 	$(INSTALL) -D -m 0755 $$S/openrc/webui $(TARGET_DIR)/etc/init.d/webui; \
 	$(INSTALL) -D -m 0644 $$S/openrc/webui.confd $(TARGET_DIR)/etc/conf.d/webui; \
 	$(INSTALL) -D -m 0600 $$S/platform.conf.example $(TARGET_DIR)/etc/webui/platform.conf; \

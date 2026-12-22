@@ -43,6 +43,7 @@ case "$*" in
 "-6 addr replace "*)	[ -f "$FAKE/refuse-addr6" ] && exit 2; grep -vx "$6 $4" "$FAKE/addrs6" > "$FAKE/a6.new"; echo "$6 $4" >> "$FAKE/a6.new"; mv "$FAKE/a6.new" "$FAKE/addrs6" ;;
 "-6 addr del "*)	grep -vx "$6 $4" "$FAKE/addrs6" > "$FAKE/a6.new"; mv "$FAKE/a6.new" "$FAKE/addrs6" ;;
 "-6 route show default dev "*)	cat "$FAKE/route6-$6" 2>/dev/null ;;
+"neigh show dev "*)	cat "$FAKE/neigh-$4" 2>/dev/null ;;
 esac
 exit 0
 X
@@ -105,7 +106,7 @@ run apply; check "no networks file: rc 0, nothing touched (no ip addr/rule, IPv6
 NETS "network=3 name=Up vlan=30 subnet=192.168.30.1/24" "network=5 name=V vlan=50 subnet=192.168.50.1/24 mode=vlan"
 run apply; check "subnets without mode=gateway (D-GW1): nothing touched" "0 " "$rc $(log '^(ip (addr|rule)|nft|dnsmasq)')"
 check "... ip_forward untouched" 0 "$(cat "$T/ip_forward")"
-check "features: gateway and ipv6 (the web UI's handshake)" "features gateway ipv6 mgmt-addrs" "$(sh "$GWT" features)"
+check "features: gateway and ipv6 (the web UI's handshake)" "features gateway ipv6 mgmt-addrs portal" "$(sh "$GWT" features)"
 # 2. one gateway network on its bridge (gt-be98-l2 runs it with trunk -)
 NETS "network=3 name=Up vlan=30 subnet=192.168.30.1/24" "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=0 mgmt=1"
 echo "brwifi100004 - 40 lan" > "$T/l2list"
@@ -648,9 +649,62 @@ sh "$GWT" apply > /dev/null 2>&1
 check "mesh leaf: every gateway network refused (why= says so)" yes "$(sh "$GWT" status | grep '^net 4 ' | grep -q 'mesh leaf' && echo yes || echo no)"
 rm -f "$T/run/gt-be98-wifi/gen/plan"; sh "$GWT" apply > /dev/null 2>&1
 check "control: no bhtrunk line: network 4 not refused for it" no "$(sh "$GWT" status | grep '^net 4 ' | grep -q 'mesh leaf' && echo yes || echo no)"
+# ===== GUEST PORTAL (portal=user|captive:<port> on a guest network; captive allow/deny) =====
+PNET() { NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway $1"; sh "$GWT" apply > /dev/null 2>&1; }
+pst() { sh "$GWT" status | grep "^portal 4 "; }
+PNET "isolate=0 mgmt=1 portal=captive:8082"
+check "portal on a network with management (not a guest network): off, why says so, no rule" "portal 4 - yes no" \
+	"$(pst | cut -d' ' -f1-3) $(pst | grep -q 'guest network only' && echo yes || echo no) $(yn has "$N" 'dport 8082')"
+PNET "isolate=1 mgmt=1 portal=captive:8082"
+check "... isolated but mgmt=1: off too" "portal 4 -" "$(pst | cut -d' ' -f1-3)"
+PNET "isolate=1 mgmt=0 portal=user:8081"
+check "user portal on a guest network: input accepts 8081 from its bridge only; no captive set, no DNAT; no admin port" "yes no no no" \
+	"$(yn has "$N" 'iifname "brwifi100004" tcp dport 8081 accept') $(yn has "$N" 'cap_4') $(yn has "$N" 'dnat ip to') $(sed -n '/set mgmt {/,/}/p' "$N" | grep -q brwifi100004 && echo yes || echo no)"
+check "... the portal's accept sits before the input drop" yes \
+	"$(awk '/tcp dport 8081 accept/ { a = NR } /iifname @gw counter drop/ { d = NR } END { print (a && a < d) ? "yes" : "no" }' "$N")"
+check "... status" "portal 4 user:8081 allowed=0 why=" "$(pst)"
+for bad in 80 1023 65536 08082 x; do
+	PNET "isolate=1 mgmt=0 portal=captive:$bad"
+	check "portal port '$bad': off (logged why), no portal rule" "portal 4 - no" "$(pst | cut -d' ' -f1-3) $(yn has "$N" 'dnat ip to')"
+done
+PNET "isolate=1 mgmt=0 portal=captive:8082"
+check "captive portal: its MAC set, held devices forwarded nothing, tcp/80 DNATed to the gateway address:8082, 8082 accepted" "yes yes yes yes" \
+	"$(yn has "$N" 'set cap_4 {') $(yn has "$N" 'iifname "brwifi100004" ether saddr != @cap_4 counter drop') $(yn has "$N" 'iifname "brwifi100004" ether saddr != @cap_4 meta nfproto ipv4 tcp dport 80 dnat ip to 192.168.40.1:8082') $(yn has "$N" 'iifname "brwifi100004" tcp dport 8082 accept')"
+check "... the held-device drop sits before the internet accept" yes \
+	"$(awk '/ether saddr != @cap_4 counter drop/ { a = NR } /iifname @nat oifname/ { d = NR } END { print (a && a < d) ? "yes" : "no" }' "$N")"
+check "... the DNAT chain is a nat prerouting chain" yes "$(yn has "$N" 'type nat hook prerouting priority dstnat; policy accept;')"
+echo "192.168.40.123 lladdr 02:00:5e:00:53:aa REACHABLE" > "$T/neigh-brwifi100004"
+run captive allow 4 02:00:5E:00:53:AA
+check "captive allow: rc 0, kept lower-case in /run, the element added, the device's flows deleted" "0 02:00:5e:00:53:aa yes yes" \
+	"$rc $(cat "$G/captive.4") $(yn has "$T/log" 'nft add element inet gt_be98_gw cap_4 { 02:00:5e:00:53:aa }') $(yn has "$T/log" 'conntrack -D -s 192.168.40.123')"
+check "... the MAC never reaches the log (stderr / logger text)" no "$(grep -qi '02:00:5e:00:53:aa' "$T/err" && echo yes || echo no)"
+check "... the list file is 0600" "-rw-------" "$(ls -l "$G/captive.4" | cut -c1-10)"
+run captive allow 4 02:00:5e:00:53:aa; check "... allowed twice: one line" 1 "$(grep -c . "$G/captive.4")"
+check "... status counts it" "portal 4 captive:8082 allowed=1 why=" "$(pst)"
+sh "$GWT" apply > /dev/null 2>&1
+check "a re-apply (the rule set reloaded) keeps the allowed device in the set" yes "$(yn has "$N" 'elements = { 02:00:5e:00:53:aa }')"
+run captive deny 4 02:00:5e:00:53:aa
+check "captive deny: rc 0, gone from the list and the set, its flows deleted" "0 0 yes yes" \
+	"$rc $(grep -c . "$G/captive.4") $(yn has "$T/log" 'nft delete element inet gt_be98_gw cap_4 { 02:00:5e:00:53:aa }') $(yn has "$T/log" 'conntrack -D -s 192.168.40.123')"
+run captive allow 4 02:00:5e:00:53; check "captive allow: not a MAC: rc 2" 2 "$rc"
+run captive allow 4x 02:00:5e:00:53:aa; check "captive allow: bad id: rc 2" 2 "$rc"
+run captive allow 9 02:00:5e:00:53:aa; check "captive allow on a network without one: rc 1, nothing written" "1 no" "$rc $(ex "$G/captive.9")"
+sh "$GWT" captive allow 4 02:00:5e:00:53:bb > /dev/null 2>&1
+PNET "isolate=1 mgmt=0 portal=user:8081"
+check "captive turned off (user portal): the allowed list forgotten" no "$(ex "$G/captive.4")"
+PNET "isolate=1 mgmt=0 portal=captive:8082"; sh "$GWT" captive allow 4 02:00:5e:00:53:bb > /dev/null 2>&1
+PNET "isolate=1 mgmt=0"
+check "portal gone: the list forgotten, no portal rule" "no no no" "$(ex "$G/captive.4") $(yn has "$N" 'dport 8082') $(yn has "$N" 'cap_4')"
+check "control: user -> captive narrowing ran (CAP_NARROW deletes the subnet's flows)" yes \
+	"$(PNET "isolate=1 mgmt=0 portal=user:8081"; : > "$T/log"; PNET "isolate=1 mgmt=0 portal=captive:8082"; yn has "$T/log" 'conntrack -D -s 192.168.40.0/24')"
+PNET "isolate=1 mgmt=0 portal=captive:8082"; sh "$GWT" captive allow 4 02:00:5e:00:53:aa > /dev/null 2>&1; sh "$GWT" apply > /dev/null 2>&1
+nftcheck "$N"; r=$?
+if [ $r = 2 ]; then echo "SKIP nft -c (captive rule set): no unshare/nft here"
+else check "the kernel's parser accepts the captive rule set" 0 "$r"; fi
+PNET "isolate=0 mgmt=1"
 check "gt-be98-os.mk: the tools, the service, the dhcpcd hook installed; gt-be98-gw in the default runlevel" "yes yes yes yes" \
 	"$(yn grep -qE 'gt-be98-l2 gt-be98-fwd gt-be98-gw[ ;]' "$S/gt-be98-os.mk") $(yn grep -q 'gt-be98-hostkeys gt-be98-wan gt-be98-gw' "$S/gt-be98-os.mk") $(yn grep -q 'dhcpcd-hooks/09-gt-be98-gw$' "$S/gt-be98-os.mk") $(yn grep -qE 'gt-be98-lan gt-be98-gw( gt-be98-net)?( gt-be98-addr)?; do' "$S/gt-be98-os.mk")"
-check "the service answers features (an extra command, so when stopped too)" "features|features gateway ipv6 mgmt-addrs" \
+check "the service answers features (an extra command, so when stopped too)" "features|features gateway ipv6 mgmt-addrs portal" \
 	"$(GT_BE98_GW="$GWT"; extra_commands=; . "$S/src/init.d/gt-be98-gw"; echo "$extra_commands|$(features)")"
 check "no routed owner writes ip_forward itself any more (gt-be98-fwd only)" "" \
 	"$(grep -ln 'ip_forward=\|net.ipv4.ip_forward' "$S/src/init.d/"* "$S/src/sbin/"* | grep -v 'gt-be98-fwd$' | tr '\n' ' ')"

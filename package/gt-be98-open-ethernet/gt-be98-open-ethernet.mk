@@ -93,7 +93,9 @@
 # oe-unified-1400fix bafbcc36 (12-17, RT-BE86U product line): 9cfc14a0 + patch 1400's bcm54904_probe gives the
 #  PHY a zeroed XPHY priv: 0704's read_status EEE hook dereferenced a NULL priv (kernel panic 177 s into every
 #  RT-BE86U boot, lab twin qbrtwin2). series.rtbe86u only: a GT-BE98 kernel is unchanged. linux-dirclean needed.
-GT_BE98_OPEN_ETHERNET_VERSION = bafbcc367ed609e84df3f9c70b3c2ced732abe58
+# oe-rc17.4-int-2026-12-17 510ea8c2 (int lane, RC17.4): RC17.3 7337cdef + patch-header scrub (neutral author; image unchanged)
+# oe-be86u-int-2026-12-22: RC17.4's 510ea8c2 (header scrub) + the RT-BE86U line bafbcc36 merged, no conflict
+GT_BE98_OPEN_ETHERNET_VERSION = 83f88fedbec1ed1e9ba51aaeaabcf6c11ccdb5b0
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

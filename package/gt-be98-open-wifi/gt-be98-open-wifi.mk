@@ -114,7 +114,15 @@
 # ow-unified-cqm-2026-12-18 12d15330 (be86u-bridge, TEST): a1d6c01b + CQM-K67 (the 4.19-only cqm_config guard dropped every
 #  CQM notify on v7.2: WARN bca_cfg80211_cqm.c:428; ow main fix 3bd2a151). For the RT-BE86U STA arm (prod86lab7).
 # ow-unified-cqm-2026-12-18 5b979995 (TEST): + CQM-INIT-EDGE (LOW on arm when already under the band). prod86lab8.
-GT_BE98_OPEN_WIFI_VERSION = 5b979995dac7d57f0a51d02f74e1aea2f4e78bc6
+# ow-rc17.4-int-2026-12-17 446547d9 (int lane, RC17.4): RC17.3 33f610cb + leak scrub (docs) + main 43ea40f5 census re-record
+#  + G9 helper bca_probe_registered() + ADDBA-GUARD (fw_fix_addba_burst keeps the firmware's ADDBA guard clear, drops only the
+#  forced resend: a second TID gets its Block Ack; qim16)
+# ow-rc17.5-cand-2026-12-18 208fd269 (int lane, RC17.5 candidate): RC17.4 446547d9 + CQM-K67 (3bd2a151 cherry-picked: the
+#  4.19-only cqm_config guard dropped every CQM RSSI notify on v7.2, so a station's bgscan never saw a signal edge)
+# ow-rc17.5-cand-2026-12-18 42dbca66 (int lane, RC17.5 candidate b): 208fd269 + CQM-INIT-EDGE (80701868 cherry-picked: report
+#  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
+# om-be86u-int-2026-12-22: RC17.5 42dbca66 + the RT-BE86U line 5b979995 merged (driver/ without conflict)
+GT_BE98_OPEN_WIFI_VERSION = 3eaaf42af21e203b8aa207594c5120da2c008a8a
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
