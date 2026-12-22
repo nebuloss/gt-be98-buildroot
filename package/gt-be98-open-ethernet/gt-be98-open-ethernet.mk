@@ -86,7 +86,9 @@
 # dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
 #  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
 # oe-rc17.4-int-2026-12-17 510ea8c2 (int lane, RC17.4): RC17.3 7337cdef + patch-header scrub (neutral author; image unchanged)
-GT_BE98_OPEN_ETHERNET_VERSION = 510ea8c2e4e8cb0190ee67c2214e5bdb64b8dcb6
+# offload-dor 2026-12-22 (D0 BENCH image only, not a release pin): oe-offload-dor-2026-12-22 266c2a0f = 510ea8c2 + the DoR merge
+#  (kernel patches 0908/0909 in series.pcie, 0990 in the bench-only series.dor-bench, D1/D2 bench code in the Runner module).
+GT_BE98_OPEN_ETHERNET_VERSION = 266c2a0f75b1195632cdf2617dad75b948e28ef3
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
