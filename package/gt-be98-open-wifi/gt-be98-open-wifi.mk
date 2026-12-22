@@ -116,7 +116,8 @@
 # ow-rc17.5-cand-2026-12-18 42dbca66 (int lane, RC17.5 candidate b): 208fd269 + CQM-INIT-EDGE (80701868 cherry-picked: report
 #  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
 # br-mlo-legacy-fix 2026-12-22 084d09be (42dbca66 RC17.5 + MLO-LEGACY-AUTH: a non-ML auth on an AAP link is answered on that link)
-GT_BE98_OPEN_WIFI_VERSION = 084d09be2980967ad3f07306a238021ca432d5c4
+# br-mlo-legacy-fix 2026-12-22 65e6427a (+ MLO-LEGACY-AUTH-2: an AAP-raised auth without event 91 stays on its link)
+GT_BE98_OPEN_WIFI_VERSION = 65e6427ab27d945f09fece54cb66ac728aa69fbe
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
