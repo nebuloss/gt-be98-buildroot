@@ -262,7 +262,11 @@ phy2 bcawl2" "$(hapd)"
 
 # 4. a network added on 5gl: one ADD
 { IOTPASS=iot-new-pass three; net 40 cam sae camera-pass 5gl 40; } > "$T/nets"
+# [HAPKEY-RADIO-COUNT] the radio's live extra BSS and a 4-addr backhaul
+# AP_VLAN share its wiphy: still keyed by the wiphy, not by the netdev name
+for v in bcawl0-1 bcawl0.sta0; do mkdir -p "$T/net/$v/phy80211"; echo phy0 > "$T/net/$v/phy80211/name"; done
 apply
+rm -rf "$T/net/bcawl0-1" "$T/net/bcawl0.sta0"
 check "cam added: one BSS" "ADD bss_config=phy0:$G/bss-bcawl0-2.conf" "$cmds"
 
 # 5. a network removed (home, on three radios): three REMOVEs, nothing else
