@@ -39,6 +39,11 @@ within 4 ms of "IEEE 802.11: associated":
 The clean cells have none of these, except one "Replacing lsta->wpa_sm" after
 the link station is added: that is __check_assoc_ies()' own, and it is
 restored. The three-link case and point 3 are from reading, not from a log.
+In KICK1 and KICK2 the freed entry was not an abandoned authentication: it
+held the association's own accepted SAE (on link 1: Confirmed -> Accepted and
+the PMKSA; "associated" on link 0 18 ms later), so this patch alone does not
+rescue that sequence (the 4-way finds no PSK: "no PSK configured for the
+STA"); it needs the driver half, the SAE delivered on the association's link.
 
 Now the entry is freed in hostapd only (WLAN_STA_PREAUTH, as 0013), after it
 is detached from the association's wpa_sm, and ap_free_sta() sends no flags
