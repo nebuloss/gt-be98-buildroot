@@ -28,25 +28,27 @@ enum { WPA_DISCONNECTED, WPA_ASSOCIATING = 5, WPA_4WAY_HANDSHAKE = 7, WPA_COMPLE
 enum { WPAS_MODE_INFRA, WPAS_MODE_IBSS };
 #define WLAN_REASON_DISASSOC_AP_BUSY 5
 #define WLAN_REASON_BSS_TRANSITION_DISASSOC 12
-struct wpa_ssid { struct wpa_ssid *next; const u8 *ssid; size_t ssid_len; int mode, bssid_set, other_bss_seen; };
+struct wpa_ssid { struct wpa_ssid *next; const u8 *ssid; size_t ssid_len; int mode, bssid_set, disabled, other_bss_seen; };
 struct wpa_bss { struct wpa_bss *next; u8 bssid[6]; u8 ssid[32]; size_t ssid_len; };
 struct wpa_config { struct wpa_ssid *ssid; };
-struct wpa_supplicant { struct wpa_config *conf; struct wpa_ssid *current_ssid; int wpa_state, assoc_freq;
+struct wpa_supplicant { struct wpa_config *conf; struct wpa_ssid *current_ssid; int wpa_state, assoc_freq; unsigned int own_disconnect_req:1;
 	int wnm_dialog_token; struct wpa_bss *bss; };
 #define dl_list_for_each(i, l, type, m) for (i = *(l); i; i = i->next)
 static inline bool wnm_active_bss_trans_mgmt(struct wpa_supplicant *s) { return s->wnm_dialog_token; }
+static int wpa_supplicant_enabled_networks(struct wpa_supplicant *s)
+{ int n = 0; struct wpa_ssid *i; for (i = s->conf->ssid; i; i = i->next) n += !i->disabled; return n; }
 EOF
 cat > "$w/main.c" <<'EOF'
 #include "stub.h"
 #include "fn.h"
 static int bad;
 #define CK(n, c) do { if (!(c)) { printf("FAIL %s\n", n); bad++; } } while (0)
-static struct wpa_ssid net; static struct wpa_config conf; static struct wpa_supplicant s; static struct wpa_bss ap1, ap2, other;
+static struct wpa_ssid net, net2; static struct wpa_config conf; static struct wpa_supplicant s; static struct wpa_bss ap1, ap2, other;
 static void ap(struct wpa_bss *b, int last, const char *n) { memset(b, 0, sizeof(*b)); b->bssid[0] = 2; b->bssid[5] = last; b->ssid_len = strlen(n); memcpy(b->ssid, n, b->ssid_len); }
 static void reset(void)	/* one enabled network "home", connected on 5180, only its AP in the BSS list */
 {
-	memset(&net, 0, sizeof(net)); memset(&s, 0, sizeof(s));
-	net.ssid = (const u8 *) "home"; net.ssid_len = 4;
+	memset(&net, 0, sizeof(net)); memset(&net2, 0, sizeof(net2)); memset(&s, 0, sizeof(s));
+	net.ssid = (const u8 *) "home"; net.ssid_len = 4; net2.ssid = (const u8 *) "work"; net2.ssid_len = 4;
 	conf.ssid = &net; s.conf = &conf; s.current_ssid = &net; s.wpa_state = WPA_COMPLETED; s.assoc_freq = 5180;
 	ap(&ap1, 1, "home"); ap(&ap2, 2, "home"); ap(&other, 3, "homework"); s.bss = &ap1; ap1.next = &other;
 }
@@ -68,6 +70,9 @@ int main(void)
 	reset(); CK("reason 5 of our own making", go(5, 1) == 5180);
 	reset(); net.bssid_set = 1; CK("reason 12 even with bssid=", go(12, 0) == 0);
 	reset(); s.wnm_dialog_token = 7; CK("a BSS transition is open", go(2, 0) == 0);
+	reset(); s.own_disconnect_req = 1; CK("we leave for another network", go(3, 1) == 0);
+	reset(); net.next = &net2; CK("two enabled networks", go(2, 0) == 0);
+	reset(); net.next = &net2; net2.disabled = 1; CK("the second one disabled", go(2, 0) == 5180);
 	return bad ? 1 : 0;
 }
 EOF
@@ -92,7 +97,7 @@ EOF
 	"$CC" -Wall -Werror -o "$w/t" "$w/main.c" 2> "$w/cc.log" || { echo "FAIL the functions do not compile"; sed -n '1,5p' "$w/cc.log"; return 1; }
 	"$w/t"
 }
-if run "$PATCH"; then echo "wpa-quick-rescan: OK (15 cases)"; rc=0; else echo "wpa-quick-rescan: RED"; rc=1; fi
+if run "$PATCH"; then echo "wpa-quick-rescan: OK (18 cases)"; rc=0; else echo "wpa-quick-rescan: RED"; rc=1; fi
 [ "${1:-}" = --selftest ] || exit $rc
 [ $rc = 0 ] || exit 1
 k=0; n=0
@@ -107,6 +112,8 @@ mut busy           'reason_code == WLAN_REASON_DISASSOC_AP_BUSY ||' '0 ||'
 mut transition     'reason_code == WLAN_REASON_BSS_TRANSITION_DISASSOC' '0'
 mut local-reason   '!locally_generated &&' '1 &&'
 mut btm-open       'wnm_active_bss_trans_mgmt(wpa_s) ||' '0 ||'
+mut own-request    'if (wpa_s->own_disconnect_req)' 'if (0)'
+mut networks       'wpa_supplicant_enabled_networks(wpa_s) != 1' '0'
 mut completed      'wpa_s->wpa_state != WPA_COMPLETED || ' ''
 mut same-bssid     '} else if (!ether_addr_equal(bss->bssid,' '} else if (1 || !ether_addr_equal(bss->bssid,'
 mut other-ssid     'bss->ssid_len != ssid->ssid_len ||' '0 ||'
