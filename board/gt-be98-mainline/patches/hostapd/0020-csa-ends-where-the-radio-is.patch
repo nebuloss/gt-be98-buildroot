@@ -1,0 +1,318 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP: a channel switch ends where the radio is; an AP the
+ driver stopped comes back
+
+1. A switch that was not made stayed open for good. hostapd moves
+iface->freq and the configured channel, width, centre and PHY modes to the
+asked ones at CH_SWITCH_STARTED, and ends the switch (csa_in_progress) only
+when CH_SWITCH_NOTIFY names the asked frequency. When the driver reports
+another channel (the firmware did not switch: open-wifi reports the old one,
+ledger CSA-END; or it went elsewhere), hostapd had the right frequency again
+but the switch stayed open: every later switch was refused, every radar
+ignored ("CSA active"), until the interface was restarted. And a switch that
+was to change only the width was called finished although nothing had moved.
+Now the switch is over in both cases, the PHY modes of before it are put
+back, and AP-CSA-FAILED says where the AP is and what was asked.
+
+2. An AP that the driver or the kernel stopped by itself (NL80211_CMD_STOP_AP
+with no switch in progress: a radar answered with a stop, a CAC with no
+result, a channel the regulatory domain took away) stayed "ENABLED" in
+hostapd and silent on the air until somebody restarted it. It is restarted
+2 s later on the channel hostapd has, at most 4 times in a row (a link of an
+AP MLD once), never a BSS that is parked (STOP_AP) or whose netdev is down.
+
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E5, S1..S3).
+---
+diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1303,6 +1303,35 @@ void hostapd_event_sta_opmode_changed(st
+ }
+ 
+ 
++#ifdef NEED_AP_MLME
++/*
++ * gt-be98 0020: does this end of a switch say that the switch in progress was
++ * not made? The driver reports where the radio really is (open-wifi, ledger
++ * CSA-END): another channel than the asked one, or the channel of before when
++ * only the width or the block was to change. Stock hostapd compares the
++ * frequency alone and, when it differs, leaves the switch open for good:
++ * every later switch is then refused (hostapd_fill_csa_settings()) and every
++ * radar ignored (hostapd_csa_in_progress()).
++ */
++static bool hostapd_csa_not_made(struct hostapd_data *hapd, int freq, int width,
++				 int cf1)
++{
++	const struct hostapd_freq_params *p = &hapd->cs_freq_params;
++	const struct hostapd_iface *iface = hapd->iface;
++
++	if (!hapd->csa_in_progress)
++		return false;
++	if (freq != p->freq)
++		return true;
++	if (!iface->csa_before.valid || freq != iface->csa_before.freq)
++		return false;
++	return (p->bandwidth && channel_width_to_int(width) != p->bandwidth) ||
++		(p->bandwidth > 20 && p->center_freq1 && cf1 &&
++		 cf1 != p->center_freq1);
++}
++#endif /* NEED_AP_MLME */
++
++
+ void hostapd_event_ch_switch(struct hostapd_data *hapd, int freq, int ht,
+ 			     int offset, int width, int cf1, int cf2,
+ 			     u16 punct_bitmap, int finished)
+@@ -1311,6 +1340,7 @@ void hostapd_event_ch_switch(struct host
+ 	int channel, chwidth, is_dfs0, is_dfs;
+ 	u8 seg0_idx = 0, seg1_idx = 0, op_class, chan_no;
+ 	size_t i;
++	bool not_made;
+ 
+ 	hostapd_logger(hapd, NULL, HOSTAPD_MODULE_IEEE80211,
+ 		       HOSTAPD_LEVEL_INFO,
+@@ -1330,6 +1360,16 @@ void hostapd_event_ch_switch(struct host
+ 		return;
+ 	}
+ 
++	not_made = finished && hostapd_csa_not_made(hapd, freq, width, cf1);
++	if (!finished && hapd->csa_in_progress &&
++	    !hapd->iface->csa_before.valid) {
++		hapd->iface->csa_before.valid = 1;
++		hapd->iface->csa_before.freq = hapd->iface->freq;
++		hapd->iface->csa_before.ieee80211ac = hapd->iconf->ieee80211ac;
++		hapd->iface->csa_before.ieee80211ax = hapd->iconf->ieee80211ax;
++		hapd->iface->csa_before.ieee80211be = hapd->iconf->ieee80211be;
++	}
++
+ 	/* Check if any of configured channels require DFS */
+ 	is_dfs0 = hostapd_is_dfs_required(hapd->iface);
+ 	hapd->iface->freq = freq;
+@@ -1435,6 +1475,12 @@ void hostapd_event_ch_switch(struct host
+ 	hapd->iconf->ch_switch_vht_config = 0;
+ 	hapd->iconf->ch_switch_he_config = 0;
+ 	hapd->iconf->ch_switch_eht_config = 0;
++	if (not_made && hapd->iface->csa_before.valid) {
++		/* the PHY modes the switch asked for went in at its start */
++		hapd->iconf->ieee80211ac = hapd->iface->csa_before.ieee80211ac;
++		hapd->iconf->ieee80211ax = hapd->iface->csa_before.ieee80211ax;
++		hapd->iconf->ieee80211be = hapd->iface->csa_before.ieee80211be;
++	}
+ 
+ 	if (width == CHAN_WIDTH_40 || width == CHAN_WIDTH_80 ||
+ 	    width == CHAN_WIDTH_80P80 || width == CHAN_WIDTH_160 ||
+@@ -1478,7 +1524,19 @@ void hostapd_event_ch_switch(struct host
+ 	if (!finished)
+ 		return;
+ 
+-	if (hapd->csa_in_progress &&
++	if (not_made) {
++		int asked = hapd->cs_freq_params.freq;
++		int asked_bw = hapd->cs_freq_params.bandwidth;
++
++		/* the switch is over, and the AP is where the driver says */
++		hostapd_cleanup_cs_params(hapd);
++		ieee802_11_set_beacon(hapd);
++
++		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FAILED
++			"freq=%d bw=%d dfs=%d asked_freq=%d asked_bw=%d",
++			freq, channel_width_to_int(width), is_dfs, asked,
++			asked_bw);
++	} else if (hapd->csa_in_progress &&
+ 	    freq == hapd->cs_freq_params.freq) {
+ 		hostapd_cleanup_cs_params(hapd);
+ 		ieee802_11_set_beacon(hapd);
+@@ -1504,6 +1562,9 @@ void hostapd_event_ch_switch(struct host
+ 		hostapd_enable_iface(hapd->iface);
+ 	}
+ 
++	if (!hostapd_csa_in_progress(hapd->iface))
++		hapd->iface->csa_before.valid = 0;
++
+ 	for (i = 0; i < hapd->iface->num_bss; i++)
+ 		hostapd_neighbor_set_own_report(hapd->iface->bss[i]);
+ 
+@@ -2330,8 +2391,96 @@ void hostapd_event_get_survey(struct hos
+ #ifdef HOSTAPD
+ #ifdef NEED_AP_MLME
+ 
++/*
++ * gt-be98 0020: the driver (or the kernel) stopped a running AP that hostapd
++ * did not stop, with no switch in progress: a radar the firmware answered by
++ * itself on a channel it may not use, a CAC that ended with no result, a
++ * channel the regulatory domain took away. Stock hostapd only notes it: the
++ * interface stays "ENABLED" and nothing beacons until somebody restarts it.
++ * It is restarted here, once per stop, on the channel hostapd has now (with its
++ * CAC when that is a DFS channel). Bounded: STOPPED_AP_MAX restarts, counted
++ * again from zero after STOPPED_AP_CALM_S without one. A link of an AP MLD gets
++ * one: its restart takes the whole MLO group through a new start, and a driver
++ * that stopped it for the group's sake would only stop it again.
++ */
++#define STOPPED_AP_DELAY_S 2
++#define STOPPED_AP_MAX 4
++#define STOPPED_AP_MAX_MLD 1
++#define STOPPED_AP_CALM_S 600
++
++static unsigned int hostapd_stopped_ap_max(struct hostapd_iface *iface)
++{
++#ifdef CONFIG_IEEE80211BE
++	if (iface->conf->bss[0]->mld_ap)
++		return STOPPED_AP_MAX_MLD;
++#endif /* CONFIG_IEEE80211BE */
++	return STOPPED_AP_MAX;
++}
++
++
++
++static void hostapd_stopped_ap_restart(void *eloop_ctx, void *timeout_ctx)
++{
++	struct hostapd_iface *iface = eloop_ctx;
++	size_t i, down = 0;
++
++	if (!iface->conf || iface->state != HAPD_IFACE_ENABLED ||
++	    hostapd_csa_in_progress(iface))
++		return;
++	for (i = 0; i < iface->num_bss; i++)
++		if (iface->bss[i]->started && iface->bss[i]->drv_stopped &&
++		    !iface->bss[i]->bss_parked && !iface->bss[i]->disabled)
++			down++;
++	if (!down)
++		return;	/* taken down on purpose, or somebody was faster */
++
++	iface->stopped_restarts++;
++	os_get_reltime(&iface->stopped_last);
++	wpa_printf(MSG_WARNING,
++		   "%s: the driver stopped %u BSS(es) of this AP and nothing restarted them: restarting it (%u/%u)",
++		   iface->conf->bss[0]->iface, (unsigned int) down,
++		   iface->stopped_restarts, hostapd_stopped_ap_max(iface));
++	hostapd_disable_iface(iface);
++	if (hostapd_enable_iface(iface))
++		wpa_printf(MSG_ERROR, "%s: the restart failed",
++			   iface->conf->bss[0]->iface);
++}
++
++
++void hostapd_stopped_ap_cancel(struct hostapd_iface *iface)
++{
++	eloop_cancel_timeout(hostapd_stopped_ap_restart, iface, NULL);
++}
++
++
++static void hostapd_stopped_ap(struct hostapd_iface *iface)
++{
++	struct os_reltime now, d;
++
++	if (iface->state != HAPD_IFACE_ENABLED ||
++	    eloop_is_timeout_registered(hostapd_stopped_ap_restart, iface,
++					NULL))
++		return;
++	if (iface->stopped_restarts && !os_get_reltime(&now)) {
++		os_reltime_sub(&now, &iface->stopped_last, &d);
++		if (d.sec >= STOPPED_AP_CALM_S)
++			iface->stopped_restarts = 0;
++	}
++	if (iface->stopped_restarts >= hostapd_stopped_ap_max(iface)) {
++		wpa_printf(MSG_ERROR,
++			   "%s: the driver stopped this AP again after %u restarts: it stays down",
++			   iface->conf->bss[0]->iface, iface->stopped_restarts);
++		return;
++	}
++	eloop_register_timeout(STOPPED_AP_DELAY_S, 0,
++			       hostapd_stopped_ap_restart, iface, NULL);
++}
++
++
+ static void hostapd_event_iface_unavailable(struct hostapd_data *hapd)
+ {
++	bool restart = !hapd->csa_in_progress && !hapd->bss_parked;
++
+ 	wpa_printf(MSG_DEBUG, "Interface %s is unavailable -- stopped",
+ 		   hapd->conf->iface);
+ 
+@@ -2345,6 +2494,11 @@ static void hostapd_event_iface_unavaila
+ 	/* Clear beacon_set_done so that the RNR and other beacon parameters
+ 	 * are properly updated. */
+ 	hapd->beacon_set_done = 0;
++
++	if (restart) {
++		hapd->drv_stopped = true;
++		hostapd_stopped_ap(hapd->iface);
++	}
+ }
+ 
+ 
+diff --git a/src/ap/hostapd.c b/src/ap/hostapd.c
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -525,6 +525,7 @@ void hostapd_free_hapd_data(struct hosta
+ 	}
+ 	hapd->started = 0;
+ 	hapd->beacon_set_done = 0;
++	hapd->drv_stopped = false;
+ 
+ 	wpa_printf(MSG_DEBUG, "%s(%s)", __func__, hapd->conf->iface);
+ 	accounting_deinit(hapd);
+@@ -778,6 +779,10 @@ void hostapd_cleanup_iface_partial(struc
+ 	iface->cac_started = 0;
+ 	ap_list_deinit(iface);
+ 	sta_track_deinit(iface);
++#if defined(HOSTAPD) && defined(NEED_AP_MLME)
++	hostapd_stopped_ap_cancel(iface);
++#endif /* HOSTAPD && NEED_AP_MLME */
++	iface->csa_before.valid = 0;
+ 	airtime_policy_update_deinit(iface);
+ 	hostapd_free_multi_hw_info(iface->multi_hw_info);
+ 	iface->multi_hw_info = NULL;
+diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -284,6 +284,9 @@ struct hostapd_data {
+ 	 * the interface running): no beacon update starts it again until
+ 	 * UPDATE_BEACON (gt-be98 Wi-Fi schedules) */
+ 	bool bss_parked;
++	/* gt-be98 0020: the driver stopped this BSS by itself and hostapd did
++	 * not restart it yet */
++	bool drv_stopped;
+ 	struct wpabuf *wps_beacon_ie;
+ 	struct wpabuf *wps_probe_resp_ie;
+ #ifdef CONFIG_WPS
+@@ -685,6 +688,20 @@ struct hostapd_iface {
+ 		unsigned int widen:1;
+ 	} radar_background;
+ 
++	/*
++	 * gt-be98 0020: the channel before the switch in progress and the PHY
++	 * modes of iface->conf then: hostapd_event_ch_switch() applies the asked
++	 * ones when the switch starts, and a switch that fails puts them back.
++	 */
++	struct {
++		unsigned int valid:1;
++		int freq;
++		int ieee80211ac, ieee80211ax, ieee80211be;
++	} csa_before;
++	/* gt-be98 0020: restarts after the driver stopped the AP by itself */
++	unsigned int stopped_restarts;
++	struct os_reltime stopped_last;
++
+ 	u16 hw_flags;
+ 
+ 	/* Number of associated Non-ERP stations (i.e., stations using 802.11b
+@@ -851,6 +868,7 @@ void hostapd_channel_list_updated(struct
+ void hostapd_set_state(struct hostapd_iface *iface, enum hostapd_iface_state s);
+ const char * hostapd_state_text(enum hostapd_iface_state s);
+ int hostapd_csa_in_progress(struct hostapd_iface *iface);
++void hostapd_stopped_ap_cancel(struct hostapd_iface *iface);
+ void hostapd_chan_switch_config(struct hostapd_data *hapd,
+ 				struct hostapd_freq_params *freq_params);
+ int hostapd_switch_channel(struct hostapd_data *hapd,
+diff --git a/src/common/wpa_ctrl.h b/src/common/wpa_ctrl.h
+--- a/src/common/wpa_ctrl.h
++++ b/src/common/wpa_ctrl.h
+@@ -421,6 +421,8 @@ extern "C" {
+ #define DFS_EVENT_PRE_CAC_EXPIRED "DFS-PRE-CAC-EXPIRED "
+ 
+ #define AP_CSA_FINISHED "AP-CSA-FINISHED "
++/* gt-be98 0020: the switch is over and the AP is on another channel than asked */
++#define AP_CSA_FAILED "AP-CSA-FAILED "
+ 
+ #define P2P_EVENT_LISTEN_OFFLOAD_STOP "P2P-LISTEN-OFFLOAD-STOPPED "
+ #define P2P_LISTEN_OFFLOAD_STOP_REASON "P2P-LISTEN-OFFLOAD-STOP-REASON "
