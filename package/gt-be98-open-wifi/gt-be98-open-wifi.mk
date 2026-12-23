@@ -132,7 +132,13 @@
 #  Sixth merge (7159c322): a shipped client join names its channel on 6 GHz only, as before the client lane; the named
 #  5 GHz join stays in the bench build until it has a passed box run (every join to an access point on a radar channel
 #  was followed by a firmware halt, with the unnamed join too: cause open).
-GT_BE98_OPEN_WIFI_VERSION = 3de9e918c73b136d1e44a2ac55ce2119532031bc
+# ow-int22i-cand-2026-12-23 fac8b9f1 (imgint22i): 3de9e918 + four merges: TWT and spatial reuse, with posted frames freed
+#  by their completion or with their ring (3200328e); additional networks and the multi-link network attached to the
+#  hardware offload (a90ae1d5), with that lane's isolation rule (11e27cff); and the reply take-over fix with the retry
+#  limit after a firmware halt (43983964): the host no longer takes over a control reply unless a bench switch asks for
+#  it, and after two halts within 25 s of a client join on one channel and radio, client joins there are refused until
+#  the module is loaded again. The MLO, single-radio and bench flavours build. Not run on a router.
+GT_BE98_OPEN_WIFI_VERSION = fac8b9f1357ea912755bf2314ff64c6046c02f84
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
