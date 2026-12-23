@@ -18,9 +18,9 @@ would have found the network's other AP. So the usual full scan stays when:
  - a second AP of the network was ever seen (other_bss_seen) and no bssid= ties us to this one. Remembered on the
    network until the configuration is read again: the BSS list drops an AP after bss_expiration_age
    (180 s), and a station with a good signal scans once an hour. A replaced AP (new BSSID) counts as a second;
- - the AP sent us away: reason 5 (busy), reason 12 (BSS transition), or a BSS transition still open.
-Bound: with several networks configured, one of lower priority on that channel can be chosen before the others are
-looked for.
+ - the AP sent us away: reason 5 (busy), reason 12 (BSS transition), or a BSS transition still open;
+ - the supplicant itself leaves for another network (own_disconnect_req);
+ - more than one network is enabled.
 Nothing changes for a first connection, a failed one, or a list somebody else already set.
 
 diff --git a/wpa_supplicant/config_ssid.h b/wpa_supplicant/config_ssid.h
@@ -113,7 +113,7 @@ diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
  			if (wpa_s->support_6ghz && trigger_6ghz_scan && data &&
  			    wpas_trigger_6ghz_scan(wpa_s, data) > 0)
  				return 1;
-@@ -5115,6 +5156,34 @@ static int could_be_psk_mismatch(struct
+@@ -5115,6 +5156,40 @@ static int could_be_psk_mismatch(struct
  }
  
  
@@ -130,6 +130,12 @@ diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
 +
 +	if (wpa_s->wpa_state != WPA_COMPLETED || !ssid ||
 +	    ssid->mode != WPAS_MODE_INFRA || !ssid->ssid_len)
++		return 0;
++	/* we leave on purpose, for another network */
++	if (wpa_s->own_disconnect_req)
++		return 0;
++	/* another enabled network may be the better choice now */
++	if (wpa_supplicant_enabled_networks(wpa_s) != 1)
 +		return 0;
 +	/* the AP wants us somewhere else */
 +	if (wnm_active_bss_trans_mgmt(wpa_s) ||
@@ -148,7 +154,7 @@ diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
  static void wpa_supplicant_event_disassoc_finish(struct wpa_supplicant *wpa_s,
  						 u16 reason_code,
  						 int locally_generated)
-@@ -5123,6 +5192,7 @@ static void wpa_supplicant_event_disasso
+@@ -5123,6 +5198,7 @@ static void wpa_supplicant_event_disasso
  	struct wpa_bss *fast_reconnect = NULL;
  	struct wpa_ssid *fast_reconnect_ssid = NULL;
  	struct wpa_bss *curr = NULL;
@@ -156,7 +162,7 @@ diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
  
  	if (!wpa_s->disconnected && wpa_s->wpa_state >= WPA_AUTHENTICATING &&
  	    reason_code == WLAN_REASON_DISASSOC_DUE_TO_INACTIVITY &&
-@@ -5176,6 +5246,8 @@ static void wpa_supplicant_event_disasso
+@@ -5176,6 +5252,8 @@ static void wpa_supplicant_event_disasso
  			fast_reconnect = wpa_s->current_bss;
  			fast_reconnect_ssid = wpa_s->current_ssid;
  		} else if (wpa_s->wpa_state >= WPA_ASSOCIATING) {
@@ -165,7 +171,7 @@ diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
  			wpa_supplicant_req_scan(wpa_s, 0, 100000);
  		} else {
  			wpa_dbg(wpa_s, MSG_DEBUG, "Do not request new "
-@@ -5194,6 +5266,15 @@ static void wpa_supplicant_event_disasso
+@@ -5194,6 +5272,15 @@ static void wpa_supplicant_event_disasso
  		bssid = wpa_s->pending_bssid;
  	if (wpa_s->wpa_state >= WPA_AUTHENTICATING)
  		wpas_connection_failed(wpa_s, bssid, NULL);
