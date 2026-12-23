@@ -227,18 +227,16 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  
  	hostapd_logger(hapd, NULL, HOSTAPD_MODULE_IEEE80211,
  		       HOSTAPD_LEVEL_INFO,
-@@ -1562,8 +1562,10 @@ void hostapd_event_ch_switch(struct host
- 		hostapd_enable_iface(hapd->iface);
+@@ -1576,6 +1576,9 @@ void hostapd_event_ch_switch(struct host
+ 				   hapd->conf->iface, freq);
+ 			hostapd_disable_iface(hapd->iface);
+ 			hostapd_enable_iface(hapd->iface);
++		} else {
++			hostapd_dfs_switch_done(hapd->iface,
++						was_csa && !not_made);
+ 		}
  	}
  
--	if (!hostapd_csa_in_progress(hapd->iface))
-+	if (!hostapd_csa_in_progress(hapd->iface)) {
- 		hapd->iface->csa_before.valid = 0;
-+		hostapd_dfs_switch_done(hapd->iface, was_csa && !not_made);
-+	}
- 
- 	for (i = 0; i < hapd->iface->num_bss; i++)
- 		hostapd_neighbor_set_own_report(hapd->iface->bss[i]);
 diff --git a/src/ap/hostapd.c b/src/ap/hostapd.c
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c

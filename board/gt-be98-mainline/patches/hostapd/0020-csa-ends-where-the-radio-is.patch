@@ -12,7 +12,10 @@ but the switch stayed open: every later switch was refused, every radar
 ignored ("CSA active"), until the interface was restarted. And a switch that
 was to change only the width was called finished although nothing had moved.
 Now the switch is over in both cases, the PHY modes of before it are put
-back, and AP-CSA-FAILED says where the AP is and what was asked.
+back, and AP-CSA-FAILED says where the AP is and what was asked. A radar that
+came on the old channel while the switch was open was only noted: when the
+switch was not made and that channel is no longer available, the AP is
+restarted, which takes it to one that is.
 
 2. An AP that the driver or the kernel stopped by itself (NL80211_CMD_STOP_AP
 with no switch in progress: a radar answered with a stop, a CAC with no
@@ -21,7 +24,7 @@ hostapd and silent on the air until somebody restarted it. It is restarted
 2 s later on the channel hostapd has, at most 4 times in a row (a link of an
 AP MLD once), never a BSS that is parked (STOP_AP) or whose netdev is down.
 
-Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E5, S1..S3).
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E6, S1..S3).
 ---
 diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 --- a/src/ap/drv_callbacks.c
@@ -121,17 +124,31 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	    freq == hapd->cs_freq_params.freq) {
  		hostapd_cleanup_cs_params(hapd);
  		ieee802_11_set_beacon(hapd);
-@@ -1504,6 +1562,9 @@ void hostapd_event_ch_switch(struct host
+@@ -1504,6 +1562,23 @@ void hostapd_event_ch_switch(struct host
  		hostapd_enable_iface(hapd->iface);
  	}
  
-+	if (!hostapd_csa_in_progress(hapd->iface))
++	if (!hostapd_csa_in_progress(hapd->iface)) {
 +		hapd->iface->csa_before.valid = 0;
++		/* a radar that came while the switch was open was only noted
++		 * (hostapd_csa_in_progress()): the AP does not stay on that
++		 * channel now that the switch was not made */
++		if (not_made && is_dfs &&
++		    hostapd_is_dfs_required(hapd->iface) &&
++		    !hostapd_is_dfs_chan_available(hapd->iface) &&
++		    !hapd->iface->cac_started) {
++			wpa_printf(MSG_WARNING,
++				   "%s: the switch was not made and %d MHz is no longer available: restarting the AP",
++				   hapd->conf->iface, freq);
++			hostapd_disable_iface(hapd->iface);
++			hostapd_enable_iface(hapd->iface);
++		}
++	}
 +
  	for (i = 0; i < hapd->iface->num_bss; i++)
  		hostapd_neighbor_set_own_report(hapd->iface->bss[i]);
  
-@@ -2330,8 +2391,96 @@ void hostapd_event_get_survey(struct hos
+@@ -2330,8 +2405,96 @@ void hostapd_event_get_survey(struct hos
  #ifdef HOSTAPD
  #ifdef NEED_AP_MLME
  
@@ -228,7 +245,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	wpa_printf(MSG_DEBUG, "Interface %s is unavailable -- stopped",
  		   hapd->conf->iface);
  
-@@ -2345,6 +2494,11 @@ static void hostapd_event_iface_unavaila
+@@ -2345,6 +2508,11 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;

@@ -10,6 +10,7 @@
  *   E2 the switch made: AP-CSA-FINISHED, no AP-CSA-FAILED;
  *   E3 only the width was to change and did not; E4 the asked channel, narrower: made;
  *   E5 the radio went to a third channel: over, and hostapd is there;
+ *   E6 not made, and a radar came on the old channel meanwhile: the AP is restarted, once;
  *   C1 a user's switch onto the background chain's own channel: the chain is picked again elsewhere and the
  *      way back is the user's channel; C2 a radar there makes the AP leave;
  *   C3 a move the driver made keeps the way back; C4 the AP taken down: the chain is off, so the next start
@@ -269,6 +270,7 @@ int main(void)
 	CHECK(conf->ieee80211ac == 1 && conf->ieee80211ax == 1 && conf->ieee80211be == 1, "E1 the PHY modes of before (ac %d ax %d be %d)",
 	      conf->ieee80211ac, conf->ieee80211ax, conf->ieee80211be);
 	CHECK(nfail == 2 && nfin == 0, "E1 AP-CSA-FAILED on both BSSes, no AP-CSA-FINISHED (%d / %d; \"%s\")", nfail, nfin, last_msg);
+	CHECK(nstop == 0, "E1 the old channel is still available: the AP is not restarted (%d)", nstop);
 	CHECK(ncac == 0 && iface->radar_background.channel == 132 && iface->radar_background.cfg_freq == 5500,
 	      "E1 the standby on 132/40 and the way back stand (chan %d, %d new CAC)", iface->radar_background.channel, ncac);
 
@@ -294,10 +296,22 @@ int main(void)
 	/* E5 */
 	at(5500, 80, 5530);
 	chain(0, 0, 0);
+	set_dfs(5580, 5600, HOSTAPD_CHAN_DFS_AVAILABLE);	/* the driver reports only a channel the AP may serve on */
 	ask(5660, 40, 5670, 1);
 	done(5580, 40, 5590);
 	CHECK(open_csa() == 0 && nfail == 2 && nfin == 0 && iface->freq == 5580 && conf->channel == 116 && nstop == 0,
 	      "E5 the radio went to a third channel: over, and hostapd is there (freq %d chan %d, %d stop)", iface->freq, conf->channel, nstop);
+
+	/* E6 */
+	at(5500, 80, 5530);
+	chain(5660, 40, 0);
+	ask(5660, 40, 5670, 1);
+	set_dfs(5500, 5560, HOSTAPD_CHAN_DFS_UNAVAILABLE);
+	done(5500, 80, 5530);
+	CHECK(open_csa() == 0 && nstop == 1 && nstart == 1,
+	      "E6 a radar came on the old channel while the switch was open: the AP does not stay there (%d stop, %d start)", nstop, nstart);
+	CHECK(ncac == 0, "E6 the restart picks the background chain, not the end of the switch (%d CAC)", ncac);
+	set_dfs(5500, 5560, HOSTAPD_CHAN_DFS_AVAILABLE);
 
 	/* C1: the user takes the standby's own channel */
 	at(5500, 80, 5530);

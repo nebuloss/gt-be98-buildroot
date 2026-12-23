@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
 # Build and run hostapd-csa-end-test (test/hostapd-csa-end-test.c) on the BUILD host from a hostapd tree that
-# carries the board patches (0001-0013, 0020, 0021), the way build-hostapd-dfs-bg-test.sh builds its test (the
+# carries the board patches (0001-0014, 0016-0021), the way build-hostapd-dfs-bg-test.sh builds its test (the
 # target's .config, no libnl, driver "none", the driver and beacon calls wrapped).
 #   sh test/build-hostapd-csa-end-test.sh HOSTAPD_SRC WORKDIR
 #   sh test/build-hostapd-csa-end-test.sh --selftest HOSTAPD_SRC WORKDIR
