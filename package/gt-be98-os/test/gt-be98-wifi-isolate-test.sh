@@ -167,6 +167,21 @@ check "... the guard agrees: nothing written" "0" "$(grep -c 'isolated=' "$T/act
 init_w; a=$(flags); guard_w
 check "list reloaded with isolate=0, the ports kept: every flag off, the guard writes nothing" "0 0" "$(echo "$a" | grep -c '=1') $(grep -c 'isolated=' "$T/acts")"
 
+# 7a. the list rendered again in the same apply (a station's frequency
+# changed): the isolated netdevs of a shared bridge stay listed, with and
+# without an AP MLD
+for m in 1 0; do
+	{ hdr; net 1 10 "$ALL" 1 $m; net 5 10 "2g 5gl" 0 0; } > "$T/nets"; render
+	a=$WIFI_ISOLATE_BSS; ports; init_w; b=$(flags)
+	gen_networks again 2>> "$T/out"; init_w
+	check "rendered again (mld_ap=$m): the list and every flag as before, some isolated" "$a|$b|yes" \
+		"$WIFI_ISOLATE_BSS|$(flags)|$(case "$b" in *=1*) echo yes ;; *) echo no ;; esac)"
+	guard_w
+	check "... the guard has nothing to put back" "0" "$(grep -c 'isolated=' "$T/acts")"
+done
+WIFI_ISOLATE_BSS=stale; WIFI_NETWORKS='' gen_networks; WIFI_NETWORKS="$T/nets"
+check "control: a first run without a network list empties it" "" "$WIFI_ISOLATE_BSS"
+
 # 8. teardown: stop deletes mld0 and l2.conf; a bridge the wired jacks keep
 # (gt-be98-l2) has its trunk VLAN left: the guard has nothing to do
 { hdr; net 1 10 "$ALL" 1 1; } > "$T/nets"; render
