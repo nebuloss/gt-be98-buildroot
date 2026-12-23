@@ -1525,10 +1525,12 @@ six_top() {
 # the network list -> $STATE/gen (configs + plan) and $STATE/slots; the
 # bridges/VLANs/isolation of its networks are added to WIFI_*
 # $1 = "again": the same list rendered once more with the stations'
-# frequencies (-U) that changed since; the bridges/VLANs are not re-read
+# frequencies (-U) that changed since; the plan alone is new: the bridges,
+# VLANs and isolation (WIFI_ISOLATE, WIFI_ISOLATE_BSS) stay those of the first
+# run, which l2.conf already holds (gt-be98-netguard)
 gen_networks() {
 	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' mlds='' macs now='' up bp st sb sm
-	WIFI_ISOLATE_BSS=
+	[ "${1:-}" = again ] || WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
 	[ -f "$n" ] || { eerror "WIFI_NETWORKS $n: missing"; return 1; }

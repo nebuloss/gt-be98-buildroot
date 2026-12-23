@@ -47,5 +47,7 @@ mutant svc "the network of the mld line: the radio" 's/^\t\tmld)\td=\${d#\* };/\
 mutant svc "mld<k> listed once per link" '/an AP MLD: one bss line per link/,/esac$/s/case " \$iso_bss " in \*" \$b "\*) continue ;; esac/:/'
 mutant svc "an AP MLD of any network listed" 's/^\t\t\t\td=\${mlds#\*" \$b:"}; d=\${d%% \*} ;;/\t\t\t\td=${iso_ids##* } ;;/'
 mutant svc "the first AP MLD's network for all" 's/^\t\t\t\td=\${mlds#\*" \$b:"}; d=\${d%% \*} ;;/\t\t\t\td=${mlds#*:}; d=${d%% *} ;;/'
+mutant svc "the list emptied by a second render" 's/^\t\[ "\${1:-}" = again \] || WIFI_ISOLATE_BSS=$/\tWIFI_ISOLATE_BSS=/'
+mutant svc "the list of the last apply kept" 's/^\t\[ "\${1:-}" = again \] || WIFI_ISOLATE_BSS=$/\t:/'
 echo "gt-be98-wifi isolation mutants: $killed killed, $survived survived"
 [ $survived = 0 ]
