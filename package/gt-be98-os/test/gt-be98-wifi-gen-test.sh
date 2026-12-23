@@ -2844,5 +2844,23 @@ for bad in mscs=2 mscs=yes mscs=; do
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
 
+# ---- [SCS] scs= (per network): hostapd ext_capa with Extended Capabilities bit 54, alone and with mscs=1 ----
+{ net 1 a sae password1 "2g 5gl" 1; printf 'scs=1\n'; net 2 b sae password2 "2g" 2; } > "$T/sc1"
+rm -f "$T/slots"; gen "$T/sc1"; check "scs=1: accepted" 0 $?
+check "scs=1 -> ext_capa bit 54 on both BSSes of the network, none on the other" "yes yes no" \
+	"$(has bcawl3 'ext_capa=00000000000040') $(has bcawl0 'ext_capa=00000000000040') $(grep -l '^ext_capa=' "$T"/o/sec-bcawl3-* 2>/dev/null | wc -l | sed 's/^0$/no/;s/^[1-9].*/yes/')"
+conf_ok "scs=1"
+{ net 1 a sae password1 5gl 1; printf 'scs=1\nmscs=1\n'; } > "$T/sc2"
+rm -f "$T/slots"; gen "$T/sc2"; check "scs=1 + mscs=1: ONE ext_capa line with both bits (hostapd keeps only the last line)" "0 1 yes" \
+	"$? $(grep -c '^ext_capa=' "$T/o/sec-bcawl0") $(has bcawl0 'ext_capa=0000000000004000000020')"
+conf_ok "scs=1 mscs=1"
+{ net 1 a sae password1 5gl 1; printf 'scs=1\nscs=0\n'; } > "$T/sc3"
+rm -f "$T/slots"; gen "$T/sc3"; check "scs=0 after scs=1: no ext_capa line (the last one wins)" "0 no" "$? $(grep -q '^ext_capa=' "$T/o/sec-bcawl0" && echo yes || echo no)"
+for bad in scs=2 scs=on scs=; do
+	{ net 1 a sae password1 5gl 1; printf '%s\n' "$bad"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature scs 1" "1" "$($SH "$G" -F | awk '$2 == "scs" { print $3 }')"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
