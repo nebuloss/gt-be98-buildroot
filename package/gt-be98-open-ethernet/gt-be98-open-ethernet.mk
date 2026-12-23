@@ -97,7 +97,7 @@
 # oe-be86u-int-2026-12-22: RC17.4's 510ea8c2 (header scrub) + the RT-BE86U line bafbcc36 merged, no conflict
 # D-LEAF-1 fix: oe-be86u-int-dleaf1fix-2026-12-23 ffb85795 = oe-be86u-int-2026-12-22 83f88fed + ONE commit (a8b1c23f picked):
 #  the queue manager's token-fetch address and buffer base are written before the first queue enable, as the vendor does.
-GT_BE98_OPEN_ETHERNET_VERSION = ad72a49bce1de745e7fcc39d21b91e9e343c4126
+GT_BE98_OPEN_ETHERNET_VERSION = f38af3d7c2bb056482edc912d1634fd0cb93593e
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
