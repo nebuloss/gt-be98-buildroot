@@ -3404,12 +3404,13 @@ END {
 			# and turns nl80211 4addr on from the association response of the AP
 			if (strep == "multiap") print "\tmulti_ap_backhaul_sta=1" > f
 			# ⛔[STA-MAP-PROFILE 12-17] NO multi_ap_profile=2 on a station (profile 1, as
-			# before 8b49adf). The open-wifi driver hands the wpa_supplicant profile to the
-			# firmware Multi-AP role (map_profile), and at profile 2 that firmware puts a
-			# Default 802.1Q subelement with VLAN ID 0 into its association request (a
-			# subelement only a backhaul BSS may send); hostapd refuses VLAN ID 0
-			# (check_multi_ap_ie: INVALID_ELEMENT) and deauths the leaf, reason 1, on every
-			# join (qbrtwin4). A profile-2 leaf needs the firmware VLAN setting reverse-engineered first.
+			# before 8b49adf). At a non-zero profile the firmware puts a Default 802.1Q
+			# subelement with VLAN ID 0 into its association request (only a backhaul BSS
+			# may send one); hostapd refuses VLAN ID 0 (check_multi_ap_ie: INVALID_ELEMENT)
+			# and deauths the leaf, reason 1, on every join (qbrtwin4). Until open-wifi
+			# 1ff89540 the driver handed the wpa_supplicant profile to the firmware; since
+			# then a station joins as profile 1 whatever it asks for, so the line would
+			# change nothing: the VLANs of a trunk are tags of the bridge.
 			# roaming between the BSSes of the SSID on this band (header fallback=):
 			# a scan every 30 s below -70 dBm, every 3600 s above
 			if (stbssid == "") print "\tbgscan=\"simple:30:-70:3600\"" > f
