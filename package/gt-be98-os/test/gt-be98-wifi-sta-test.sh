@@ -601,6 +601,14 @@ check "LW-RATE: ... the plain idle steps instead (60 s: step 1), still no servic
 	"$(log 'rc-service')|$(log '^wpa_cli.*(enable_network|reassociate)') $(sed -n 's/^step //p' "$LW")"
 assoc 5180 > "$T/wpa-state-bcawl0"; GT_BE98_NOW=50100 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "LW-RATE: associated: the limit forgotten" "no" "$([ -f "$LW" ] && echo yes || echo no)"
+# the hold meets the D4 shortcut (RT-BE86U): while the driver refuses a channel a firmware stall must
+# not ask for step 3 at every poll (it would be held each time: one line and one step 1 per 10 s)
+scan; rm -f "$LW"; echo 0 > "$S/bcawl0.lwlog"; mkdir -p "${N%/*}" "$T/pci/0002:01:00.0"; ln -sfn "$T/pci/0002:01:00.0" "$T/net/bcawl0/device"; health ' | sta_halt_ch=1 sta_join_refused=3'; lwh=0; lwr=0
+for lwt in 70000 70010 70020; do GT_BE98_NOW=$lwt GT_BE98_DEBUGFS="$T/dbg" run linkwatch bcawl0 "$T/sta.conf" sumlw; lwh=$((lwh + $(grep -c 'step 3 held' "$T/log" || true))); lwr=$((lwr + $(grep -c '^rc-service' "$T/log" || true))); done
+check "LW-RATE: a firmware stall while a channel is refused: the shortcut waits, step 3 is not asked at each poll" "0 0" "$lwh $lwr"
+health ' | sta_halt_ch=0 sta_join_refused=0'; rm -f "$LW"; lwr=0
+for lwt in 71000 71010; do GT_BE98_NOW=$lwt GT_BE98_DEBUGFS="$T/dbg" run linkwatch bcawl0 "$T/sta.conf" sumlw; lwr=$((lwr + $(grep -c '^rc-service' "$T/log" || true))); done
+check "LW-RATE: ... control: the same stall with no channel refused goes straight to step 3" "1" "$lwr"
 # a monitor start with no step 3 before it (a boot, an operator restart): the failures logged
 # before it still do not count
 scan; rm -f "$LW"; printf 'CTRL-EVENT-SCAN-FAILED ret=-16\nCTRL-EVENT-SCAN-FAILED ret=-16\n' > "$WL"; lwmon

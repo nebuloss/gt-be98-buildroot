@@ -40,6 +40,7 @@ mutant "a stale state file survives a monitor restart" 's/^	lw_carry$/	:/'
 mutant "LW-RATE: the -16 count reads the whole log (failures before the restart count)" 's/^	o=$(num "$(cat "$S\/$d.lwlog" 2>\/dev\/null)" 0)$/	o=0/'
 mutant "LW-RATE: the monitor marks no log size" 's/^		wc -c < "$f" > "$S\/$d.lwlog"$/		:/'
 mutant "LW-RATE: the GT-BE98 marks log sizes too (no board gate)" '/^lw_monitor_start() {$/,/^}$/ s/^	board_rtbe86u || return 0$/	:/'
+mutant "LW-RATE: the stall shortcut ignores the hold (step 3 asked at every poll)" 's/ \&\& \[ "$(halt_ch "$d")" -le 0 \]; then$/; then/'
 # the limit of step 3 across the monitor's restart (2026-12-23)
 mutant "RATE: a new monitor forgets the limit (the defect)" 's/^	lw_carry$/	rm -f "$S"\/*.lw 2>\/dev\/null/'
 CARRY='s/ lw_put "$d" "" 0 "$svc" "$gap"$/'
