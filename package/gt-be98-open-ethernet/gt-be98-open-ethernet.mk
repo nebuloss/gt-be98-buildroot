@@ -88,7 +88,10 @@
 # oe-rc17.4-int-2026-12-17 510ea8c2 (int lane, RC17.4): RC17.3 7337cdef + patch-header scrub (neutral author; image unchanged)
 # oe-dleaf1-gt-2026-12-23 20ab7027 (LAB image imgint22e only, not for a release): 510ea8c2 + the D-LEAF-1 diagnosis print and
 #  three lab-only load-time switches, all off by default
-GT_BE98_OPEN_ETHERNET_VERSION = 20ab702782b260c163eba60a31e2614e17d8c0c6
+# D-LEAF-1 fix: oe-dleaf1-fix-gt-2026-12-23 1c546138 = 510ea8c2 + ONE commit: the queue manager's token-fetch address and
+#  buffer base are written before the first queue enable, as the vendor does. It replaces the diagnosis pin 20ab7027 (print
+#  and lab switches), which this commit does not contain. Tested on the RT-BE86U only; the pick applied here unchanged.
+GT_BE98_OPEN_ETHERNET_VERSION = 1c546138f00cd94c9b6777cdf821cb5f4d9ae1b9
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
