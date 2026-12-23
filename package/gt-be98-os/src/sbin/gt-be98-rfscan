@@ -109,7 +109,19 @@
 #  - nothing while hostapd is not ENABLED (an ACS, a CAC, a CSA under way),
 #    and nothing without the driver's receive split (bss_rx: without it our
 #    own clients' uplink would read as interference).
-# After a move (or a refused one) the dwell clock restarts.
+#  - ★AN ACCEPTED chan_switch IS NOT A MOVE. hostapd answers OK when the switch
+#    is scheduled; the radio may not make it (hostapd then says AP-CSA-FAILED
+#    and the AP serves on where it was). The next tick reads the channel the
+#    AP is really on: only then is it "moved to N" and counted, else it is
+#    "not made", counted apart, and the dwell before the next try grows by
+#    REACS_DWELL each time (at most REACS_BACKOFF times).
+#  - a moment of traffic (more than BG_MAX_KBPS, the background step's own
+#    gate: a call, a game, a stream) holds the move back, at most REACS_HOLD
+#    ticks in a row: a congested busy radio still gets its move.
+#  - reacs=0 on the radio (gt-be98-wifi-gen; "#reacs=0" in the hostapd config)
+#    keeps hostapd's own pick at start and turns the later moves off.
+# After a move (or a refused one) the dwell clock restarts. The JSON's "reacs"
+# object says what the daemon is doing and why, for the page.
 #
 # STATE: $RUNDIR/gt-be98-rfscan/<band>/ (tmpfs). One lock per band: a scan
 # and the daemon's step never overlap.
@@ -125,6 +137,8 @@ REACS_OTHERS_PCT=40
 REACS_HOT=2
 REACS_DWELL=900
 REACS_MAX_AGE=900
+REACS_BACKOFF=3
+REACS_HOLD=10
 # (the offline test only: run exits after this many ticks; 0 = forever)
 TICKS=${GT_BE98_TICKS:-0}
 
@@ -477,6 +491,8 @@ render() {	# <band> <dev>
 			printf ",\"full_scan_age_s\":%s", ("full_at" in META) ? now - META["full_at"] : "null"
 			printf ",\"scan_state\":%s", js(("scan_state" in META) ? META["scan_state"] : "never")
 			printf ",\"split\":%s", (META["split"] == "1") ? "true" : "false"
+			# the automatic move (the daemon): what it is doing, how often it moved, how often a switch was not made
+			printf ",\"reacs\":{\"on\":%s,\"state\":%s,\"moves\":%d,\"not_made\":%d,\"refused\":%d,\"on_channel_s\":%s}", (("reacs" in META) && META["reacs"] !~ /^off/) ? "true" : "false", js(("reacs" in META) ? META["reacs"] : "not running yet"), META["reacs_moves"] + 0, META["reacs_failed"] + 0, META["reacs_refused"] + 0, ("reacs_since" in META) ? now - META["reacs_since"] : "null"
 			# channels
 			printf ",\"channels\":["
 			for (i = 1; i <= n; i++) {
@@ -654,11 +670,37 @@ render() {	# <band> <dev>
 
 # ---- re-ACS: the automatic move of a channel=auto radio (header) ----
 pol_get() { sed -n "s/^$2=//p" "$ST/$1/reacs" 2>/dev/null | tail -n1; }
-reacs() {	# <band> <dev>, after this tick's survey refresh and render
-	local b=$1 d=$2 conf op t since hot oth wat bss0 ctrl st args r
+# the channel number of an "<freq> <width> <centre>" ("no channel" when empty)
+pol_ch() { echo "$1" | awk '{ f = $1 + 0; if (f == 2484) c = 14; else if (f < 3000) c = (f - 2407) / 5; else if (f < 5950) c = (f - 5000) / 5; else c = (f - 5950) / 5; if (f > 0) print c "/" $2; else print "no channel" }'; }
+# "<freq> <width> <centre>" of the chan_switch words "<freq> center_freq1=<c> bandwidth=<w> ..."
+args_op() { echo "$1" | awk '{ for (i = 2; i <= NF; i++) { if (sub(/^center_freq1=/, "", $i)) c = $i; else if (sub(/^bandwidth=/, "", $i)) w = $i } print $1, w, c }'; }
+reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey refresh and render
+	local b=$1 d=$2 kb=${3:-0} conf op t since hot oth wat bss0 ctrl st args r want fl hold dwell
 	conf=$(band_conf "$b")
 	if [ "$(conf_get "$conf" channel)" != acs_survey ]; then meta_set "$b" reacs "off: a fixed channel"; return 0; fi
+	if [ "$(conf_get "$conf" '#reacs')" = 0 ]; then meta_set "$b" reacs "off: reacs=0"; return 0; fi
 	t=$(now); op=$(op_read "$d")
+	# the switch asked for at an earlier tick: is the AP there?
+	want=$(meta_get "$b" reacs_want)
+	fl=$(meta_get "$b" reacs_fails); fl=${fl:-0}
+	if [ -n "$want" ]; then
+		meta_set "$b" reacs_want ''
+		if [ "$op" = "$want" ]; then
+			meta_set "$b" reacs_moves "$(($(meta_get "$b" reacs_moves) + 1))"; fl=0
+			meta_set "$b" reacs_last "moved to $(pol_ch "$want")"
+			log "REACS band=$b dev=$d: the AP is on $op (moved)"
+		else
+			meta_set "$b" reacs_failed "$(($(meta_get "$b" reacs_failed) + 1))"
+			[ "$fl" -lt "$REACS_BACKOFF" ] && fl=$((fl + 1))
+			meta_set "$b" reacs_last "not made: asked $(pol_ch "$want"), on $(pol_ch "$op")"
+			log "REACS band=$b dev=$d: the switch to $want was NOT made, the AP is on ${op:-no channel}; next try after $((REACS_DWELL * (fl + 1))) s"
+		fi
+		meta_set "$b" reacs_fails "$fl"
+		meta_set "$b" reacs "$(meta_get "$b" reacs_last)"
+		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
+		return 0
+	fi
+	dwell=$((REACS_DWELL * (fl + 1)))
 	# the dwell clock restarts at every change of our channel (ACS's pick, a radar move, ours)
 	if [ "$(meta_get "$b" reacs_op)" != "$op" ]; then
 		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
@@ -673,21 +715,28 @@ reacs() {	# <band> <dev>, after this tick's survey refresh and render
 	fi
 	if [ "${oth:--}" = - ]; then meta_set "$b" reacs "watching: no split window of our channel"; return 0; fi
 	if [ "$hot" -lt "$REACS_HOT" ]; then meta_set "$b" reacs "watching: others ${oth} % ($hot/$REACS_HOT)"; return 0; fi
-	if [ $((t - since)) -lt "$REACS_DWELL" ]; then meta_set "$b" reacs "congested: dwell $((t - since))/$REACS_DWELL s"; return 0; fi
+	if [ $((t - since)) -lt "$dwell" ]; then meta_set "$b" reacs "congested: dwell $((t - since))/$dwell s"; return 0; fi
 	if [ "$(pol_get "$b" action)" != move ]; then meta_set "$b" reacs "congested: $(pol_get "$b" why)"; return 0; fi
 	bss0=$(band_bss0 "$b"); ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
 	[ -n "$bss0" ] || return 0
 	st=$($HAPCLI -p "$ctrl" -i "$bss0" status 2>/dev/null | sed -n 's/^state=//p')
 	if [ "$st" != ENABLED ]; then meta_set "$b" reacs "congested: hostapd ${st:-unreachable}"; return 0; fi
+	hold=$(meta_get "$b" reacs_hold); hold=${hold:-0}
+	if [ "$kb" -gt "$BG_MAX_KBPS" ] && [ "$hold" -lt "$REACS_HOLD" ]; then
+		meta_set "$b" reacs_hold $((hold + 1)); meta_set "$b" reacs "congested: traffic, the move waits ($((hold + 1))/$REACS_HOLD)"
+		return 0
+	fi
+	meta_set "$b" reacs_hold 0
 	args=$(pol_get "$b" args)
 	# shellcheck disable=SC2086 # the chan_switch words
 	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $args 2>&1)
 	# a refused switch backs off a whole dwell too (no retry storm)
 	meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
 	if [ "$r" = OK ]; then
-		meta_set "$b" reacs "moved to $(pol_get "$b" ch)"; meta_set "$b" reacs_moves "$(($(meta_get "$b" reacs_moves) + 1))"
+		meta_set "$b" reacs "switching to $(pol_get "$b" ch)"; meta_set "$b" reacs_want "$(args_op "$args")"
 		log "REACS band=$b dev=$d others=${oth}% score $(pol_get "$b" score_ours) -> $(pol_get "$b" score_best): chan_switch 5 $args OK"
 	else
+		meta_set "$b" reacs_refused "$(($(meta_get "$b" reacs_refused) + 1))"
 		meta_set "$b" reacs "refused: $(echo "$r" | head -n1 | tr -d '\n' | tr -c 'A-Za-z0-9 ._-' '_' | cut -c1-60)"
 		log "REACS band=$b dev=$d chan_switch 5 $args refused: $(echo "$r" | head -n1)"
 	fi
@@ -738,7 +787,7 @@ tick() {	# one daemon pass over every serving radio
 		# and the stepped channel's fresh one in the same refresh
 		survey_refresh "$b" "$d"
 		render "$b" "$d" > /dev/null
-		reacs "$b" "$d"
+		reacs "$b" "$d" "$kbps"
 		unlock_band "$b"
 	done
 }

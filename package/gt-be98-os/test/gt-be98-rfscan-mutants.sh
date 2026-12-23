@@ -57,5 +57,10 @@ mutant "re-ACS: hostapd state not checked" 's/if \[ "\$st" != ENABLED \]; then/i
 mutant "re-ACS: the chanlist ignored" 's/if (!inlist(chn(f), chl)) return 0/;/'
 mutant "re-ACS: a refused switch retried at once" 's/# a refused switch backs off a whole dwell too (no retry storm)/if [ "$r" != OK ]; then return 0; fi/'
 mutant "chan_switch without sec_channel_offset" 's/return (int((ch - base) \/ 4) % 2 == 0) ? " sec_channel_offset=1" : " sec_channel_offset=-1"/return ""/'
+mutant "re-ACS: an accepted switch counted as a move" 's/if \[ "\$op" = "\$want" \]; then/if true; then/'
+mutant "re-ACS: no back-off after a switch that was not made" 's/dwell=\$((REACS_DWELL \* (fl + 1)))/dwell=$REACS_DWELL/'
+mutant "re-ACS: reacs=0 ignored" 's/if \[ "\$(conf_get "\$conf" .#reacs.)" = 0 \]; then/if false; then/'
+mutant "re-ACS: traffic never holds a move" 's/if \[ "\$kb" -gt "\$BG_MAX_KBPS" \] \&\& \[ "\$hold" -lt "\$REACS_HOLD" \]; then/if false; then/'
+mutant "re-ACS: traffic holds a move for ever" 's/\[ "\$hold" -lt "\$REACS_HOLD" \]/true/'
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

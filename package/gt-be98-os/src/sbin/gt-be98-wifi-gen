@@ -361,6 +361,14 @@
 #                                   firmware renders the HE Operation and
 #                                   cannot set TWT Required, open-wifi
 #                                   TWT-SR §3)
+#     reacs=0|1                     with channel=auto: may the radio move to
+#                                   a quieter channel later, when its own is
+#                                   congested (gt-be98-rfscan, RE-ACS)?
+#                                   Default 1. 0: hostapd picks at start and
+#                                   the radio stays there. Written as the
+#                                   comment line "#reacs=0" of the radio's
+#                                   hostapd config; no effect on a fixed
+#                                   channel
 #     zwdfs=0|1                     5gl/5gh: zero-wait DFS, hostapd
 #                                   enable_background_radar=1 (the driver
 #                                   runs the CAC of a DFS channel= in the
@@ -1309,6 +1317,7 @@ features() {
 	feature twt_responder 1
 	feature spr 1
 	feature zwdfs 1
+	feature reacs 1
 	feature monitor 1
 	feature led 1
 	feature txpower 1
@@ -2101,6 +2110,8 @@ cur == "b" {
 cur == "r" {
 	if (k == "enabled" && (v == "0" || v == "1")) renab[cr] = v
 	else if (k == "channel" && isnum(v)) { rch[cr] = v + 0; delete racs[cr] }
+	# reacs=0: the pick at start stays (the later moves of gt-be98-rfscan off)
+	else if (k == "reacs" && (v == "0" || v == "1")) rreacs[cr] = v + 0
 	# channel=auto: ACS (hostapd channel=acs_survey); the last channel= wins
 	else if (k == "channel" && v == "auto") { racs[cr] = 1; delete rch[cr] }
 	else if (k == "width" && (v == "20" || v == "40" || v == "80" || v == "160" || v == "320")) rw[cr] = v + 0
@@ -3069,6 +3080,8 @@ END {
 		# ACS: two survey passes, the count that completed on the box
 		# (1027-1233: 2.4 GHz channel 13, 5 GHz channel 48, AP-ENABLED)
 		if (acs) print "acs_num_scans=2" > hdr
+		# read by gt-be98-rfscan, a comment for hostapd (header reacs=)
+		if (acs && (b in rreacs) && !rreacs[b]) print "#reacs=0" > hdr
 		# TWT responder: on by hostapd default; rtwt[] holds numbers
 		if (!rtwt[b]) print "he_twt_responder=0" > hdr
 		# [TWT-SR] HE spatial reuse: hostapd beacons the element, the driver

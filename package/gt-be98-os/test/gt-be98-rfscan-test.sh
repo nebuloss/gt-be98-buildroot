@@ -453,8 +453,15 @@ dfs52 available
 rtick
 check "T16d CAC-free quieter block: chan_switch to 52/80 with offset and the radio's modes" \
 	"-p /run/hostapd -i bcawl0 chan_switch 5 5260 center_freq1=5290 bandwidth=80 sec_channel_offset=1 ht vht he" "$(grep chan_switch "$T/hap")"
-check "T16d status asked first, then the switch; moved, logged" "status|chan_switch moved to 52 1" \
+check "T16d status asked first, then the switch; switching (not moved yet), logged" "status|chan_switch switching to 52 1" \
 	"$(sed 's/^-p [^ ]* -i bcawl0 \([a-z_]*\).*/\1/' "$T/hap" | tr '\n' '|' | sed 's/|$//') $(meta reacs) $(grep -c 'REACS band=5gl.*OK' "$T/log")"
+# the AP is on 52/80 at the next tick: only now it moved
+printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 52 (5260 MHz), width: 80 MHz, center1: 5290 MHz\n' > "$T/iw/info.bcawl0"
+rtick
+check "T16d2 the channel read back at the next tick: moved to 52/80, one move, none not made" "moved to 52/80 1 0" "$(meta reacs) $(meta reacs_moves) $(($(meta reacs_failed) + 0))"
+$SH "$S" show 5gl > "$O"
+[ $PY = 1 ] && check "T16d3 the page's reacs object: on, moved, 1 move" "True moved to 52/80 1 0" "$(jget "$O" "j['reacs']['on'], j['reacs']['state'], j['reacs']['moves'], j['reacs']['not_made']")"
+printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
 # T16e the dwell restarts at the move: the next ticks (still congested) do not switch again
 rtick; rtick; rtick
 check "T16e after a move: no second switch inside the dwell" "1" "$(sw)"
@@ -492,6 +499,36 @@ check "T16k a refused switch: named" "1 refused: FAIL" "$(sw) $(meta reacs)"
 rtick; rtick
 check "T16k ... then the dwell: no retry" "1 congested: dwell 60/900 s" "$(sw) $(meta reacs)"
 rm -f "$T/hapfail"
+
+# T16l hostapd said OK and the radio did not go: said, counted apart, and the next try waits twice the dwell
+reset5gl; : > "$T/log"
+rtick; rtick; rtick; rtick 960
+check "T16l (premise) one accepted switch" "1 switching to 52" "$(sw) $(meta reacs)"
+rtick
+check "T16l the AP is still on 36/80: not made, no move counted, logged" "not made: asked 52/80, on 36/80 0 1 1" \
+	"$(meta reacs) $(($(meta reacs_moves) + 0)) $(meta reacs_failed) $(grep -c 'REACS band=5gl.*NOT made' "$T/log")"
+rtick; rtick; rtick 960
+check "T16l the first dwell over: no second try yet, the back-off holds" "1 congested: dwell 1020/1800 s" "$(sw) $(meta reacs)"
+rtick 900
+check "T16l the back-off over: a second try" "2 switching to 52" "$(sw) $(meta reacs)"
+
+# T16m reacs=0 on the radio: ACS at start only, hostapd is not asked
+reset5gl; echo '#reacs=0' >> "$T/conf/hostapd-bcawl0.conf"
+rtick; rtick; rtick; rtick 960
+check "T16m reacs=0: off, no hostapd_cli" "0 off: reacs=0" "$(cat "$T/hap" 2>/dev/null | wc -l | tr -d ' ') $(meta reacs)"
+$SH "$S" show 5gl > "$O"
+[ $PY = 1 ] && check "T16m2 the page's reacs object: off" "False off: reacs=0" "$(jget "$O" "j['reacs']['on'], j['reacs']['state']")"
+conf5gl acs_survey
+
+# T16n traffic holds the move back, at most 10 ticks
+busy() { BB=$((${BB:-900000000} + $1 * 12500000)); echo $BB > "$T/sys/bcawl0-1/statistics/tx_bytes"; }	# <s> at 100 Mbit/s
+reset5gl
+busy 30; rtick; busy 30; rtick; busy 30; rtick; busy 960; rtick 960
+check "T16n traffic above 10 Mbit/s: the move waits" "0 congested: traffic, the move waits (1/10)" "$(sw) $(meta reacs)"
+i=0; while [ $i -lt 9 ]; do i=$((i + 1)); busy 30; rtick; done
+check "T16n ... still waiting at the 10th tick" "0 congested: traffic, the move waits (10/10)" "$(sw) $(meta reacs)"
+busy 30; rtick
+check "T16n ... the 11th moves anyway" "1 switching to 52" "$(sw) $(meta reacs)"
 # ---- T17 every wiphy lists all three bands (the BCM6726): each radio scans its OWN band only ----
 tri() {	# the full tri-band table, as the real phys print it
 	echo "Band 1:"; for c in 1 5 6 13; do printf '\t* %d MHz [%d] \n' $((2407 + 5 * c)) $c; done
