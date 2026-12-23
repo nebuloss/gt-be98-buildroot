@@ -17,7 +17,8 @@
  *   C3 a move the driver made keeps the way back; C4 the AP taken down: the chain is off, so the next start
  *      picks one;
  *   S1 the driver stops the AP: one restart 2 s later; S2 not a parked or a disabled BSS; S3 bounded;
- *   S4 a stopped AP MLD link alone restarts nothing, with a plain BSS stopped too the radio restarts once.
+ *   S4 a stopped AP MLD link alone restarts nothing, with a plain BSS stopped too the radio restarts once;
+ *   S5 a stop that was queued before the last start is ignored, a real one and a later one are not.
  * Exit 0 GREEN, 1 RED.
  */
 #include "utils/includes.h"
@@ -199,9 +200,20 @@ static void chain(int freq, int bw, int running)	/* the background chain's state
 	iface->radar_background.cfg_sec = 1;
 }
 
-static void no_stops(void)	/* as if it was never stopped */
+static int kernel_freq;	/* what the kernel says the AP is on (0: it has no channel) */
+static int fake_channel_info(void *priv, struct wpa_channel_info *ci)
+{
+	os_memset(ci, 0, sizeof(*ci));
+	ci->frequency = kernel_freq;
+	return 0;
+}
+static const struct wpa_driver_ops fake_driver = { .name = "fake", .channel_info = fake_channel_info };
+
+static void enabled_s_ago(int s)	/* the AP became ENABLED s seconds ago */
 {
 #ifdef AP_CSA_FAILED	/* absent in the control tree without 0020 */
+	os_get_reltime(&iface->enabled_at);
+	iface->enabled_at.sec -= s;
 	iface->stopped_restarts = 0;
 	iface->bss[0]->drv_stopped = iface->bss[1]->drv_stopped = false;
 #endif
@@ -418,7 +430,7 @@ int main(void)
 		link.mld_ap = 1;
 		bss[1]->conf = &link;
 		at(5500, 80, 5530);
-		no_stops();
+		enabled_s_ago(100);
 		wpa_supplicant_event(bss[1], EVENT_INTERFACE_UNAVAILABLE, NULL);
 		CHECK(!tmo_h && nstop == 0, "S4 an AP MLD link stopped alone does not restart its radio (%d)", nstop);
 #ifdef AP_CSA_FAILED
@@ -435,6 +447,24 @@ int main(void)
 		CHECK(nstop == 1, "S4 with a plain BSS of the radio stopped too: one restart, not more (%d of 4 stops)", nstop);
 		bss[1]->conf = conf->bss[0];
 	}
+
+	/* S5 */
+	bss[0]->driver = bss[1]->driver = &fake_driver;
+	enabled_s_ago(1);
+	kernel_freq = 5500;
+	wpa_supplicant_event(bss[0], EVENT_INTERFACE_UNAVAILABLE, NULL);
+	fire();
+	CHECK(nstop == 0, "S5 a stop from before the restart, read after it: the AP on air is left alone (%d)", nstop);
+	enabled_s_ago(1);
+	kernel_freq = 0;
+	wpa_supplicant_event(bss[0], EVENT_INTERFACE_UNAVAILABLE, NULL);
+	fire();
+	CHECK(nstop == 1, "S5 a stop right after the start is still answered (%d)", nstop);
+	enabled_s_ago(60);
+	kernel_freq = 5500;	/* the radio's: its other BSS is up */
+	wpa_supplicant_event(bss[0], EVENT_INTERFACE_UNAVAILABLE, NULL);
+	fire();
+	CHECK(nstop == 1, "S5 one BSS stopped later, with the other still up, is restarted (%d)", nstop);
 
 	printf("%s: %d RED\n", bad ? "RED" : "GREEN", bad);
 	return bad ? 1 : 0;

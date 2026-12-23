@@ -24,10 +24,30 @@ result, a channel the regulatory domain took away) stayed "ENABLED" in
 hostapd and silent on the air until somebody restarted it. It is restarted
 2 s later on the channel hostapd has, at most 4 times in a row, once when the
 radio carries a link of an AP MLD; never for such a link alone, for a BSS that
-is parked (STOP_AP) or for one whose netdev is down.
+is parked (STOP_AP) or for one whose netdev is down. A stop that was queued
+before the last start is checked with the kernel and ignored when the AP is
+on a channel there; the mark of a stop goes when the beacon is set again.
 
-Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E7, S1..S4).
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E7, S1..S5).
 ---
+diff --git a/src/ap/beacon.c b/src/ap/beacon.c
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2860,10 +2860,12 @@ static int __ieee802_11_set_beacon(struc
+ 
+ 	res = hostapd_drv_set_ap(hapd, &params);
+ 	hostapd_free_ap_extra_ies(hapd, beacon, proberesp, assocresp);
+-	if (res)
++	if (res) {
+ 		wpa_printf(MSG_ERROR, "Failed to set beacon parameters");
+-	else
++	} else {
+ 		ret = 0;
++		hapd->drv_stopped = false; /* gt-be98 0020: it is on air */
++	}
+ fail:
+ 	ieee802_11_free_ap_params(&params);
+ 	return ret;
 diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
@@ -159,7 +179,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	for (i = 0; i < hapd->iface->num_bss; i++)
  		hostapd_neighbor_set_own_report(hapd->iface->bss[i]);
  
-@@ -2330,8 +2414,111 @@ void hostapd_event_get_survey(struct hos
+@@ -2330,11 +2414,146 @@ void hostapd_event_get_survey(struct hos
  #ifdef HOSTAPD
  #ifdef NEED_AP_MLME
  
@@ -182,6 +202,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +#define STOPPED_AP_MAX 4
 +#define STOPPED_AP_MAX_MLD 1
 +#define STOPPED_AP_CALM_S 600
++#define STOPPED_AP_FRESH_S 5
 +
 +static bool hostapd_is_mld_link(const struct hostapd_data *hapd)
 +{
@@ -201,6 +222,30 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +		if (hostapd_is_mld_link(iface->bss[i]))
 +			return STOPPED_AP_MAX_MLD;
 +	return STOPPED_AP_MAX;
++}
++
++
++/*
++ * A stop that was queued before the last start. The driver stops every BSS of
++ * a radio at once; the first event with a switch in progress restarts the AP
++ * (hostapd_switch_channel_fallback()), and the events of the other BSSes are
++ * read after that: nothing in them says which start they belong to. So a stop
++ * read within STOPPED_AP_FRESH_S of the start is checked with the kernel: an AP
++ * that has a channel there is on air. (The driver answers for the radio, so a
++ * later stop is never checked: another BSS could still be up.)
++ */
++static bool hostapd_stopped_ap_stale(struct hostapd_data *hapd)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	struct wpa_channel_info ci;
++	struct os_reltime now, d;
++
++	if (iface->state != HAPD_IFACE_ENABLED ||
++	    !os_reltime_initialized(&iface->enabled_at) || os_get_reltime(&now))
++		return false;
++	os_reltime_sub(&now, &iface->enabled_at, &d);
++	return d.sec < STOPPED_AP_FRESH_S &&
++		!hostapd_drv_channel_info(hapd, &ci) && ci.frequency > 0;
 +}
 +
 +
@@ -271,7 +316,17 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	wpa_printf(MSG_DEBUG, "Interface %s is unavailable -- stopped",
  		   hapd->conf->iface);
  
-@@ -2345,6 +2532,12 @@ static void hostapd_event_iface_unavaila
++	if (restart && hostapd_stopped_ap_stale(hapd)) {
++		wpa_printf(MSG_INFO,
++			   "%s: this stop is older than the AP's last start (the kernel has it on a channel): ignored",
++			   hapd->conf->iface);
++		return;
++	}
++
+ 	if (hapd->csa_in_progress) {
+ 		wpa_printf(MSG_INFO, "CSA failed (%s was stopped)",
+ 			   hapd->conf->iface);
+@@ -2345,6 +2564,12 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;
@@ -306,6 +361,15 @@ diff --git a/src/ap/hostapd.c b/src/ap/hostapd.c
  	airtime_policy_update_deinit(iface);
  	hostapd_free_multi_hw_info(iface->multi_hw_info);
  	iface->multi_hw_info = NULL;
+@@ -4394,6 +4399,8 @@ void hostapd_set_state(struct hostapd_if
+ 	wpa_printf(MSG_INFO, "%s: interface state %s->%s",
+ 		   iface->conf ? iface->conf->bss[0]->iface : "N/A",
+ 		   hostapd_state_text(iface->state), hostapd_state_text(s));
++	if (s == HAPD_IFACE_ENABLED && iface->state != s)
++		os_get_reltime(&iface->enabled_at); /* gt-be98 0020 */
+ 	iface->state = s;
+ }
+ 
 diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
@@ -313,13 +377,13 @@ diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
  	 * the interface running): no beacon update starts it again until
  	 * UPDATE_BEACON (gt-be98 Wi-Fi schedules) */
  	bool bss_parked;
-+	/* gt-be98 0020: the driver stopped this BSS by itself and hostapd did
-+	 * not restart it yet */
++	/* gt-be98 0020: the driver stopped this BSS by itself and it was not
++	 * started again yet (no beacon was set since) */
 +	bool drv_stopped;
  	struct wpabuf *wps_beacon_ie;
  	struct wpabuf *wps_probe_resp_ie;
  #ifdef CONFIG_WPS
-@@ -685,6 +688,22 @@ struct hostapd_iface {
+@@ -685,6 +688,23 @@ struct hostapd_iface {
  		unsigned int widen:1;
  	} radar_background;
  
@@ -338,11 +402,12 @@ diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
 +	/* gt-be98 0020: restarts after the driver stopped the AP by itself */
 +	unsigned int stopped_restarts;
 +	struct os_reltime stopped_last;
++	struct os_reltime enabled_at; /* the last time it became ENABLED */
 +
  	u16 hw_flags;
  
  	/* Number of associated Non-ERP stations (i.e., stations using 802.11b
-@@ -851,6 +870,7 @@ void hostapd_channel_list_updated(struct
+@@ -851,6 +871,7 @@ void hostapd_channel_list_updated(struct
  void hostapd_set_state(struct hostapd_iface *iface, enum hostapd_iface_state s);
  const char * hostapd_state_text(enum hostapd_iface_state s);
  int hostapd_csa_in_progress(struct hostapd_iface *iface);
