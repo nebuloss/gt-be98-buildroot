@@ -1301,8 +1301,20 @@ rm -f "$T/slots"; gen "$T/x4n"; check "ZW-ETSI default without -c (no 802.11h, s
 { printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\n'; net 1 m sae password1 "5gh 6g" 1; printf 'mld_ap=1\n'; } > "$T/x4m"
 rm -f "$T/slots"; gen "$T/x4m" -c -M 1; check "ZW-ETSI default beside an MLO network: the network is accepted, 5gh off" "0 no" "$? $(hdr_has bcawl1 enable_background_radar=1)"
 sed 's/^radio=5gh$/radio=5gh\nzwdfs=1/' "$T/x4m" > "$T/x4m1"; rm -f "$T/slots"; gen "$T/x4m1" -c -M 1; check "ZW-ETSI zwdfs=1 beside an MLO network: still refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
+{ cat "$T/x4m1"; net 2 p sae password1 5gh 2; } > "$T/x4m2"
+rm -f "$T/slots"; gen "$T/x4m2" -c -M 1 -S; check "ZW-ETSI the same with -S (skip what is refused) and a plain network: the MLO network is skipped, zwdfs=1 stands" "0 yes yes" \
+	"$? $(hdr_has bcawl1 enable_background_radar=1) $(grep -q 'network 1.*zero-wait DFS under an MLD link' "$T/err" && echo yes || echo no)"
 { printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\nstation=5gh\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 5gh 1; } > "$T/x4s"
 rm -f "$T/slots"; gen "$T/x4s" -c -U "5gh=5500"; check "ZW-ETSI default on the station radio: off" "no" "$(hdr_has bcawl1 enable_background_radar=1)"
+# the same two radios with zwdfs=1 written by the user: dropped too, and the warning names the reason
+sed 's/^radio=5gh$/radio=5gh\nzwdfs=1/' "$T/x4s" > "$T/x4s1"
+rm -f "$T/slots"; gen "$T/x4s1" -c -U "5gh=5500"; check "ZW-ETSI zwdfs=1 on the station radio: dropped, the warning names the station" "0 no 1" \
+	"$? $(hdr_has bcawl1 enable_background_radar=1) $(grep -c 'radio 5gh: zwdfs=1 ignored .*station radio' "$T/err")"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\nbackhaul=5gh\nssid=bh\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 5gh 1; } > "$T/x4b"
+rm -f "$T/slots"; gen "$T/x4b" -c; check "a backhaul on 5gh is refused (so zero-wait never meets one)" "yes" "$([ $? != 0 ] && grep -q 'backhaul 2g|5gl|6g' "$T/err" && echo yes || echo no)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\nmonitor=1\n'; net 1 a sae password1 "2g 5gh" 1; } > "$T/x4o"
+rm -f "$T/slots"; gen "$T/x4o" -c; check "ZW-ETSI default on a monitor: the radio has no hostapd config at all" "0 none" \
+	"$? $(grep -l '^enable_background_radar' "$T"/o/* 2>/dev/null || ls "$T"/o/*bcawl1* 2>/dev/null || echo none)"
 check "-F: feature zwdfs_etsi_5gh 1" "feature zwdfs_etsi_5gh 1" "$($SH "$G" -F | grep '^feature zwdfs_etsi_5gh ')"
 # [ZW80] 5gh at 80 MHz with zero-wait (buildroot hostapd 0005: an 80 MHz AP keeps a 40 MHz standby):
 # enable_background_radar=1, 80 MHz, and a chanlist with 100-112 and 132-136 and no weather-radar channel

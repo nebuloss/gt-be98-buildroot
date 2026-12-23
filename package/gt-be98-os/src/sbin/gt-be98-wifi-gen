@@ -396,8 +396,12 @@
 #                                       refuses the background check there and
 #                                       a start could fail)
 #                                   Also off with channel=auto, an MLO
-#                                   network, a backhaul or station on 5gh, a
-#                                   monitor, punct=, or no -c. What it does:
+#                                   network, the station on 5gh or punct=:
+#                                   zwdfs=1 there is dropped with a warning
+#                                   that names the reason. (No -c: off, and no
+#                                   DFS at all. A monitor has no hostapd
+#                                   config; a backhaul is refused on 5gh.)
+#                                   What it does:
 #                                   the start is unchanged after a boot (a
 #                                   60 s CAC: no channel is cleared yet); then
 #                                   the radio clears a second block for 6 min
@@ -3220,12 +3224,16 @@ END {
 			}
 			# zero-wait DFS: hostapd background radar (the ZW-DFS of the driver).
 			# [ZW-ETSI] 5gh in an ETSI region: on by default where it can only
-			# help, dropped with a warning when asked for where it cannot
+			# help, dropped with a warning when asked for where it cannot.
+			# (a monitor has no hostapd config: it never comes here; a
+			# backhaul is refused on 5gh)
 			if (b == "5gh" && dfsetsi(country)) {
 				zww = zwetsi5gh(ch, w)
-				if (acs) zww = "with channel=auto"
+				if (mldi) zww = "beside an MLO network (its 5 GHz-high link is on this radio)"
+				else if (ista[b]) zww = "on the station radio (its APs follow the uplink channel)"
+				else if (acs) zww = "with channel=auto"
 				else if (rpunct[b]) zww = "with punct= (the standby is narrower: the pattern does not fit it)"
-				if (!(b in zwset)) rzw[b] = zww == "" && ccok && country != "" && !mldi && !ista[b] && !(bhi && bhband == b)
+				if (!(b in zwset)) rzw[b] = zww == "" && ccok && country != ""
 				else if (rzw[b] && zww != "") {
 					warn("radio " b ": zwdfs=1 ignored in country " country " (an ETSI DFS region): " zww ", enable_background_radar is not written")
 					rzw[b] = 0
