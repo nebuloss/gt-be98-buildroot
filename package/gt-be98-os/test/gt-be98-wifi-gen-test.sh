@@ -104,6 +104,34 @@ bssid_rules() {
 		}' | tr '\n' ' ')"
 }
 
+# ---- no installed script may hand a command one argument near Linux's limit (MAX_ARG_STRLEN, 128 KiB: past it
+# the command does not start at all). A quoted text has no such quote inside, so the longest stretch between
+# two quote characters is an upper bound of the longest quoted argument in a file. '\'' and '"'"' (one
+# argument in pieces) are taken out first; so is the generator's program, which is read from fd 3.
+ARGMAX=65536 argn=0
+quoted_max() {	# quoted_max FILE: that bound in bytes, for ' and for "
+	sed '/3<<.GEN-AWK-END/,/^GEN-AWK-END$/d' "$1" > "$T/qm"
+	sed "s/'\\\\''//g; s/'\"'\"'//g" "$T/qm" | LC_ALL=C awk 'BEGIN { RS = "\047" } length($0) > m { m = length($0) } END { print m + 0 }'
+	sed 's/\\"//g' "$T/qm" | LC_ALL=C awk 'BEGIN { RS = "\"" } length($0) > m { m = length($0) } END { print m + 0 }'
+}
+arg_rules() {
+	nf=0 top=0 topf=- long=
+	for f in $(find "$here/../src" -type f ! -name '*.c' ! -name '*.h' ! -name Makefile | sort); do
+		nf=$((nf + 1))
+		for q in $(quoted_max "$f"); do
+			[ "$q" -gt $top ] && { top=$q; topf=${f##*/}; }
+			[ "$q" -ge $ARGMAX ] && long="$long ${f##*/}:$q"
+		done
+	done
+	[ $nf -ge 40 ] || long="$long only-$nf-files-found"
+	check "no installed script has a quoted argument of $ARGMAX bytes or more ($nf files, the longest at most $top: $topf)" "" "$long"
+	for q in "'" '"'; do
+		{ printf '#!/bin/sh\nawk %s\n' "$q"; awk 'BEGIN { for (i = 0; i < 1000; i++) printf "# %070d\n", i }'; echo "$q x"; } > "$T/longarg"
+		check "control: a script with one argument of 73 KB in $q is caught" yes "$(for x in $(quoted_max "$T/longarg"); do [ "$x" -ge $ARGMAX ] && echo yes; done | sort -u)"
+	done
+}
+arg_rules
+
 suite() {
 rm -rf "$T/o" "$T/slots"
 
@@ -113,6 +141,26 @@ printf 'network=1\nssid=a\nsecurity=psk2\npassphrase=password1\nbands=2g\nvlan=1
 check "an awk program 140 KiB longer (over the limit of one argument) still renders" "0 1" \
 	"$($SH "$T/big" -n "$T/n0" -o "$T/o" -m "$M" > /dev/null 2>&1; echo $?) $(grep -c '^bss ' "$T/o/plan" 2>/dev/null)"
 rm -rf "$T/o" "$T/slots"
+
+# what awk and sed are really given: the longest argument of a run, and whether one holds the program's
+# first function (whatever the program's size, and however it is written into the script)
+mk=$(grep -m1 '^function ' "$G"); mk=${mk%%'{'*}; argn=$((argn + 1)); mkdir -p "$T/argbin"
+for c in awk sed; do
+	printf '#!/bin/sh\nfor a; do case $a in *"%s"*) echo "PROGRAM %s";; esac; echo ${#a}; done >> "$ARGLOG"\nexec %s "$@"\n' \
+		"$mk" "$c" "$(command -v $c)" > "$T/argbin/$c"; chmod +x "$T/argbin/$c"
+done
+args_of() {	# args_of GENERATOR TAG (one run each): BSS rendered [the command that was given the program] longest argument short|LONG
+	export ARGLOG="$T/args.$2"
+	PATH="$T/argbin:$PATH" $SH "$1" -n "$T/n0" -o "$T/ao.$2" -m "$M" > /dev/null 2>&1
+	echo "$(grep -c '^bss ' "$T/ao.$2/plan" 2>/dev/null) [$(grep PROGRAM "$ARGLOG" 2>/dev/null | sort -u)]" \
+		"$(awk -v m="$ARGMAX" '$1 + 0 > x { x = $1 + 0 } END { if (!NR) print "none-seen"; else if (x < m / 4) print "short"; else print "LONG " x }' "$ARGLOG" 2>/dev/null)"
+}
+if [ "$(ARGLOG=/dev/null PATH="$T/argbin:$PATH" $SH -c 'command -v awk')" = "$T/argbin/awk" ]; then
+	check "the generator's program is in no argument of awk or sed, and no argument is near the limit" "1 [] short" "$(args_of "$G" $argn)"
+	{ sed '/^LC_ALL=C awk /,$d' "$G"; echo "PROG=\$(cat <<'GEN-AWK-END'"; sed '1,/3<<.GEN-AWK-END/d' "$G" | sed 20q; echo GEN-AWK-END; echo ')'
+		sed -n '/^LC_ALL=C awk /,/3<<.GEN-AWK-END/p' "$G" | sed 's#-f /proc/self/fd/3 \(.*\) 3<<.*#"$PROG" \1 || exit 1#'; } > "$T/asarg"
+	check "control: a program of 20 lines given as an argument is caught too" "[PROGRAM awk]" "$(args_of "$T/asarg" $argn.c | grep -o '\[.*\]')"
+else echo "skip the arguments awk is given (this shell runs its own awk)"; fi
 
 # ---- 1. the three networks of the spec ----
 cat > "$T/n1" <<'EOF'
