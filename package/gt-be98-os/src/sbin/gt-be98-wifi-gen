@@ -339,7 +339,10 @@
 #                                   may transmit over them (spatial reuse).
 #                                   Default auto: a colour made from the
 #                                   radio's own address, the same at every
-#                                   start, so two boxes rarely share one.
+#                                   start, so two boxes rarely share one (1
+#                                   in 63 for each neighbour). Nothing here
+#                                   notices when they do: give one of the
+#                                   two a number then.
 #                                   N: that colour, every network of the
 #                                   radio (it is radio-wide in hostapd).
 #                                   off: no line, and hostapd 2.12 then
@@ -1220,6 +1223,10 @@ HT40_2G=${GT_BE98_HT40_2G:-0}
 # that no colour was ever written, and hostapd then disables colouring (box
 # logs: "he bsscolor 61 (disabled) =0, read back 61 disable 1"). "off" here
 # brings that back for every radio at once; bss_color=off does for one.
+# The colour is fixed, and a shipped driver does not report a neighbour that has
+# the same one (open-wifi COLOR-MON, a test build): the two then take each
+# other's frames for their own network's, for as long as both stay. Not to be
+# merged before COLOR-MON has passed its check on the router.
 # (GT_BE98_BSS_COLOR: the offline test harness only)
 BSS_COLOR=${GT_BE98_BSS_COLOR:-auto}
 # [open-wifi INV-T6] THE one switch of 802.11k/v (network kv=1). 1 (on): the
