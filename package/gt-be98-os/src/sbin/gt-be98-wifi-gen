@@ -502,8 +502,22 @@
 #                                   radio of bands=); its bridge is its
 #                                   network's (vlan=, -L), else brwifiID
 #     ssid=...                      1-32 bytes
-#     security=open|owe|open-owe|psk2|psk2sae|sae|sae-ext|sae-ext-only|wpa2-eap|wpa3-eap|wpa2-wpa3-eap|wpa3-eap-192
+#     security=open|owe|open-owe|owe-transition|psk2|psk2sae|sae|sae-ext|sae-ext-only|wpa2-eap|wpa3-eap|wpa2-wpa3-eap|wpa3-eap-192
 #                                   open-owe: open on 2.4/5 GHz, OWE on 6 GHz;
+#                                   owe-transition: Enhanced Open transition
+#                                   mode: on 2.4/5 GHz the open BSS AND a
+#                                   hidden OWE BSS beside it (a client that
+#                                   knows OWE reads the OWE Transition Mode
+#                                   element of the open one and joins the
+#                                   encrypted one by itself, any other client
+#                                   stays open), OWE alone on 6 GHz. The OWE
+#                                   BSS is a BSS of its own: it takes one more
+#                                   slot of the radio, its SSID is ssid= plus
+#                                   "_owe" (never shown; a hashed name above 28
+#                                   bytes), its plan id 200000 + ID, and it
+#                                   has the bridge, isolate, max_clients, kv,
+#                                   rate, airtime and schedule settings of the
+#                                   network. Not with hidden=1 or mld_ap=1;
 #                                   psk2sae: WPA2/WPA3, pure SAE on 6 GHz;
 #                                   sae-ext: WPA3 for Wi-Fi 7 clients too:
 #                                   SAE and SAE-EXT-KEY (AKM 24), CCMP and
@@ -1354,7 +1368,7 @@ live_chans() {
 features() {
 	cat <<-'EOF'
 	# gt-be98-wifi-gen features: <what> <values>
-	security open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192
+	security open owe open-owe owe-transition psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192
 	mlo_security sae sae-ext sae-ext-only psk2sae owe wpa3-eap-192
 	max_clients 1 2007
 	width 2g 20 40
@@ -1628,8 +1642,8 @@ function ishex64(s) { return length(s) == 64 && s ~ /^[0-9A-Fa-f]+$/ }
 function iseap(s) { return s == "wpa2-eap" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" || s == "wpa3-eap-192" }
 # [MLO-SEC] an SAE-only family mode (WPA3-Personal, PMF required)
 function issae(s) { return s == "sae" || s == "sae-ext" || s == "sae-ext-only" }
-# a security whose BSSes run PMF (ieee80211w 1 or 2); open-owe: its OWE BSS
-function ispmf(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "open-owe" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" || s == "wpa3-eap-192" }
+# a security whose BSSes run PMF (ieee80211w 1 or 2); open-owe, owe-transition: the OWE BSS
+function ispmf(s) { return issae(s) || s == "psk2sae" || s == "owe" || s == "open-owe" || s == "owe-transition" || s == "wpa3-eap" || s == "wpa2-wpa3-eap" || s == "wpa3-eap-192" }
 # the hostapd transition_disable bitmap of one rendered BSS (security s, SAE-PK k)
 function tdbits(s, k) {
 	if (issae(s) || s == "psk2sae") return 1 + ((k != "" && s == "sae") ? 2 : 0)
@@ -1695,6 +1709,16 @@ function mdid(s,    i, h) {
 	h = 7
 	for (i = 1; i <= length(s); i++) h = (h * 257 + ord[substr(s, i, 1)]) % 65521
 	return sprintf("%04x", h)
+}
+# [OWE-TM] the SSID of the hidden OWE BSS of an owe-transition network, from its own SSID:
+# n = 1 the readable name, 2 the hashed one (the readable one too long or taken). A
+# function of the SSID only: the same network gets the same pair on every box
+function owetmssid(s, n) { return n == 1 ? (length(s) <= 28 ? s "_owe" : "") : "owe-" mdid(s) }
+# [OWE-TM] the BSSID of network j on band b, also while it is scheduled off (its kept index:
+# the section of the peer, and so its checksum, does not change with the schedule); "" unknown
+function owetmbssid(b, j,    s) {
+	s = ((b, net[j]) in mi) ? mi[b, net[j]] : ((b, net[j]) in offmi) ? offmi[b, net[j]] : -1
+	return s < 0 ? "" : bssid(b, s)
 }
 # the channel of frequency f (MHz) on band b (may be fractional: not a channel)
 function f2ch(b, f) { return b == "2g" ? (f - 2407) / 5 : b == "6g" ? (f - 5950) / 5 : (f - 5000) / 5 }
@@ -2105,6 +2129,7 @@ function newnet(v) {
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
+	owett[ci] = 0; owetp[ci] = 0
 }
 k == "network" {
 	if (!isnum(v) || v + 0 < 1 || v + 0 > 99999) { err("line " FNR ": network id 1..99999"); cur = "x"; next }
@@ -2396,8 +2421,9 @@ END {
 			continue
 		}
 		s = sec[i]
-		if (s == "open" || s == "owe" || s == "open-owe") {
+		if (s == "open" || s == "owe" || s == "open-owe" || s == "owe-transition") {
 			if (pass[i] != "") nerrf(i, tag ": security " s " takes no passphrase")
+			if (s == "owe-transition" && hid[i]) nerrf(i, tag ": hidden=1 refused with security owe-transition (clients find its encrypted BSS through the open one)")
 		} else if (s == "psk2") {
 			if (!((printable(pass[i]) && length(pass[i]) >= 8 && length(pass[i]) <= 63) || ishex64(pass[i])))
 				nerrf(i, tag ": the WPA2 passphrase must be 8-63 printable ASCII characters, or 64 hex digits")
@@ -2417,7 +2443,7 @@ END {
 				if (ak[i] == "") ak[i] = rk[i]
 				else if (!secretok(ak[i])) nerrf(i, tag ": radius_acct_secret must be 1-128 printable ASCII characters, no leading/trailing space")
 			}
-		} else nerrf(i, tag ": security must be open, owe, open-owe, psk2, psk2sae, sae, sae-ext, sae-ext-only, wpa2-eap, wpa3-eap, wpa2-wpa3-eap or wpa3-eap-192")
+		} else nerrf(i, tag ": security must be open, owe, open-owe, owe-transition, psk2, psk2sae, sae, sae-ext, sae-ext-only, wpa2-eap, wpa3-eap, wpa2-wpa3-eap or wpa3-eap-192")
 		if (!iseap(s) && nra[i]) nerrf(i, tag ": radius_* only with security wpa2-eap, wpa3-eap, wpa2-wpa3-eap or wpa3-eap-192")
 		if (nb[i] == 0) nerrf(i, tag ": no band")
 		# custom addresses (bssid=, bssid.<band>=)
@@ -2437,7 +2463,7 @@ END {
 			else cseen[a] = "network " id " on " b
 		}
 		if (((i, "6g") in hasb) && (s == "open" || s == "psk2" || s == "wpa2-eap"))
-			nerrf(i, tag ": 6 GHz needs WPA3: SAE (sae, sae-ext, sae-ext-only, psk2sae), OWE (owe, open-owe) or WPA3-Enterprise (wpa3-eap, wpa2-wpa3-eap, wpa3-eap-192)")
+			nerrf(i, tag ": 6 GHz needs WPA3: SAE (sae, sae-ext, sae-ext-only, psk2sae), OWE (owe, open-owe, owe-transition) or WPA3-Enterprise (wpa3-eap, wpa2-wpa3-eap, wpa3-eap-192)")
 		# WPS (wps=1): WPA2-Personal or WPA2/WPA3 transition only, never hidden,
 		# never a 6 GHz-only network (header)
 		if (wps[i]) {
@@ -2454,7 +2480,7 @@ END {
 		if (namc[i] && !parp[i]) nerrf(i, tag ": na_mcast_to_ucast=1 needs proxy_arp=1")
 		# WPA3 release 3: OCV, SAE-PK, H2E only, transition disable, Enterprise beacon protection
 		if (ocv[i]) {
-			if (!ispmf(s)) nerrf(i, tag ": ocv=1 refused with security " s ": operating channel validation needs PMF (psk2sae, sae, sae-ext, sae-ext-only, owe, open-owe, wpa3-eap, wpa2-wpa3-eap, wpa3-eap-192)")
+			if (!ispmf(s)) nerrf(i, tag ": ocv=1 refused with security " s ": operating channel validation needs PMF (psk2sae, sae, sae-ext, sae-ext-only, owe, open-owe, owe-transition, wpa3-eap, wpa2-wpa3-eap, wpa3-eap-192)")
 			else if (mld[i]) nerrf(i, tag ": ocv=1 refused with mld_ap=1 (the OCI of a multi-link association is not offered)")
 			else warn(tag ": ocv=1: the firmware composes the beacon RSN element and has no OCV lever; OCV is unmeasured on this firmware (a beacon without the OCVC bit fails every client at message 3)")
 		}
@@ -2514,6 +2540,15 @@ END {
 		# a 4-address client its own AP_VLAN netdev (wds_sta)
 		if ((rdn[i] || rup[i] || nrs[i]) && (mld[i] || wds[i]))
 			nerrf(i, tag ": rate_down/rate_up/rate_sta: not on a network with mld_ap=1 or wds=1 (the traffic of its clients does not pass the BSS netdev the limit is set on)")
+	}
+	# [OWE-TM] the SSID of each hidden OWE BSS (header owe-transition), no SSID of the list
+	for (i = 1; i <= nnet; i++) if (sec[i] == "owe-transition" && !(i in bad)) {
+		for (j = 1; j <= 2; j++) {
+			owetn[i] = owetmssid(ssid[i], j)
+			if (owetn[i] != "" && !(owetn[i] in ssidseen)) break
+		}
+		if (j > 2) nerrf(i, "network " net[i] ": security owe-transition: the SSID of its hidden OWE BSS (" owetn[i] ") is also used by " ssidseen[owetn[i]])
+		else ssidseen[owetn[i]] = "the hidden OWE BSS of network " net[i]
 	}
 	# at most MLDMAX MLO networks per list (header mld_ap=): MLD k = the k-th
 	# MLO network in ascending network id order (mld0, mld1, ...), whatever
@@ -2606,6 +2641,28 @@ END {
 	for (i = 1; i <= nnet; i++) if (ft[i] && !(fton + 0) && !(i in bad)) {
 		warn("network " net[i] ": ft=1 ignored: 802.11r waits for a Wi-Fi driver that arms the firmware FBT engine (open-wifi bca_ft.c); FT-PSK is not written")
 		ft[i] = 0
+	}
+	# [OWE-TM] the hidden OWE BSS of each owe-transition network (header): a network of its own
+	# (sticky slot and BSSID index, like the MLD links) on its 2.4/5 GHz bands, with every
+	# setting of the network that acts on a BSS. owett[i] = that network, owetp[] = back
+	OWETM = 200000; nlist = nnet
+	for (i = 1; i <= nlist; i++) {
+		if (sec[i] != "owe-transition" || (i in bad)) continue
+		m = 0
+		for (bi = 1; bi <= nbands; bi++) if (BANDS[bi] != "6g" && ((i, BANDS[bi]) in hasb)) m++
+		if (!m) { warn("network " net[i] ": security owe-transition on 6 GHz only: rendered as OWE (6 GHz takes no open network)"); continue }
+		newnet(OWETM + net[i]); owetp[ci] = i; owett[i] = ci
+		sec[ci] = "owe"; ssid[ci] = owetn[i]; hid[ci] = 1; nb[ci] = m
+		for (bi = 1; bi <= nbands; bi++) if (BANDS[bi] != "6g" && ((i, BANDS[bi]) in hasb)) hasb[ci, BANDS[bi]] = 1
+		vlan[ci] = vlan[i]; rtd[ci] = rtd[i]; rep[ci] = rep[i]; nbr[ci] = nbr[i]; iso[ci] = iso[i]; maxc[ci] = maxc[i]
+		nsch[ci] = nsch[i]; if (i in nsdef) nsdef[ci] = nsdef[i]
+		wds[ci] = wds[i]; kv[ci] = kv[i]; steer[ci] = steer[i]; mcu[ci] = mcu[i]; parp[ci] = parp[i]; namc[ci] = namc[i]
+		dtim[ci] = dtim[i]; ocv[ci] = ocv[i]; tdis[ci] = tdis[i]; bprot[ci] = bprot[i]
+		if (i in qmap) qmap[ci] = qmap[i]
+		mscs[ci] = mscs[i] + 0; aw[ci] = aw[i]; alim[ci] = alim[i]; nasw[ci] = nasw[i]
+		for (j = 1; j <= nasw[i]; j++) asw[ci, j] = asw[i, j]
+		rdn[ci] = rdn[i] + 0; rup[ci] = rup[i] + 0; nrs[ci] = nrs[i] + 0
+		for (j = 1; j <= nrs[i]; j++) rs[ci, j] = rs[i, j]
 	}
 	# the station (uplink): never echo its passphrase
 	if (nsta) {
@@ -2833,7 +2890,7 @@ END {
 		roff[b] = (rsch[b] != "" && (havenow ? !schedon(rsch[b], tdow, tmin) : rsdef[b] == "off")) ? 1 : 0
 	}
 	sch = ""
-	for (i = 1; i <= nnet; i++) if (nsch[i] != "") sch = sch "net " net[i] " " (noff[i] ? "off" : "on") "\n"
+	for (i = 1; i <= nnet; i++) if (nsch[i] != "" && !owetp[i]) sch = sch "net " net[i] " " (noff[i] ? "off" : "on") "\n"
 	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (rsch[b] != "") sch = sch "radio " b " " (roff[b] ? "off" : "on") "\n" }
 	if (query) { printf "%s", sch; exit 0 }
 
@@ -2855,9 +2912,9 @@ END {
 			for (i = 1; i <= nnet; i++) if ((i, b) in hasb) { warn("radio " b " (" dev[b] "): no MAC address (radio absent?): its networks are not rendered"); break }
 		}
 		# the limit counts every network of the radio, scheduled off or not
-		m = 0
-		for (i = 1; i <= nnet; i++) if ((i, b) in hasb) m++
-		if ((renab[b] != "0") && (b in bmac) && m > cap - stw[b]) { err("radio " b ": " m " networks, at most " (cap - stw[b]) " per radio" (stw[b] ? " (its station takes one of " cap ")" : "")); continue }
+		m = 0; ntw = 0
+		for (i = 1; i <= nnet; i++) if ((i, b) in hasb) { m++; if (owetp[i]) ntw++ }
+		if ((renab[b] != "0") && (b in bmac) && m > cap - stw[b]) { err("radio " b ": " m " networks, at most " (cap - stw[b]) " per radio" (stw[b] ? " (its station takes one of " cap ")" : "") (ntw ? " (each security=owe-transition network counts twice here: its open and its OWE BSS)" : "")); continue }
 		if (!live[b]) continue
 		for (k = 0; k < cap; k++) used[b, k] = ""
 		m = 0; mo = 0
@@ -3389,8 +3446,8 @@ END {
 				else print "fils_discovery_max_interval=20" > f
 			}
 			s = sec[i]
-			if (b == "6g") { if (s == "psk2sae") s = "sae"; else if (s == "open-owe") s = "owe"; else if (s == "wpa2-wpa3-eap") s = "wpa3-eap" }
-			else if (s == "open-owe") s = "open"
+			if (b == "6g") { if (s == "psk2sae") s = "sae"; else if (s == "open-owe" || s == "owe-transition") s = "owe"; else if (s == "wpa2-wpa3-eap") s = "wpa3-eap" }
+			else if (s == "open-owe" || s == "owe-transition") s = "open"
 			if (s == "open") print "wpa=0" > f
 			else {
 				# [MLO-SEC] sae-ext: GCMP-256 for the SAE-EXT-KEY (Wi-Fi 7) clients beside CCMP; the
@@ -3457,6 +3514,16 @@ END {
 					else print "wpa_passphrase=" pass[i] > f
 				}
 			}
+			# [OWE-TM] the OWE Transition Mode element (WFA OWE 2.2) of the open BSS names the
+			# hidden OWE one, and back. By address and SSID, not owe_transition_ifname: hostapd
+			# copies those of the peer once and never again (hostapd.c hostapd_owe_trans_get_info),
+			# so a renamed or moved peer would stay advertised under its old name; written here, the
+			# section checksum changes with them and the service restarts exactly this BSS
+			j = owett[i] ? owett[i] : owetp[i]
+			if (j && ((j, b) in hasb) && ((i, b) in hasb) && b != "6g" && (tba = owetmbssid(b, j)) != "") {
+				print "owe_transition_bssid=" tba > f
+				print "owe_transition_ssid=" hexs(ssid[j]) > f
+			}
 			# WPS (wps=1, header): the registrar of a configured AP; the 6 GHz
 			# BSS of a psk2sae network is pure SAE (s above) and gets none
 			if (wps[i] && (s == "psk2" || s == "psk2sae")) {
@@ -3506,6 +3573,8 @@ END {
 		print "mld mld" k " " bssid("6g", mi["6g", mlkid[k]]) " " dev["6g"] " " dev["5gh"] " " net[mlof[nid[mlkid[k]]]] (mlk3[k] ? " " dev["2g"] : "") > plan
 	for (i = 1; i <= nnet; i++) if ((net[i] in onradio) || (net[i] in mlon)) {
 		if (mlk[i] || mlph[i]) continue
+		# [OWE-TM] a routed or repeated network has one line; a vlan= one a line per SSID
+		if (owetp[i] && (rep[i] || rtd[i] != "")) continue
 		if (bh[i]) {
 			for (k = 0; k < cap; k++) if (used[bhband, k] == i) break
 			print "backhaul " bhband " " dev[bhband] " " (k == 0 ? dev[bhband] : dev[bhband] "-" k) " " bssid(bhband, mi[bhband, net[i]]) " " (bhcarry != "" ? bhcarry : "all") > plan

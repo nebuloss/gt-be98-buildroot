@@ -11,8 +11,12 @@
 #
 # Bands: 2g (bcawl3), 5gl (bcawl0, ch 36-64), 5gh (bcawl1, ch 100+), 6g (bcawl2).
 # 6 GHz takes only WPA3-SAE (sae, psk2sae: rendered as SAE with H2E), OWE
-# (owe, open-owe: open on 2.4/5 GHz, OWE on 6 GHz) or WPA3-Enterprise
+# (owe; open-owe: open on 2.4/5 GHz, OWE on 6 GHz; owe-transition: the same,
+# plus a hidden OWE BSS beside the open one on 2.4/5 GHz) or WPA3-Enterprise
 # (wpa3-eap, wpa2-wpa3-eap: rendered as wpa3-eap); PMF is required there.
+# owe-transition (Enhanced Open transition mode) is the guest network without
+# a password whose traffic is encrypted for every client that knows OWE; it
+# takes two BSSes of each 2.4/5 GHz radio.
 # Enterprise (wpa2-eap, wpa3-eap, wpa2-wpa3-eap) takes no passphrase: the box
 # relays EAP (PEAP, TTLS, EAP-TLS, ...) to an external RADIUS server given by
 # IP address (radius_server, radius_port 1812, radius_secret; optional
