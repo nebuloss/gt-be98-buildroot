@@ -989,10 +989,16 @@
 #                                   WPA2/WPA3 transition AP). 6g: sae only
 #                                   (psk2sae is written as sae there);
 #                                   owe: Enhanced Open, no passphrase, PMF
-#                                   required (also through an open BSS in
-#                                   transition mode; never joins unencrypted).
-#                                   Not on 6g, fallback= included: the driver
-#                                   refuses it there (open-wifi RE-OWE 3)
+#                                   required; never joins unencrypted. ssid=
+#                                   may be the open half of a transition pair:
+#                                   the hidden OWE half is then asked for by
+#                                   its own name, next to this one, in one scan
+#                                   (open-wifi SCAN-SSIDS; a driver without it
+#                                   asks for the first name only and never finds
+#                                   the hidden half). Needs open-wifi STA-OWE
+#                                   with osen; not run on a router yet. Not on
+#                                   6g, fallback= included: the driver refuses
+#                                   it there (open-wifi RE-OWE 3)
 #     passphrase=...                psk2: 8-63 printable ASCII (not both '"'
 #                                   and '#': wpa_supplicant's comment rule)
 #                                   or 64 hex; sae: 8-63 printable ASCII;
@@ -3634,8 +3640,8 @@ END {
 				print "\tpsk=\"" stpass "\"" > f
 				print "\tsae_password=" hexs(stpass) > f
 			} else if (stsec == "owe") {
-				# Enhanced Open: owe_only keeps the search through a transition-mode open BSS
-				# but never joins it (an uplink that is asked encrypted stays encrypted)
+				# Enhanced Open: owe_only never joins an open BSS (an uplink that is asked encrypted
+				# stays encrypted), but still reads the name of its hidden OWE half from it
 				print "\tkey_mgmt=OWE" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
 				print "\tieee80211w=2" > f; print "\towe_only=1" > f
 			} else {
