@@ -455,6 +455,17 @@
 #                                   hostapd's default (= stock: be 3,15,63,0
 #                                   bk 7,15,1023,0 vi 1,7,15,3.0 vo 1,3,7,1.5).
 #                                   open-wifi carries it to wme_ac_ap
+#     muedca_be= muedca_bk= muedca_vi= muedca_vo=AIFSN,ECWMIN,ECWMAX,TIMER
+#                                   what a Wi-Fi 6 station uses INSTEAD of
+#                                   wmm_<ac> while the AP triggers its
+#                                   uplink (hostapd he_mu_edca_ac_<ac>_*, the
+#                                   MU EDCA Parameter Set): AIFSN 0 (do not
+#                                   contend while the timer runs) or 2..15,
+#                                   ECW 0..15 with min <= max, TIMER 1..255
+#                                   in units of 8 TU. All four or none.
+#                                   Unset (default): no element. hostapd.conf
+#                                   suggests 0,15,15,255 for each. open-wifi
+#                                   carries it to the firmware he muedca
 #     txpower=auto|1..31            the radio's TX power ceiling in dBm
 #                                   (open-wifi .set_tx_power -> firmware
 #                                   qtxpower; the firmware still clamps it
@@ -1347,6 +1358,7 @@ features() {
 	feature wmm 1
 	feature mscs 1
 	feature scs 1
+	feature muedca 1
 	EOF
 	echo "feature mlo $(mlo_cap)"
 	echo "feature mlo_2g $(mlo2g_cap)"
@@ -1434,6 +1446,11 @@ function isnum(s) { return s ~ /^[0-9]+$/ && s !~ /^0[0-9]/ }
 function wmmok(v,    t) {
 	if (split(v, t, ",") != 4 || !isnum(t[1]) || !isnum(t[2]) || !isnum(t[3]) || !isnum(t[4])) return 0
 	return t[1] + 0 >= 2 && t[1] + 0 <= 15 && t[2] + 0 <= 15 && t[3] + 0 <= 15 && t[2] + 0 <= t[3] + 0 && t[4] + 0 <= 65535
+}
+# [MU-EDCA] muedca_<ac>=AIFSN,ECWMIN,ECWMAX,TIMER (hostapd he_mu_edca_ac_*)
+function mueok(v,    t) {
+	if (split(v, t, ",") != 4 || !isnum(t[1]) || !isnum(t[2]) || !isnum(t[3]) || !isnum(t[4])) return 0
+	return t[1] + 0 != 1 && t[1] + 0 <= 15 && t[2] + 0 <= 15 && t[3] + 0 <= 15 && t[2] + 0 <= t[3] + 0 && t[4] + 0 >= 1 && t[4] + 0 <= 255
 }
 # [QOS] a CW of 802.11 EDCA: 2^n - 1, 1..32767
 function cwok(c) { return c ~ /^(1|3|7|15|31|63|127|255|511|1023|2047|4095|8191|16383|32767)$/ }
@@ -2136,6 +2153,7 @@ cur == "r" {
 	# [QOS] EDCA: wmm_<ac> (advertised, hostapd wmm_ac_*), txq_<ac> (own, tx_queue_*)
 	else if (k ~ /^wmm_(be|bk|vi|vo)$/ && wmmok(v)) rwmm[cr, substr(k, 5)] = v
 	else if (k ~ /^txq_(be|bk|vi|vo)$/ && txqok(v)) rtxq[cr, substr(k, 5)] = v
+	else if (k ~ /^muedca_(be|bk|vi|vo)$/ && mueok(v)) rmue[cr, substr(k, 8)] = v
 	# [AFC] 6 GHz power type / TPE values / hostapd AFC client keys (checked in END)
 	else if (k == "he_6ghz_reg_pwr_type" && v ~ /^[0-4]$/) rpwr[cr] = v + 0
 	else if (k ~ /^reg_(def_cli_eirp_psd|sub_cli_eirp_psd|def_cli_eirp)$/ && v ~ /^-?[0-9]+$/ && v + 0 >= -128 && v + 0 <= 127) rtpe[cr, k] = v + 0
@@ -2632,6 +2650,13 @@ END {
 		if (!(int(c / 8) % 2) && ((b in rsprlo) || (b in rsprhi) || (b in rsprcol) || (b in rsprpb))) err("radio " b ": spr_srg_*= needs spr_ctrl with 8 (SRG information present)")
 		if ((b in rsprlo) && (b in rsprhi) && rsprlo[b] > rsprhi[b]) err("radio " b ": spr_srg_min=" rsprlo[b] " above spr_srg_max=" rsprhi[b])
 		if (c && !rax[b]) { warn("radio " b ": spr_ctrl=" c " ignored with ax=0 (spatial reuse is HE): he_spr_* not written"); rsprc[b] = 0 }
+		# [MU-EDCA] one element with four records: a missing one would be sent as all zeros (timer 0)
+		c = ((b, "be") in rmue) + ((b, "bk") in rmue) + ((b, "vi") in rmue) + ((b, "vo") in rmue)
+		if (c && c < 4) err("radio " b ": muedca_be, muedca_bk, muedca_vi and muedca_vo are one element: all four needed (" c " given)")
+		if (c && !rax[b]) {
+			warn("radio " b ": muedca_*= ignored with ax=0 (MU EDCA is HE): he_mu_edca_* not written")
+			delete rmue[b, "be"]; delete rmue[b, "bk"]; delete rmue[b, "vi"]; delete rmue[b, "vo"]
+		}
 		if (b in rch) {
 			if (!chans(b, rch[b])) { err("radio " b ": channel " rch[b] " is not a channel of this radio"); continue }
 		} else rch[b] = (b == "2g") ? 6 : (b == "5gl") ? 36 : (b == "5gh") ? 100 : 37
@@ -3145,6 +3170,12 @@ END {
 				split(rtxq[b, q], t, ","); n = TXQN[q]
 				print "tx_queue_data" n "_aifs=" t[1] > hdr; print "tx_queue_data" n "_cwmin=" t[2] > hdr
 				print "tx_queue_data" n "_cwmax=" t[3] > hdr; print "tx_queue_data" n "_burst=" t[4] > hdr
+			}
+			# [MU-EDCA] hostapd ORs each field into the octet, and takes the ACI from the config too
+			if ((b, q) in rmue) {
+				split(rmue[b, q], t, ","); n = "he_mu_edca_ac_" q "_"
+				print n "aifsn=" t[1] > hdr; print n "aci=" (j - 1) > hdr; print n "ecwmin=" t[2] > hdr
+				print n "ecwmax=" t[3] > hdr; print n "timer=" t[4] > hdr
 			}
 		}
 		# [open-wifi AFC] 6 GHz power type (always: the hostapd default is VLP), TPE values, AFC client
