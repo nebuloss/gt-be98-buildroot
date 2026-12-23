@@ -480,7 +480,67 @@ check "PCIe domain 000a is dom10: held" "0 yes" "$(grep -c '^rc-service' "$T/log
 rm -rf "${T:?}/net/bcawl0/device" "${T:?}/dbg"; rm -f "$LW"
 run linkwatch eth0 "$T/sta.conf" sumlw
 check "linkwatch eth0: refused" 1 "$rc"
-check "the monitor clears the link watchdog state when it starts (no idle period spans two monitors)" yes "$(sed -n '/^monitor()/,/while :; do/p' "$H" | grep -q 'rm -f "$S"/\*.lw' && echo yes || echo no)"
+# the limit of step 3 across the monitor's restart: the service restart ends in a new monitor, which keeps
+# the time of that restart and the gap, never the idle period or the step
+printf 'STA_WAIT=0\nSTA_POLL=3\n' > "$T/confd"
+mon() {	# mon <now>: the real monitor starts, and is stopped before its first poll
+	local i=0 p
+	: > "$T/log"; GT_BE98_NOW=$1 ${SH:-sh} "$H" monitor > "$T/out" 2>&1 & p=$!
+	while ! grep -q '^logger.*monitor: every' "$T/log" && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+	kill "$p" 2>/dev/null; wait "$p" 2>/dev/null
+}
+lwst() { if [ -f "$LW" ]; then lws; else echo none; fi; }
+rm -f "$LW"; scan
+printf 'since 1\nstep 2\nsvc 0\ngap 600\n' > "$LW"; mon 90000
+check "a new monitor: an old idle period without a service restart: forgotten" none "$(lwst)"
+lwat 90000 0 600; mon 90040
+check "a new monitor after step 3: the restart's time and the gap kept, the idle period and the step not" "since  step 0 svc 90000 gap 1200 " "$(lwst)"
+lwat 90050
+check "... its first poll does nothing, the idle period starts there" "||since 90050 step 0 svc 90000 gap 1200 " "$(did)|$(grep '^logger' "$T/log")|$(lwst)"
+lwat 91079; a=$(did); lwat 91139; a="$a|$(did)"; lwat 91199
+check "... steps 1 and 2 as ever; step 3 due 1199 s after the restart: rate-limited" "wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate|wpa_supplicant -B|0 yes" \
+	"$a|$(grep -c '^rc-service' "$T/log") $(grep -q '^logger.*rate-limited (1s left)' "$T/log" && echo yes || echo no)"
+lwat 91259; lwat 91319
+check "... the next time it is due the gap is over: restarted, the gap doubled again" "rc-service gt-be98-wifi restart|since 91319 step 0 svc 91319 gap 2400 " "$(did)|$(lwst)"
+mon 91360; assoc 5180 > "$T/wpa-state-bcawl0"; lwat 91370
+check "associated after that restart: said, the limit forgotten" "yes none" "$(grep -q "^logger.*associated again (last step 0, a service restart at 91319)" "$T/log" && echo yes || echo no) $(lwst)"
+scan; mon 91400
+check "no state file (a reboot, or associated since): a new monitor makes none" none "$(lwst)"
+# an outage of 55 min, polled once a minute, each service restart ending in a new monitor 40 s later
+printf 'STA_WAIT=0\nSTA_POLL=3\nSTA_LINK_SVC_MIN=300\nSTA_LINK_SVC_MAX=1200\n' > "$T/confd"; : > "$T/restarts"
+t=0
+while [ $t -le 3300 ]; do
+	lwat $((100000 + t))
+	if grep -q '^rc-service gt-be98-wifi restart' "$T/log"; then printf '%s ' $t >> "$T/restarts"; mon $((100000 + t + 40)); fi
+	t=$((t + 60))
+done
+check "an outage of 55 min (gap 300 to 1200): service restarts after 180 s, then 600, 1200 and 1200 s apart" "180 780 1980 3180 " "$(cat "$T/restarts")"
+# a state that cannot be right is no state: it never holds step 3 back
+printf 'STA_WAIT=0\nSTA_POLL=3\n' > "$T/confd"
+for v in "since 1|step 2|svc 200000|gap 3600" "since 1|step 2|svc 199000|gap 1"; do
+	echo "$v" | tr '|' '\n' > "$LW"; mon 200000; v=${v#since 1|step 2|}
+	check "kept: ${v%|*}, ${v#*|} (a new monitor at 200000)" "since  step 0 ${v%|*} ${v#*|} " "$(lwst)"
+done
+for v in "svc 200001|gap 1200" "svc 199000|gap 3601" "svc 199000|gap x" "svc 199000|gap -5" "svc 199000|gap 0" "svc 199000|gap 0900" "svc 199000|gap " \
+	"svc 199000" "svc x|gap 1200" "svc |gap 1200" "svc 0|gap 1200" "gap 1200" "svc 99999999999999999999|gap 1200" "svc 199000|gap 99999999999999999999" ""; do
+	echo "since 1|step 2|$v" | tr '|' '\n' > "$LW"; mon 200000
+	check "not kept: '$v'" none "$(lwst)"
+done
+: > "$LW"; mon 200000; check "not kept: an empty file" none "$(lwst)"
+lwat 200000; lwat 200060; lwat 200120; lwat 200180
+check "... and step 3 comes when it is due, with the first gap" "rc-service gt-be98-wifi restart|since 200180 step 0 svc 200180 gap 1200 " "$(did)|$(lwst)"
+# the hold and the limit: a held step 3 is no restart, and the gap runs on under it
+mkdir -p "${N%/*}" "$T/pci/0002:01:00.0"; ln -sfn "$T/pci/0002:01:00.0" "$T/net/bcawl0/device"; health ' | sta_halt_ch=1 sta_join_refused=3'
+mon 200220; lwat 200230; lwat 200290; lwat 200350; lwat 200410
+check "a channel refused inside the gap: held, the restart's time and the gap untouched" "yes 0 since 200410 step 1 svc 200180 gap 1200 " \
+	"$(grep -q '^logger.*step 3 held' "$T/log" && echo yes || echo no) $(grep -c '^rc-service' "$T/log") $(lwst)"
+mon 200450
+check "... the next monitor keeps them too" "since  step 0 svc 200180 gap 1200 " "$(lwst)"
+health ' | sta_halt_ch=0 sta_join_refused=0'; lwat 200460; lwat 200520; lwat 200580; lwat 200640
+check "... the count back at 0 inside the gap: rate-limited, no restart" "0 yes" "$(grep -c '^rc-service' "$T/log") $(grep -q '^logger.*rate-limited (740s left)' "$T/log" && echo yes || echo no)"
+lwat 201320; lwat 201380
+check "... after the gap: restarted, the gap doubled once" "rc-service gt-be98-wifi restart|since 201380 step 0 svc 201380 gap 2400 " "$(did)|$(lwst)"
+rm -rf "${T:?}/net/bcawl0/device" "${T:?}/dbg"
 check "the monitor runs linkwatch for every station" yes "$(sed -n '/^monitor()/,/^}/p' "$H" | grep -q 'linkwatch "$d" "$c" "$s"' && echo yes || echo no)"
 : > "$T/confd"; kill "$(cat "$S/bcawl0.wpa.pid")" 2>/dev/null; rm -f "$LW"
 
