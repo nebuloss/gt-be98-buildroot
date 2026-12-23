@@ -102,7 +102,18 @@
 #                                   doubling up to STA_LINK_SVC_MAX s (3600)
 #                                   while it stays down (rate-limited: step
 #                                   1 instead). Every escalation goes to
-#                                   syslog. Association resets it. Why: a
+#                                   syslog. Association resets it. Step 3 is
+#                                   HELD (step 1 instead, one line saying
+#                                   why) while the Wi-Fi driver refuses
+#                                   client joins on a channel of the
+#                                   station's radio, because joins there
+#                                   halted the firmware (sta_halt_ch above 0
+#                                   on the RECOVERY line of debugfs
+#                                   bca/dom<N>/health): the restart unloads
+#                                   the module, which forgets the refusal,
+#                                   so it would drop every access point and
+#                                   bring the halts back. Not counted as a
+#                                   restart. Why the watchdog: a
 #                                   scan the driver ends as aborted leaves
 #                                   wpa_supplicant 2.12 with no next scan
 #                                   (leaf 2026-12-11, 16 min off the bridge).
@@ -205,6 +216,7 @@ RELOAD=${GT_BE98_WIFI_RELOAD-rc-service gt-be98-wifi reload}
 UNBRIDGED=$STATE/sta-unbridged
 L2DIR=${GT_BE98_L2_STATE:-$RUNDIR/gt-be98-l2}
 L2TOOL=${GT_BE98_L2:-/usr/sbin/gt-be98-l2}
+DEBUGFS=${GT_BE98_DEBUGFS:-/sys/kernel/debug}
 ADDR_FOLLOW=${GT_BE98_STA_ADDR_FOLLOW-rc-service --ifstarted gt-be98-addr reload}
 NFT_TABLE=gt_be98_sta
 
@@ -761,8 +773,19 @@ lw_get() { sed -n "s/^$2 //p" "$S/$1.lw" 2>/dev/null | head -n1; }
 lw_put() {	# dev since step svc gap
 	printf 'since %s\nstep %s\nsvc %s\ngap %s\n' "$2" "$3" "$4" "$5" > "$S/$1.lw.new" && mv "$S/$1.lw.new" "$S/$1.lw"
 }
+# how many channels the driver refuses to client joins on the radio of $1
+# (header linkwatch; domain N = the PCIe domain of the netdev's device). 0 when
+# the node, the line or the field is not there (an older driver) or is no
+# number: a read that failed never holds the watchdog
+halt_ch() {
+	local p
+	p=$(readlink -f "$SYSNET/$1/device" 2>/dev/null); p=${p##*/}
+	case "$p" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:*) ;; *) echo 0; return ;; esac
+	p=$(sed -n 's/^RECOVERY .* sta_halt_ch=\([0-9]\{1,9\}\)\( .*\)\{0,1\}$/\1/p' "$DEBUGFS/bca/dom$((0x${p%%:*}))/health" 2>/dev/null | head -n1)
+	num "$p" 0
+}
 linkwatch() {
-	local d=$1 c=$2 sum=$3 st t since step svc gap next
+	local d=$1 c=$2 sum=$3 st t since step svc gap next ch
 	[ "$STA_LINKWATCH" = 1 ] || return 0
 	state_dir
 	st=$(wpa_state "$d"); t=$(now)
@@ -786,7 +809,13 @@ linkwatch() {
 	fi
 	[ $((t - since)) -ge "$STA_LINK_IDLE" ] || return 0
 	next=$((step + 1))
-	if [ $next -ge 3 ]; then
+	if [ $next -ge 3 ] && ch=$(halt_ch "$d") && [ "$ch" -gt 0 ]; then
+		# as when rate-limited: steps 1 and 2 go on, one per idle period, and
+		# step 3 is asked again after them; svc and gap (step 1 writes them
+		# back) stay: no restart was made. The count back at 0: step 3 as ever
+		log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3 held, gt-be98-wifi not restarted: the Wi-Fi driver refuses $ch channel(s) on this radio because joins there halted its firmware; a restart would drop every access point and bring the halts back. When the access point's side is fixed: rc-service gt-be98-wifi restart. Step 1 again"
+		next=1
+	elif [ $next -ge 3 ]; then
 		if [ $((t - svc)) -ge "$gap" ]; then
 			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
 			lw_put "$d" "$t" 0 "$t" $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))
