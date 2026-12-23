@@ -35,7 +35,22 @@ mutant "association does not reset" 's/^		rm -f "$S\/$d.lw"$/		:/'
 mutant "escalations not logged" 's/log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, /echo "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none}): step 3, /'
 mutant "STA_LINKWATCH=0 ignored" 's/^	\[ "$STA_LINKWATCH" = 1 \] || return 0$/	:/'
 mutant "the monitor does not run it" 's/^			linkwatch "$d" "$c" "$s"$/			:/'
-mutant "a stale state file survives a monitor restart" 's/^	rm -f "$S"\/\*.lw 2>\/dev\/null$/	:/'
+mutant "a stale state file survives a monitor restart" 's/^	lw_carry$/	:/'
+# the limit of step 3 across the monitor's restart (2026-12-23)
+mutant "RATE: a new monitor forgets the limit (the defect)" 's/^	lw_carry$/	rm -f "$S"\/*.lw 2>\/dev\/null/'
+CARRY='s/ lw_put "$d" "" 0 "$svc" "$gap"$/'
+mutant "RATE: the idle period dated from the restart" "$CARRY"' lw_put "$d" "$svc" 0 "$svc" "$gap"/'
+mutant "RATE: the step kept" "$CARRY"' lw_put "$d" "" 2 "$svc" "$gap"/'
+mutant "RATE: the gap back to its first value" "$CARRY"' lw_put "$d" "" 0 "$svc" "$STA_LINK_SVC_MIN"/'
+mutant "RATE: the gap counted from the new monitor" "$CARRY"' lw_put "$d" "" 0 "$t" "$gap"/'
+mutant "RATE: a restart in the future kept" 's/^		\[ "$svc" -le "$t" \] \&\& /		/'
+mutant "RATE: a restart of this second not kept" 's/^		\[ "$svc" -le "$t" \] /		[ "$svc" -lt "$t" ] /'
+mutant "RATE: a gap over the maximum kept" 's/ \[ "$gap" -le "$STA_LINK_SVC_MAX" \] \&\& lw_put/ lw_put/'
+mutant "RATE: the maximum gap not kept" 's/ \[ "$gap" -le "$STA_LINK_SVC_MAX" \] / [ "$gap" -lt "$STA_LINK_SVC_MAX" ] /'
+mutant "RATE: any restart time taken" '/^		case "$svc" in /d'
+mutant "RATE: any gap taken" '/^		case "$gap" in /d'
+mutant "RATE: a gap of 0 taken" "s/^		case \"\$gap\" in ''|0\*|/		case \"\$gap\" in ''|/"
+mutant "RATE: a file that is not kept stays" 's/^		rm -f "$f"$/		:/'
 # step 3 held while the driver refuses a channel (2026-12-23)
 HOLD='s/	if \[ $next -ge 3 \] \&\& ch=$(halt_ch "$d") \&\& \[ "$ch" -gt 0 \]; then/'
 mutant "HOLD: never" "${HOLD}	if false; then/"
