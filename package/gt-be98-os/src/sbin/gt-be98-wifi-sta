@@ -97,11 +97,14 @@
 #                                   period: 1 enable_network all +
 #                                   reassociate (a scan the supplicant asked
 #                                   for itself), 2 wpa_supplicant restarted,
-#                                   3 gt-be98-wifi restarted, at most once
-#                                   per STA_LINK_SVC_MIN s (600), the gap
-#                                   doubling up to STA_LINK_SVC_MAX s (3600)
-#                                   while it stays down (rate-limited: step
-#                                   1 instead). Every escalation goes to
+#                                   3 gt-be98-wifi restarted: the first one
+#                                   when it is due, the next no sooner than
+#                                   2 x STA_LINK_SVC_MIN s (600) after it, the
+#                                   gap doubling up to STA_LINK_SVC_MAX s
+#                                   (3600) while it stays down (rate-limited:
+#                                   step 1 instead). The limit outlives the
+#                                   monitor, which that restart replaces; a
+#                                   reboot forgets it. Every escalation goes to
 #                                   syslog. Association resets it. Step 3 is
 #                                   HELD (step 1 instead, one line saying
 #                                   why) while the Wi-Fi driver refuses
@@ -795,7 +798,8 @@ fbcheck() {
 
 # the link watchdog (header linkwatch): $S/<dev>.lw "since <epoch>" (start of
 # the current idle period), "step <0-2>" (the last step taken), "svc <epoch>"
-# (the last service restart), "gap <s>" (the next minimum service gap)
+# (the last service restart), "gap <s>" (the next minimum service gap). Only
+# svc and gap pass from one monitor to the next (lw_carry)
 lw_get() { sed -n "s/^$2 //p" "$S/$1.lw" 2>/dev/null | head -n1; }
 lw_put() {	# dev since step svc gap
 	printf 'since %s\nstep %s\nsvc %s\ngap %s\n' "$2" "$3" "$4" "$5" > "$S/$1.lw.new" && mv "$S/$1.lw.new" "$S/$1.lw"
@@ -838,7 +842,6 @@ linkwatch() {
 		step=$(num "$(lw_get "$d" step)" 0); svc=$(num "$(lw_get "$d" svc)" 0)
 		[ "$step" != 0 ] || [ "$svc" != 0 ] && log "$d: linkwatch: associated again (last step $step$([ "$svc" != 0 ] && echo ", a service restart at $svc"))"
 		rm -f "$S/$d.lw"
-		rm -f "$S/$d.lwsvc"
 		return 0 ;;
 	SCANNING|DISCONNECTED|INACTIVE|'') ;;
 	*)	# AUTHENTICATING, ASSOCIATING, the handshakes: it is working on it
@@ -873,8 +876,6 @@ linkwatch() {
 		if [ $((t - svc)) -ge "$gap" ]; then
 			log "$d: linkwatch: not associated for $((t - since))s (wpa_state ${st:-none})${sig:+, firmware scan/join stall ($sig)}: step 3, gt-be98-wifi restarted (next service restart no sooner than $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))s)"
 			lw_put "$d" "$t" 0 "$t" $((gap * 2 > STA_LINK_SVC_MAX ? STA_LINK_SVC_MAX : gap * 2))
-			# [LW-RATE] this restart's rate limit outlives the monitor it restarts (lw_monitor_start)
-			! board_rtbe86u || printf 'svc %s\ngap %s\n' "$t" "$(lw_get "$d" gap)" > "$S/$d.lwsvc"
 			rc-service gt-be98-wifi restart > /dev/null 2>&1
 			return 0
 		fi
@@ -895,10 +896,29 @@ linkwatch() {
 	return 0
 }
 
+# the monitor's start. Step 3 restarts the service and with it the monitor, so
+# its limit (svc, gap) is kept over that; the idle period and the step are not
+# (monitor). No restart noted, or a file that cannot be right (a restart in the
+# future, a gap that is no number or over STA_LINK_SVC_MAX, a part missing): the
+# whole file goes, so that it never holds step 3 back
+lw_carry() {
+	local f d svc gap t
+	t=$(now)
+	for f in "$S"/*.lw; do
+		[ -f "$f" ] || continue
+		d=${f##*/}; d=${d%.lw}
+		svc=$(lw_get "$d" svc); gap=$(lw_get "$d" gap)
+		rm -f "$f"
+		case "$svc" in ''|0*|*[!0-9]*) continue ;; esac
+		case "$gap" in ''|0*|*[!0-9]*) continue ;; esac
+		[ "$svc" -le "$t" ] && [ "$gap" -le "$STA_LINK_SVC_MAX" ] && lw_put "$d" "" 0 "$svc" "$gap"
+	done 2>/dev/null
+	return 0
+}
+
 # [LW-RATE] (RT-BE86U) the monitor's start: the supplicants' log sizes (lw_stall counts only
-# what follows), and a linkwatch step 3's rate limit (svc, gap) carried over the restart it
-# caused, its idle period not (since empty, step 0: no idle period spans two monitors). Leaf
-# 12-21: the D4 stall restarted gt-be98-wifi every ~65 s, each restart forgetting the 600 s limit
+# what follows). Leaf 12-21: the D4 stall restarted gt-be98-wifi every ~65 s on failures logged
+# before the restart. The step-3 limit itself is carried by lw_carry, on every board
 lw_monitor_start() {
 	local f d
 	board_rtbe86u || return 0
@@ -907,19 +927,15 @@ lw_monitor_start() {
 		[ -f "$f" ] || continue; d=${f##*/wpa_supplicant-}; d=${d%.log}
 		wc -c < "$f" > "$S/$d.lwlog"
 	done
-	for f in "$S"/*.lwsvc; do
-		[ -f "$f" ] || continue; d=${f##*/}; d=${d%.lwsvc}
-		lw_put "$d" "" 0 "$(sed -n 's/^svc //p' "$f")" "$(sed -n 's/^gap //p' "$f")"
-		rm -f "$f"
-	done
 }
+
 monitor() {
 	local b d c s f fr af now last
 	trap 'exit 0' TERM INT
 	# [STA-LINKWATCH] an idle period never spans two monitors: a state file left by an earlier
 	# one (a service restart while not associated) would date the period from then and escalate
 	# at once, skipping steps (leaf q728: "not associated for 509s", step 2 at the first poll)
-	rm -f "$S"/*.lw 2>/dev/null
+	lw_carry
 	lw_monitor_start
 	log "monitor: every ${STA_POLL}s (processes, channel follow, link watchdog)"
 	while :; do
