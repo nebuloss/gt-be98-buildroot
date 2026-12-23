@@ -1476,10 +1476,14 @@ S=${SLOTS:-/dev/null}
 # the network objects (-L): absent or unreadable = none (header)
 [ -n "$NETOBJ" ] && [ -r "$NETOBJ" ] && [ -f "$NETOBJ" ] || NETOBJ=
 
+# The program comes in on fd 3, never as an argument: Linux takes at most 128 KiB in ONE argument
+# (MAX_ARG_STRLEN), this program is about that long, and past it nothing is rendered at all
+# ("awk: Argument list too long")
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
+	-f /proc/self/fd/3 "$S" "$NETS" 3<<'GEN-AWK-END' || exit 1
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -3167,7 +3171,6 @@ END {
 			# (dfs.c is_in_chanlist). Without it a radar on 5gh ch100 moved
 			# 5gh onto the 36/80 block of 5gl (run 1104-2058). Channels the
 			# regulatory domain disables stay off.
-			# (no apostrophe in this program: it is a single-quoted string)
 			# 5gh in every country: no block holding the weather-radar
 			# channels 120-128 (600 s CAC in the driver regdom of every
 			# country, owner 11-17), except the configured block (chl5gh)
@@ -3608,7 +3611,7 @@ END {
 	}
 	close(sf)
 }
-' "$S" "$NETS" || exit 1
+GEN-AWK-END
 [ "$QUERY" = 1 ] && exit 0
 
 # assemble the configs; the section/header checksums drive per-BSS changes

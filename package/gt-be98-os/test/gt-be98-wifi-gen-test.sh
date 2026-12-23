@@ -82,6 +82,13 @@ bssid_rules() {
 suite() {
 rm -rf "$T/o" "$T/slots"
 
+# ---- 0. the awk program is no argument: Linux caps one at 128 KiB, and the program is about that long ----
+{ sed '/3<<.GEN-AWK-END/q' "$G"; awk 'BEGIN { for (i = 0; i < 2000; i++) printf "# %070d\n", i }'; sed '1,/3<<.GEN-AWK-END/d' "$G"; } > "$T/big"
+printf 'network=1\nssid=a\nsecurity=psk2\npassphrase=password1\nbands=2g\nvlan=1\n' > "$T/n0"
+check "an awk program 140 KiB longer (over the limit of one argument) still renders" "0 1" \
+	"$($SH "$T/big" -n "$T/n0" -o "$T/o" -m "$M" > /dev/null 2>&1; echo $?) $(grep -c '^bss ' "$T/o/plan" 2>/dev/null)"
+rm -rf "$T/o" "$T/slots"
+
 # ---- 1. the three networks of the spec ----
 cat > "$T/n1" <<'EOF'
 # guest open/OWE on all bands, home WPA2/WPA3 on 2.4/5, iot WPA2 2.4 only
