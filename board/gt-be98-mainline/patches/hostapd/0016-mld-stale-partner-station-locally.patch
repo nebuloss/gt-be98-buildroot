@@ -1,0 +1,99 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP MLD: free a partner link's stale station at an association in hostapd only
+
+When an MLO client associates, ieee80211_ml_process_link() adds its station
+to every other link of the association. If a not-associated entry of the
+same address is still on such a link, 0007 frees it first. That entry can
+be an authentication the same device abandoned on that link, for example a
+non-MLO SAE that failed. Freeing it with ap_free_sta() hits the association
+that is being set up, in three ways:
+
+1. The driver removal. ap_free_sta() sends DEL_STATION for the address. The
+   links are BSSes of one netdev and the request carries no link, so the
+   driver ends the NEW association (0013 has the same reason).
+2. The refusal. The free can take the association's RSN state machine away:
+   - an ML authentication abandoned on this link names it as its association
+     link; ap_free_sta() then clears wpa_sm on every partner link;
+   - with three links, __check_assoc_ies() of the first partner link sets
+     the association's wpa_sm on every partner entry of the address, a stale
+     one on the next link included; freeing that entry frees the wpa_sm.
+   ieee80211_ml_process_link() passes the association's wpa_sm to
+   __check_assoc_ies(), which takes NULL for "this is the association link"
+   and compares the MLD address of the just-added, still empty link station
+   with the request. The association is refused and removed again.
+3. The flags. ap_free_sta() sends SET_STATION with MFP and WMM cleared; the
+   driver stores it for the new association, relays that station's protected
+   Action frames as unprotected ones, and hostapd drops them.
+
+Seen (mlofix r4 on imgint22d, cells KICK1 and KICK2, hostapd at DEBUG), all
+within 4 ms of "IEEE 802.11: associated":
+  MLD: link: freeing a stale station of a previous association
+  nl80211: Set STA flags ... total_flags=0x20 flags_or=0x0
+  nl80211: sta_remove -> DEL_STATION
+  AP MLD: Replacing lsta->wpa_sm 0x... with (nil) for a partner link
+  MLD: MLD address mismatch between authentication (00:00:00:00:00:00) and
+  association (<the client's MLD address>)
+  MLD: link: Element check failed
+  MLD: link: status=1
+  nl80211: sta_remove -> DEL_STATION (three times: the refusal)
+The clean cells have none of these, except one "Replacing lsta->wpa_sm" after
+the link station is added: that is __check_assoc_ies()' own, and it is
+restored. The three-link case and point 3 are from reading, not from a log.
+
+Now the entry is freed in hostapd only (WLAN_STA_PREAUTH, as 0013), after it
+is detached from the association's wpa_sm, and ap_free_sta() sends no flags
+for an entry that has no driver station. This also stops the SET_STATION in
+0013's prune. The message is kept, at INFO, with the tag MLD-STALE-LOCAL and
+the entry's own ML association link (-1: a non-MLO authentication).
+
+Not covered: an ML client whose SAE runs on the very link that holds the
+non-MLO entry. There hostapd reuses the PWE derived with the link's address
+instead of the MLD address ("SAE: Confirm mismatch") until the entry times
+out. The open-wifi driver must deliver the SAE on the association's link.
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -6271,9 +6271,26 @@
+ 	 * locked a client that rejoins at once out of this link, and the stale copy's later removal took the new
+ 	 * association's link station out of the driver (open-wifi q472). Free it now, before this association's
+ 	 * link station is added. A link station that is still associated keeps the refusal. */
++	/* gt-be98 0016: an entry here can also be an authentication abandoned on this link. It is freed in hostapd
++	 * only, as in 0013: the links share one netdev, where the driver's station of this address is by now the NEW
++	 * association's. The free must not reach that association's RSN state machine either: without it the check
++	 * of the link station added below takes that station for the association's own and refuses it.
++	 * - __check_assoc_ies() of a link handled before this one set the association's wpa_sm on every partner
++	 *   entry of this address, a stale one included: not this entry's to free.
++	 * - an ML authentication abandoned here names this link as its association link, and ap_free_sta() then
++	 *   clears wpa_sm on all partner links. Without the ML mark it frees only the entry's own. */
+ 	if (sta && sta != origin_sta && !(sta->flags & WLAN_STA_ASSOC)) {
+-		wpa_printf(MSG_DEBUG,
+-			   "MLD: link: freeing a stale station of a previous association");
++		wpa_printf(MSG_INFO,
++			   "MLD: link: freeing a stale station of a previous association (MLD-STALE-LOCAL: "
++			   MACSTR " on link %u, its ML association link %d; in hostapd only)",
++			   MAC2STR(sta->addr), hapd->mld_link_id,
++			   ap_sta_is_mld(hapd, sta) ?
++			   (int) sta->mld_assoc_link_id : -1);
++		if (sta->wpa_sm == origin_sta->wpa_sm)
++			sta->wpa_sm = NULL;
++		if (!hostapd_sta_is_link_sta(hapd, sta))
++			ap_sta_set_mld(sta, false);
++		sta->flags |= WLAN_STA_PREAUTH;
+ 		ap_free_sta(hapd, sta);
+ 		sta = NULL;
+ 	}
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -294,7 +294,11 @@
+ 	if (!hostapd_sta_is_link_sta(hapd, sta))
+ #endif /* CONFIG_IEEE80211BE */
+ 	ap_sta_set_authorized(hapd, sta, 0);
+-	hostapd_set_sta_flags(hapd, sta);
++	/* gt-be98 0016: an entry with WLAN_STA_PREAUTH has no station in the driver (RSN pre-authentication, or a stale
++	 * entry on an AP MLD partner link: 0013, 0016). Its flags would land on the driver's station of the same
++	 * address, the new association's: MFP and WMM cleared. The removal below is skipped for the same reason. */
++	if (!(sta->flags & WLAN_STA_PREAUTH))
++		hostapd_set_sta_flags(hapd, sta);
+ 
+ 	if ((sta->flags & WLAN_STA_WDS) ||
+ 	    (sta->flags & WLAN_STA_MULTI_AP &&
