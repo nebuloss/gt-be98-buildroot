@@ -38,7 +38,7 @@ mutant svc "every port (the trunk VLAN too)" '/^isolate_ports() {/,/^}/s/bcawl\*
 mutant ng "every port (the trunk VLAN too)" 's/bcawl\*|mld\[0-9\]\*) case/*) case/'
 mutant svc "always isolated" '/^isolate_ports() {/,/^}/s/f=off/f=on/'
 mutant svc "the listed netdevs ignored" '/^isolate_ports() {/,/^}/s/ \${WIFI_ISOLATE_BSS:-} / /'
-mutant ng "the listed netdevs ignored" 's/case " \${ISOLATE_BSS:-} " in \*" \$i "\*) f=1 ;; esac ;; esac/;; esac/'
+mutant ng "the listed netdevs ignored" 's/case " \${ISOLATE_BSS:-} " in \*" \${i%%.sta\[0-9\]\*} "\*) f=1 ;; esac ;; esac/;; esac/'
 mutant ng "multicast_to_unicast on mld<k> too" 's/^\t\t\t\tbcawl\*)\tf=\$M2U/\t\t\t\tbcawl*|mld[0-9]*)\tf=$M2U/'
 # the list on a shared bridge
 mutant svc "the plan's mld line not read" '/^gen_networks() {/,/^}/s/^\t\tmld)\t.*/\t\tmld)\tcontinue ;;/'
@@ -55,5 +55,13 @@ mutant svc "apply_hostapd does not call isolate_ports" '/^\tisolate_ports "$brs"
 mutant svc "isolate_ports called before the radios start" '/^\tisolate_ports "$brs"$/d; s/^\t# radios no longer configured$/\tisolate_ports "$brs"/'
 mutant svc "l2.conf written after the radios" '/^\twrite_l2$/d; s/^\tisolate_ports "$brs"$/\twrite_l2; isolate_ports "$brs"/'
 mutant svc "l2.conf never written by apply_hostapd" '/^\twrite_l2$/d'
+# the ports of the 4-address clients on a shared bridge
+mutant svc "a 4-address client's port not isolated with its BSS" 's/\${p%%.sta\[0-9\]\*} "\*) f=on/$p "*) f=on/'
+mutant ng "a 4-address client's port not isolated with its BSS" 's/\${i%%.sta\[0-9\]\*} "\*) f=1/$i "*) f=1/'
+mutant svc "any suffix after a dot cut" 's/\${p%%.sta\[0-9\]\*} "\*) f=on/${p%%.*} "*) f=on/'
+mutant ng "any suffix after a dot cut" 's/\${i%%.sta\[0-9\]\*} "\*) f=1/${i%%.*} "*) f=1/'
+mutant svc "any .sta* suffix cut" 's/\${p%%.sta\[0-9\]\*} "\*) f=on/${p%%.sta*} "*) f=on/'
+mutant ng "any .sta* suffix cut" 's/\${i%%.sta\[0-9\]\*} "\*) f=1/${i%%.sta*} "*) f=1/'
+mutant svc "the BSS number cut too (bcawl0-1.sta1 taken for bcawl0)" 's/\${p%%.sta\[0-9\]\*} "\*) f=on/${p%%[-.]*} "*) f=on/'
 echo "gt-be98-wifi isolation mutants: $killed killed, $survived survived"
 [ $survived = 0 ]

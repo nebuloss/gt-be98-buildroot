@@ -71,6 +71,7 @@ ports() {	# the plan's BSSes and each bridge's trunk VLAN as ports, fresh flags
 	awk '$1 == "bss" && $8 != "-" { print $8, $3 }' "$STATE/gen/plan" | sort -u > "$T/pp"
 	while read -r b i; do port "$b" "$i"; done < "$T/pp"
 	for v in $WB_VLANS; do port "${v%%:*}" "rnr0.${v#*:}"; done
+	for v in ${EXTRA:-}; do port "${v%%:*}" "${v#*:}"; done	# <bridge>:<port>
 }
 flags() {	# "<port>=<isolated>" of every bridge port, sorted
 	local f
@@ -188,6 +189,23 @@ for m in 1 0; do
 done
 WIFI_ISOLATE_BSS=stale; WIFI_NETWORKS='' gen_networks; WIFI_NETWORKS="$T/nets"
 check "control: a first run without a network list empties it" "" "$WIFI_ISOLATE_BSS"
+
+# 7b. 4-address clients (wds=1), whose ports hostapd names <netdev>.sta<n>:
+# each follows its BSS or AP MLD, on a shared bridge too; no other name does
+{ hdr; net 1 10 "$ALL" 1 1; echo wds=1; net 5 10 "2g 5gl" 0 0; echo wds=1; } > "$T/nets"; render
+check "shared bridge with 4-address clients: only the netdevs listed" '""|"bcawl3 bcawl0 mld0"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
+EXTRA="brwifi1:bcawl0.sta1 brwifi1:mld0.sta2 brwifi1:bcawl0-1.sta1 brwifi1:bcawl3-1.sta12 brwifi1:bcawl0.station brwifi1:mld0.10"
+both "shared bridge, 4-address clients of the isolated network and of the open one" \
+	"bcawl0-1.sta1=0 bcawl0-1=0 bcawl0.sta1=1 bcawl0.station=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3-1.sta12=0 bcawl3-1=0 bcawl3=1 mld0.10=0 mld0.sta2=1 mld0=1 rnr0.10=0"
+{ hdr; net 5 10 "2g 5gl" 1 0; echo wds=1; net 6 10 "2g 5gl" 0 0; echo wds=1; } > "$T/nets"; rm -f "$T/slots"; render
+EXTRA="brwifi5:bcawl0.sta1 brwifi5:bcawl0-1.sta1"
+both "the same without an AP MLD" "bcawl0-1.sta1=0 bcawl0-1=0 bcawl0.sta1=1 bcawl0=1 bcawl3-1=0 bcawl3=1 rnr0.10=0"
+{ hdr; net 1 10 "$ALL" 0 1; echo wds=1; } > "$T/nets"; rm -f "$T/slots"; render
+EXTRA="brwifi1:bcawl0.sta1 brwifi1:mld0.sta2"
+both "not isolated: its 4-address clients stay open" "bcawl0.sta1=0 bcawl0=0 bcawl1=0 bcawl2=0 bcawl3=0 mld0.sta2=0 mld0=0 rnr0.10=0"
+{ hdr; net 1 10 "$ALL" 1 1; echo wds=1; } > "$T/nets"; render
+both "isolated whole: its 4-address clients too, as before" "bcawl0.sta1=1 bcawl0=1 bcawl1=1 bcawl2=1 bcawl3=1 mld0.sta2=1 mld0=1 rnr0.10=0"
+EXTRA=
 
 # 8. teardown: stop deletes mld0 and l2.conf; a bridge the wired jacks keep
 # (gt-be98-l2) has its trunk VLAN left: the guard has nothing to do
