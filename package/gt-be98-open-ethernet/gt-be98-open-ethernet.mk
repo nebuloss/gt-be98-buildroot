@@ -95,7 +95,10 @@
 #  flush frees entries (it holds the station-flush mutex around its passes). It closes a possible use-after-free when a
 #  station leaves while its flows are being programmed or aged. Found by reading, never reproduced, not run on a router.
 #  No new parameter. So this pin is the release pin 510ea8c2 plus two commits: the D-LEAF-1 fix and this one.
-GT_BE98_OPEN_ETHERNET_VERSION = 847bc0413bb2e5c1044fb3279cd4a4ef70c12ebf
+# oe-phyfix-2026-12-23 4c83a08f (imgint22h) = 847bc041 + two commits: a station flush finds routed download flows too
+#  (0701e555, flow cache), and kernel patch 0705: an optional EEE query must not fail the open of the 10G port (hardening;
+#  the suspected loss of that port was not reproduced on a router). Compiled by their author; not run on a router.
+GT_BE98_OPEN_ETHERNET_VERSION = 4c83a08f18cfd82d8607d1bb1ee20e50556a91da
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

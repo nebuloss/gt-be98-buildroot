@@ -125,7 +125,11 @@
 # ow-int22g-2026-12-23 b32311e0 (the image after imgint22f): d7ab5508 + four merges: the stale-record sweep on an AP MLD
 #  with its review fixes (b0d7a2a9), the rest of the channel-width lane (5e5d5706), the QoS lane (4636d1b2) and the client
 #  lane's driver part (bf97797b). Three module flavours build with the base's 8 warnings. Not run on a router.
-GT_BE98_OPEN_WIFI_VERSION = b32311e0036aa35b27069ddc4d70bff522425e91
+# ow-int22h-2026-12-23 2d3d261e (imgint22h): b32311e0 + five merges: flow-ring answers matched to their request and an
+#  unanswered ring kept (93caa0e9), the channel lane (51b0c0e1), the firmware's real answer for a station without a record
+#  (7c465e3d), a client link that takes unencrypted key-exchange frames only and then encrypted frames only (dbcc1f83), and
+#  a test-stub fix (c62e3756). The MLO and single-radio flavours build with the base's 8 warnings. Not run on a router.
+GT_BE98_OPEN_WIFI_VERSION = 2d3d261e7c8a7ff4205923f119727e948b6e4c5d
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
