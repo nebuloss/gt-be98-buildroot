@@ -122,7 +122,7 @@
 # ow-rc17.5-cand-2026-12-18 42dbca66 (int lane, RC17.5 candidate b): 208fd269 + CQM-INIT-EDGE (80701868 cherry-picked: report
 #  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
 # om-be86u-int-2026-12-22: RC17.5 42dbca66 + the RT-BE86U line 5b979995 merged (driver/ without conflict)
-GT_BE98_OPEN_WIFI_VERSION = 3eaaf42af21e203b8aa207594c5120da2c008a8a
+GT_BE98_OPEN_WIFI_VERSION = d01dc0b85e0cc1587f2800710c5856d1030e76e5
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
