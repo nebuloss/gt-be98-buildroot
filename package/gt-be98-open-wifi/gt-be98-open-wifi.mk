@@ -119,7 +119,9 @@
 # br-mlo-legacy-fix 2026-12-22 65e6427a (+ MLO-LEGACY-AUTH-2: an AAP-raised auth without event 91 stays on its link)
 # br-feat-mlo 2026-12-23 03fe6269 (+ MLO-FIRST-ASSOC-KICK: event 91 pairs with its event 3 by station and raising link, a station
 #  record that is neither authenticated nor associated moves nothing; + MLO-AAP-OWN-ML: three witness lines, no route changed)
-GT_BE98_OPEN_WIFI_VERSION = 03fe6269cb4a488213af43cee49438e065aed629
+# ow-int22f-2026-12-23 e9cdee5f (integration for imgint22f): 03fe6269 + client steering on an AP MLD with its review fixes
+#  (73946bdb) + the channel-width fixes up to 2866c377 (bw_cap band number, refused start, narrowed and punctured switch)
+GT_BE98_OPEN_WIFI_VERSION = e9cdee5f46e0406e16b2bf2121cde61b33b3d5ef
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
