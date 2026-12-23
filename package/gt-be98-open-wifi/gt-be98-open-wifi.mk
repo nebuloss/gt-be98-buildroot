@@ -121,7 +121,8 @@
 #  record that is neither authenticated nor associated moves nothing; + MLO-AAP-OWN-ML: three witness lines, no route changed)
 # ow-int22f-2026-12-23 e9cdee5f (integration for imgint22f): 03fe6269 + client steering on an AP MLD with its review fixes
 #  (73946bdb) + the channel-width fixes up to 2866c377 (bw_cap band number, refused start, narrowed and punctured switch)
-GT_BE98_OPEN_WIFI_VERSION = e9cdee5f46e0406e16b2bf2121cde61b33b3d5ef
+# ow-int22f-2026-12-23 d7ab5508 (imgint22f): e9cdee5f + STA-M2-FLUSH (a station's first message 2 of the 4-way is sent when its TX ring opens)
+GT_BE98_OPEN_WIFI_VERSION = d7ab5508063c090fa12ff6c4fa1f814697e71ff7
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
