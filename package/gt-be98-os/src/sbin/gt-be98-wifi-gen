@@ -368,15 +368,38 @@
 #                                   non-DFS channel, then hostapd moves to
 #                                   it). Acts on a DFS channel with the
 #                                   country written (-c: ieee80211h=1).
-#                                   US and JP only: in every other country
-#                                   (an ETSI DFS region) it is DROPPED with
-#                                   a warning, never written (open-wifi
-#                                   ZW-N3: the driver refuses a background
-#                                   CAC there, and hostapd 2.12 then fails
-#                                   the radio's setup: the AP would not
-#                                   start). [ZW-ETSI] one switch in this
-#                                   file (zwetsi5gh, 0 today) lets 5gh
-#                                   write it in ETSI too
+#                                   Default: US and JP 0. In every other
+#                                   country (an ETSI DFS region) 5gl has none
+#                                   (DROPPED with a warning: open-wifi ZW-N3,
+#                                   the driver refuses it and the AP would not
+#                                   start), and 5gh is ON BY DEFAULT where it
+#                                   can only help ([ZW-ETSI], function
+#                                   zwetsi5gh; owner 11-17 and 12-23):
+#                                     20, 40 MHz  on
+#                                     80 MHz      on once the loaded driver
+#                                       tells a radar on the AP's own channel
+#                                       from one on the standby (open-wifi
+#                                       ZW-HOME-RADAR); without it one radar
+#                                       in the 6 min of a standby check can
+#                                       take both blocks away and leave the
+#                                       radio 30 min without a channel
+#                                     160 MHz, and any block with a weather-
+#                                       radar channel 120-128: off (the driver
+#                                       refuses the background check there and
+#                                       a start could fail)
+#                                   Also off with channel=auto, an MLO
+#                                   network, a backhaul or station on 5gh, a
+#                                   monitor, punct=, or no -c. What it does:
+#                                   the start is unchanged after a boot (a
+#                                   60 s CAC: no channel is cleared yet); then
+#                                   the radio clears a second block for 6 min
+#                                   with one of its four chains, and a radar
+#                                   moves the AP there at once instead of
+#                                   after 60 s of silence. A later start whose
+#                                   channel is not cleared, while another
+#                                   block is, serves on that block and moves
+#                                   to its own after about 6 min.
+#                                   zwdfs=0 on the radio turns it off
 #     punct=0xHHHH                  5gl/5gh/6g with EHT, 80 MHz or wider:
 #                                   static preamble puncturing, hostapd
 #                                   punct_bitmap (bit 0 = the lowest
@@ -1298,6 +1321,15 @@ mlo2g_cap() {
 	k=$(modinfo -n bca_pcie_ipc 2>/dev/null)
 	if [ -f "$k" ] && grep -q 'GT-BE98-mlo.txt' "$k" 2>/dev/null; then echo 1; else echo 0; fi
 }
+# [open-wifi ZW-HOME-RADAR] 1 when the loaded driver tells a radar on the
+# AP's own channel from one on the background chain's (its module carries that
+# message): zero-wait DFS at 80 MHz in ETSI needs it (zwetsi5gh).
+# (GT_BE98_ZWHOME: the offline test harness only)
+zwhome_cap() {
+	case "${GT_BE98_ZWHOME:-}" in 0|1) echo "$GT_BE98_ZWHOME"; return ;; esac
+	k=$(modinfo -n bca_pcie_ipc 2>/dev/null)
+	if [ -d /sys/module/bca_pcie_ipc ] && [ -f "$k" ] && grep -q 'OWN channel ended the fw' "$k" 2>/dev/null; then echo 1; else echo 0; fi
+}
 # -A default: the usable 20 MHz channels of each radio of -d, read from its
 # wiphy ("band=CH,CH,..."; a band whose wiphy is unread or lists none of the
 # band's channels is left out). On the MLO build two radios share a wiphy:
@@ -1345,6 +1377,7 @@ features() {
 	feature twt_responder 1
 	feature spr 1
 	feature zwdfs 1
+	feature zwdfs_etsi_5gh 1
 	feature monitor 1
 	feature led 1
 	feature txpower 1
@@ -1446,7 +1479,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" '
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" '
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
 # an error of network i itself: with -S the network is skipped (a warning),
@@ -1500,15 +1533,28 @@ function validband(b) { return b == "2g" || b == "5gl" || b == "5gh" || b == "6g
 # bca_reg.c bca_reg_dfs_region: US = FCC, JP = JP, every other country ETSI;
 # its wiphy is self-managed, so the wireless-regdb region is not the one used)
 function dfsetsi(c) { return c != "US" && c != "JP" }
-# [open-wifi ZW-ETSI, owner 2026-11-17] THE ONE SWITCH: zwdfs=1 on 5gh in an
-# ETSI region. The driver now runs a background CAC there on the 5 GHz-high
-# radio only (bcawl1), for the 6 min ETSI Off-Channel minimum; 5gl keeps the
-# refusal. 0 (today) = dropped as before. Set to 1 only after the box arm
-# orch bin/dfs5gh-bgcac-arm.sh passes AND hostapd can start 5gh with no
-# DFS-available channel (hostapd 2.12 dfs.c: with enable_background_radar=1
-# a start whose channel is not available needs an AVAILABLE temp channel, and
-# every 5gh channel is DFS in ETSI, so a cold boot fails the radio setup).
-function zwetsi5gh() { return 0 }
+# [open-wifi ZW-ETSI, owner 2026-11-17, on by default 2026-12-23] why 5gh on
+# channel ch at w MHz may NOT run zero-wait DFS in an ETSI region ("" = it may).
+# The driver runs the background CAC there on the 5 GHz-high radio only, for the
+# 6 min ETSI Off-Channel minimum, never on a weather-radar channel. The widths
+# were decided on the dfs.c of the OS hostapd (patches 0004, 0005, 0010) run with
+# the DE channel table, zero-wait on against off, for a cold boot, a radar with
+# the standby ready, a radar during its check, and a start with only another
+# block cleared:
+#  - 20 / 40 MHz: never worse than off. Every width is left with a third block
+#    even when one radar takes the home and the standby;
+#  - 80 MHz (100/80, the only one with no weather channel): its only standby is
+#    132/40. A driver without ZW-HOME-RADAR reports a radar on the home during the
+#    standby check on the standby too: nothing is left and hostapd waits 30 min;
+#  - a block with 120-128 (160 MHz always): "start-failed" when another block is
+#    cleared, because the background check of the configured block is refused.
+function zwetsi5gh(ch, w) {
+	blk5(ch, w)
+	if (BHI >= 120 && BLO <= 128) return "the block of channel " ch " at " w " MHz holds the weather-radar channels 120-128, whose background check the Wi-Fi driver refuses (the radio could fail to start)"
+	if (w == 80 && !zwhome) return "at 80 MHz the loaded Wi-Fi driver could leave the radio without a channel for 30 min after a radar during the 6 min standby check (open-wifi ZW-HOME-RADAR is missing)"
+	if (w != 20 && w != 40 && w != 80) return "not offered at " w " MHz"
+	return ""
+}
 # [AFC] a hostapd AFC value: one token, the characters of the hostapd.conf examples
 function afcval(k, v) {
 	if (v == "" || length(v) > 512 || v !~ /^[-A-Za-z0-9_.:,\/+]+$/) return 0
@@ -2161,7 +2207,7 @@ cur == "r" {
 	else if (k == "spr_srg_max" && v ~ /^[0-9]+$/ && v + 0 <= 20) rsprhi[cr] = v + 0
 	else if (k == "spr_srg_colors" && srglist(v) != "x") rsprcol[cr] = srglist(v)
 	else if (k == "spr_srg_bssid" && srglist(v) != "x") rsprpb[cr] = srglist(v)
-	else if (k == "zwdfs" && (v == "0" || v == "1")) rzw[cr] = v + 0
+	else if (k == "zwdfs" && (v == "0" || v == "1")) { rzw[cr] = v + 0; zwset[cr] = 1 }	# zwset: reading rzw[b] makes (b in rzw) true
 	else if (k == "monitor" && (v == "0" || v == "1")) rmon[cr] = v + 0
 	else if (k == "led" && (v == "0" || v == "1")) rled[cr] = v + 0
 	# txpower=auto|1..31 dBm: auto (the default) writes no plan line
@@ -2635,7 +2681,8 @@ END {
 		# interface setup, so enable_background_radar=1 would keep the radio
 		# down. Dropped, not refused: a zwdfs=1 stored before a country
 		# change must not stop the radio
-		else if (rzw[b] && dfsetsi(country) && !(b == "5gh" && zwetsi5gh())) {
+		# (5gh: decided on its final channel and width, at its render)
+		else if (rzw[b] && dfsetsi(country) && b != "5gh") {
 			warn("radio " b ": zwdfs=1 ignored: zero-wait DFS (background CAC) is not offered in country " country " (an ETSI DFS region: US and JP only), enable_background_radar is not written")
 			rzw[b] = 0
 		}
@@ -3099,7 +3146,19 @@ END {
 				else print "eht_oper_chwidth=0" > hdr
 				print "eht_su_beamformer=1" > hdr; print "eht_mu_beamformer=1" > hdr
 			}
-			# zero-wait DFS: hostapd background radar (the ZW-DFS of the driver)
+			# zero-wait DFS: hostapd background radar (the ZW-DFS of the driver).
+			# [ZW-ETSI] 5gh in an ETSI region: on by default where it can only
+			# help, dropped with a warning when asked for where it cannot
+			if (b == "5gh" && dfsetsi(country)) {
+				zww = zwetsi5gh(ch, w)
+				if (acs) zww = "with channel=auto"
+				else if (rpunct[b]) zww = "with punct= (the standby is narrower: the pattern does not fit it)"
+				if (!(b in zwset)) rzw[b] = zww == "" && ccok && country != "" && !mldi && !ista[b] && !(bhi && bhband == b)
+				else if (rzw[b] && zww != "") {
+					warn("radio " b ": zwdfs=1 ignored in country " country " (an ETSI DFS region): " zww ", enable_background_radar is not written")
+					rzw[b] = 0
+				}
+			}
 			if (rzw[b]) print "enable_background_radar=1" > hdr
 			# the channel picks hostapd makes itself stay on the channels of
 			# this radio (the set chans() accepts): after a radar during a CAC

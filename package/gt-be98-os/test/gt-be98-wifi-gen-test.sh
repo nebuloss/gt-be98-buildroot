@@ -1151,31 +1151,48 @@ zw80() {	# zw80 <label> <expected enable_background_radar>
 		"$(for c in 100 104 108 112 132 136; do chl_has bcawl1 $c; done | tr '\n' ' ')$(weather bcawl1)"
 	conf_ok "zw80 $1"
 }
-# [open-wifi ZW-ETSI] the one switch (zwetsi5gh): 0 drops zwdfs=1 on 5gh in an
-# ETSI region like 5gl; flipped to 1 (a copy of the generator) 5gh writes it,
-# 5gl is still dropped, and an FCC country is unchanged
+# [open-wifi ZW-ETSI] 5gh in an ETSI region (function zwetsi5gh): on by default at 20 and 40 MHz, at 80 MHz only with
+# a driver that carries ZW-HOME-RADAR (GT_BE98_ZWHOME), never at 160 MHz or on a block with 120-128
 { printf 'country=DE\nradio=5gl\nzwdfs=1\nchannel=52\nwidth=80\nradio=5gh\nzwdfs=1\nchannel=100\nwidth=40\n'; net 1 a sae password1 "5gl 5gh" 1; } > "$T/x4z"
-rm -f "$T/slots"; gen "$T/x4z" -c; check "ZW-ETSI switch 0, country=DE: zwdfs=1 on 5gh and 5gl both dropped, both warned" "0 no no 1 1" \
+rm -f "$T/slots"; gen "$T/x4z" -c; check "ZW-ETSI country=DE, zwdfs=1 on both: 5gh 100/40 writes enable_background_radar=1, 5gl still dropped with a warning" "0 yes no 0 1" \
 	"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -c 'radio 5gh: zwdfs=1 ignored' "$T/err") $(grep -c 'radio 5gl: zwdfs=1 ignored' "$T/err")"
-check "ZW-ETSI: the generator has exactly one switch, and it is 0" "1 1" \
-	"$(grep -c '^function zwetsi5gh()' "$G") $(grep -c '^function zwetsi5gh() { return 0 }$' "$G")"
-sed 's/^function zwetsi5gh() { return 0 }$/function zwetsi5gh() { return 1 }/' "$G" > "$T/gen-zw1"
-if cmp -s "$G" "$T/gen-zw1"; then check "ZW-ETSI: the switch flip changed the generator" changed same; else
-	G0=$G; G=$T/gen-zw1
-	rm -f "$T/slots"; gen "$T/x4z" -c; check "ZW-ETSI switch 1, country=DE: 5gh writes enable_background_radar=1, 5gl still dropped" "0 yes no 0 1" \
-		"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -c 'radio 5gh: zwdfs=1 ignored' "$T/err") $(grep -c 'radio 5gl: zwdfs=1 ignored' "$T/err")"
-	conf_ok "zwdfs 5gh ETSI (switch 1)"
-	sed 's/^country=DE$/country=US/' "$T/x4z" > "$T/x4zu"
-	rm -f "$T/slots"; gen "$T/x4zu" -c; check "ZW-ETSI switch 1, country=US: both radios write it, no warning" "0 yes yes no" \
-		"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
-	# [ZW80] 5gh at 80 MHz with zero-wait (buildroot hostapd 0005: an 80 MHz
-	# AP keeps a 40 MHz standby): enable_background_radar=1, 80 MHz, and a
-	# chanlist with 100-112 and 132-136 and no weather-radar channel
-	# (120-128, nor 116: the primary of the 116/40 and 116/80 blocks)
-	zw80 "switch 1" "yes"
-	G=$G0
-fi
-zw80 "switch 0" "no"
+conf_ok "zwdfs 5gh ETSI"
+sed 's/^country=DE$/country=US/' "$T/x4z" > "$T/x4zu"
+rm -f "$T/slots"; gen "$T/x4zu" -c; check "ZW-ETSI country=US: both radios write it, no warning" "0 yes yes no" \
+	"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
+# zwd <country> <channel> <width> [more radio lines]: is it on, and is anything said about it?
+zwd() {
+	{ printf 'country=%s\nradio=5gh\nchannel=%s\nwidth=%s\n' "$1" "$2" "$3"; [ -n "${4:-}" ] && printf '%b' "$4"; net 1 a sae password1 5gh 1; } > "$T/x4d"
+	rm -f "$T/slots"; gen "$T/x4d" -c || { echo refused; return; }
+	echo "$(hdr_has bcawl1 enable_background_radar=1)$(grep -q 'zwdfs' "$T/err" && echo /warned)"
+}
+check "ZW-ETSI default (no zwdfs=), DE, 20 MHz on 100 116 132 140: on" "yes yes yes yes" "$(zwd DE 100 20) $(zwd DE 116 20) $(zwd DE 132 20) $(zwd DE 140 20)"
+check "ZW-ETSI default, DE and FR, 40 MHz on 100 104 108 132 136: on" "yes yes yes yes yes" "$(zwd DE 100 40) $(zwd DE 104 40) $(zwd FR 108 40) $(zwd DE 132 40) $(zwd DE 136 40)"
+conf_ok "zwdfs 5gh ETSI default"
+check "ZW-ETSI default, 100/80: off without ZW-HOME-RADAR in the driver, on with it; nothing said" "no yes" "$(GT_BE98_ZWHOME=0; export GT_BE98_ZWHOME; zwd DE 100 80) $(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zwd DE 100 80)"
+check "ZW-ETSI default, a block with 120-128 (120/20 128/20 116/40 124/40 116/80 100/160): off, nothing said, also with ZW-HOME-RADAR" "no no no no no no" \
+	"$(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; echo "$(zwd DE 120 20) $(zwd DE 128 20) $(zwd DE 116 40) $(zwd DE 124 40) $(zwd DE 116 80) $(zwd DE 100 160)")"
+check "ZW-ETSI zwdfs=0: off at 20, 40, 80 MHz" "no no no" "$(zwd DE 100 20 'zwdfs=0\n') $(zwd DE 100 40 'zwdfs=0\n') $(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zwd DE 100 80 'zwdfs=0\n')"
+check "ZW-ETSI zwdfs=1 where it is not offered (100/80 old driver, 120/20, 100/160): off, with a warning" "no/warned no/warned no/warned" \
+	"$(GT_BE98_ZWHOME=0; export GT_BE98_ZWHOME; zwd DE 100 80 'zwdfs=1\n') $(zwd DE 120 20 'zwdfs=1\n') $(zwd DE 100 160 'zwdfs=1\n')"
+check "ZW-ETSI default with punct= at 80 MHz: off" "no" "$(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zwd DE 100 80 'be=1\npunct=0x0008\n')"
+check "ZW-ETSI default is for ETSI only: US and JP stay off without zwdfs=1" "no no" "$(zwd US 100 40) $(zwd JP 100 40)"
+{ printf 'country=DE\nradio=5gh\nchannel=auto\nwidth=40\n'; net 1 a sae password1 5gh 1; } > "$T/x4a"
+rm -f "$T/slots"; gen "$T/x4a" -c; check "ZW-ETSI default with channel=auto: off, nothing said" "0 no no" "$? $(hdr_has bcawl1 enable_background_radar=1) $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\n'; net 1 a sae password1 5gh 1; } > "$T/x4n"
+rm -f "$T/slots"; gen "$T/x4n"; check "ZW-ETSI default without -c (no 802.11h, so no radar handling): off" "no" "$(hdr_has bcawl1 enable_background_radar=1)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\n'; net 1 m sae password1 "5gh 6g" 1; printf 'mld_ap=1\n'; } > "$T/x4m"
+rm -f "$T/slots"; gen "$T/x4m" -c -M 1; check "ZW-ETSI default beside an MLO network: the network is accepted, 5gh off" "0 no" "$? $(hdr_has bcawl1 enable_background_radar=1)"
+sed 's/^radio=5gh$/radio=5gh\nzwdfs=1/' "$T/x4m" > "$T/x4m1"; rm -f "$T/slots"; gen "$T/x4m1" -c -M 1; check "ZW-ETSI zwdfs=1 beside an MLO network: still refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\nstation=5gh\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 5gh 1; } > "$T/x4s"
+rm -f "$T/slots"; gen "$T/x4s" -c -U "5gh=5500"; check "ZW-ETSI default on the station radio: off" "no" "$(hdr_has bcawl1 enable_background_radar=1)"
+check "-F: feature zwdfs_etsi_5gh 1" "feature zwdfs_etsi_5gh 1" "$($SH "$G" -F | grep '^feature zwdfs_etsi_5gh ')"
+# [ZW80] 5gh at 80 MHz with zero-wait (buildroot hostapd 0005: an 80 MHz AP keeps a 40 MHz standby):
+# enable_background_radar=1, 80 MHz, and a chanlist with 100-112 and 132-136 and no weather-radar channel
+# (120-128, nor 116: the primary of the 116/40 and 116/80 blocks)
+GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zw80 "driver with ZW-HOME-RADAR" "yes"
+GT_BE98_ZWHOME=0; zw80 "driver without it" "no"
+unset GT_BE98_ZWHOME
 # monitor: the radio carries no BSS, its networks keep their slots
 { net 1 a sae password1 "2g 5gh" 1; net 2 b sae password2 5gh 2; } > "$T/x5"
 rm -f "$T/slots"; gen "$T/x5"; check "monitor control: 5gh carries two BSSes" "bcawl1 bcawl1-1" \

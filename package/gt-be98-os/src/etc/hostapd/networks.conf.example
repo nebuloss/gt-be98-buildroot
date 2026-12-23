@@ -37,8 +37,12 @@
 # channel, the DFS channel's CAC runs in the background, then hostapd moves
 # there; monitor=1 makes the radio a
 # monitor (<dev>mon on its channel/width, no BSS); led=0 turns its LED off.
-# zwdfs=1 acts in US and JP only: in any other country (an ETSI DFS region)
-# it is ignored with a warning (the driver refuses a background CAC there).
+# zwdfs=1 acts on both 5 GHz radios in US and JP. In any other country (an ETSI
+# DFS region) 5gl has no zero-wait DFS (zwdfs=1 is ignored with a warning), and
+# on 5gh it is on by default at 20 and 40 MHz (at 80 MHz with a Wi-Fi driver
+# that supports it; never at 160 MHz or on a block with channels 120-128):
+# after a radar the radio moves at once to a second channel it has already
+# checked, instead of going silent for 60 s. zwdfs=0 turns it off.
 # Station (Wi-Fi uplink, at most one): station=<band> with ssid=,
 # security=psk2|sae and passphrase= makes that radio a Wi-Fi client of
 # another AP (its networks then run on virtual interfaces, on the uplink's
@@ -69,6 +73,8 @@ channel=36
 radio=5gh
 channel=100
 width=80
+# no zero-wait DFS on this radio (the text above)
+#zwdfs=0
 radio=6g
 channel=37
 
