@@ -15,8 +15,8 @@ although nothing had moved.
 Now the switch is over in both cases, the PHY modes of before it are put
 back, and AP-CSA-FAILED says where the AP is and what was asked. A radar that
 came on the old channel while the switch was open was only noted: when the
-switch was not made and that channel is no longer available, the AP is
-restarted, which takes it to one that is.
+switch was not made and a piece of that channel's block is no longer
+available, the AP is restarted, which takes it to one that is.
 
 2. An AP that the driver or the kernel stopped by itself (NL80211_CMD_STOP_AP
 with no switch in progress: a radar answered with a stop, a CAC with no
@@ -28,7 +28,7 @@ is parked (STOP_AP) or for one whose netdev is down. A stop that was queued
 before the last start is checked with the kernel and ignored when the AP is
 on a channel there; the mark of a stop goes when the beacon is set again.
 
-Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E7, S1..S5).
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E8, S1..S5).
 ---
 diff --git a/src/ap/beacon.c b/src/ap/beacon.c
 --- a/src/ap/beacon.c
@@ -163,9 +163,9 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +		hapd->iface->csa_before.valid = 0;
 +		/* a radar that came while the switch was open was only noted
 +		 * (hostapd_csa_in_progress()): the AP does not stay on that
-+		 * channel now that the switch was not made */
-+		if (not_made && is_dfs &&
-+		    hostapd_is_dfs_required(hapd->iface) &&
++		 * channel now that the switch was not made. Every piece of
++		 * the block counts, not only the primary (is_dfs) */
++		if (not_made && hostapd_is_dfs_required(hapd->iface) > 0 &&
 +		    !hostapd_is_dfs_chan_available(hapd->iface) &&
 +		    !hapd->iface->cac_started) {
 +			wpa_printf(MSG_WARNING,

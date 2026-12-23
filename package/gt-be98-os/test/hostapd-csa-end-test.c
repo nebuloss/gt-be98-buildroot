@@ -12,6 +12,8 @@
  *   E5 the radio went to a third channel: over, and hostapd is there;
  *   E6 not made, and a radar came on the old channel meanwhile: the AP is restarted, once;
  *   E7 only the puncturing was to change: not made with the old bitmap, made with the asked one;
+ *   E8 as E6 on 36/160, whose primary needs no radar check: a radar on 52-64 counts, a block hostapd cannot
+ *      place does not;
  *   C1 a user's switch onto the background chain's own channel: the chain is picked again elsewhere and the
  *      way back is the user's channel; C2 a radar there makes the AP leave;
  *   C3 a move the driver made keeps the way back; C4 the AP taken down: the chain is off, so the next start
@@ -233,7 +235,7 @@ static void fire(void)
 int main(void)
 {
 	static struct hostapd_iface ifc;
-	static const int chans[] = { 36, 40, 44, 48, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149 };
+	static const int chans[] = { 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149 };
 	struct hostapd_data *bss[2];
 	unsigned int k;
 	int n = 0, i;
@@ -343,6 +345,32 @@ int main(void)
 	      "E6 a radar came on the old channel while the switch was open: the AP does not stay there (%d stop, %d start)", nstop, nstart);
 	CHECK(ncac == 0, "E6 the restart picks the background chain, not the end of the switch (%d CAC)", ncac);
 	set_dfs(5500, 5560, HOSTAPD_CHAN_DFS_AVAILABLE);
+
+	/* E8: the low half enabled for once, 52-64 radar */
+	for (i = 0; i < mode.num_channels; i++)
+		if (ch[i].freq < 5400)
+			ch[i].flag = ch[i].freq < 5250 ? 0 : HOSTAPD_CHAN_RADAR | HOSTAPD_CHAN_DFS_AVAILABLE;
+	for (k = 0; k < 3; k++) {
+		int cf1 = k == 2 ? 5245 : 5250;	/* 5245: no block starts there */
+
+		at(5180, 80, 5210);
+		hostapd_set_oper_chwidth(conf, CONF_OPER_CHWIDTH_160MHZ);
+		hostapd_set_oper_centr_freq_seg0_idx(conf, 50);
+		chain(0, 0, 0);
+		conf->enable_background_radar = 0;
+		set_dfs(5260, 5320, HOSTAPD_CHAN_DFS_AVAILABLE);
+		ask(5180, 80, 5210, 1);
+		if (k)
+			set_dfs(5280, 5280, HOSTAPD_CHAN_DFS_UNAVAILABLE);
+		done(5180, 160, cf1);
+		CHECK(open_csa() == 0 && nfail == 2 && nstop == (k == 1),
+		      "E8 36/160, not made, %s (%d restart)", k == 0 ? "52-64 clear: it stays" : k == 1 ? "a radar on 56: restarted" :
+		      "a block hostapd cannot place: it stays", nstop);
+	}
+	conf->enable_background_radar = 1;
+	for (i = 0; i < mode.num_channels; i++)
+		if (ch[i].freq < 5400)
+			ch[i].flag = HOSTAPD_CHAN_DISABLED;
 
 	/* E7 */
 	at(5500, 80, 5530);
