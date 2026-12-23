@@ -44,5 +44,24 @@ mutant "LW-RATE: the monitor does not carry the limit" 's/^		lw_put "$d" "" 0 "$
 mutant "LW-RATE: the carry keeps the idle period" 's/^		lw_put "$d" "" 0 "$(sed/		lw_put "$d" 1 2 "$(sed/'
 mutant "LW-RATE: the GT-BE98 carries too (no board gate)" 's/^	local f d\n//; /^lw_monitor_start() {$/,/^}$/ s/^	board_rtbe86u || return 0$/	:/'
 mutant "LW-RATE: association keeps the carried limit" 's/^		rm -f "$S\/$d.lwsvc"$/		:/'
+# step 3 held while the driver refuses a channel (2026-12-23)
+HOLD='s/	if \[ $next -ge 3 \] \&\& ch=$(halt_ch "$d") \&\& \[ "$ch" -gt 0 \]; then/'
+mutant "HOLD: never" "${HOLD}	if false; then/"
+mutant "HOLD: always" "${HOLD}	ch=0; if [ \$next -ge 3 ]; then/"
+mutant "HOLD: at 0 refused channels too" "${HOLD}	if [ \$next -ge 3 ] \&\& ch=\$(halt_ch \"\$d\") \&\& [ \"\$ch\" -ge 0 ]; then/"
+mutant "HOLD: only for more than one channel" "${HOLD}	if [ \$next -ge 3 ] \&\& ch=\$(halt_ch \"\$d\") \&\& [ \"\$ch\" -gt 1 ]; then/"
+mutant "HOLD: also steps 1 and 2" "${HOLD}	if ch=\$(halt_ch \"\$d\") \&\& [ \"\$ch\" -gt 0 ]; then/"
+mutant "HOLD: the supplicant left alone (no step 1)" '/^		log "$d: linkwatch: .*step 3 held/{n;s/^		next=1$/		lw_put "$d" "$t" 2 "$svc" "$gap"; return 0/}'
+mutant "HOLD: nothing noted (said at every poll)" '/^		log "$d: linkwatch: .*step 3 held/{n;s/^		next=1$/		return 0/}'
+mutant "HOLD: counted as a restart" '/^		log "$d: linkwatch: .*step 3 held/{n;s/^		next=1$/		next=1; svc=$t/}'
+mutant "HOLD: the gap doubles" '/^		log "$d: linkwatch: .*step 3 held/{n;s/^		next=1$/		next=1; gap=$((gap * 2))/}'
+mutant "HOLD: not said" 's/^		log "$d: linkwatch: .*step 3 held.*$/		:/'
+mutant "HOLD: after a failed read" 's/^	num "$p" 0$/	num "$p" 1/'
+mutant "HOLD: without a device" 's/\*) echo 0; return ;; esac$/*) echo 1; return ;; esac/'
+mutant "HOLD: the refused joins counted, not the channels" 's/ sta_halt_ch=\\(/ sta_join_refused=\\(/'
+mutant "HOLD: a number with a tail taken" 's/\\{1,9\\}\\)\\( \.\*\\)\\{0,1\\}\$\//\\{1,9\\}\\).*\//'
+mutant "HOLD: any line of the node" 's/s\/^RECOVERY \.\* sta_halt_ch/s\/^.* sta_halt_ch/'
+mutant "HOLD: always radio 0" 's/dom$((0x${p%%:\*}))\/health/dom0\/health/'
+mutant "HOLD: the domain read as decimal" 's/dom$((0x${p%%:\*}))\/health/dom${p%%:*}\/health/'
 echo "linkwatch mutants: $killed killed, $survived survived"
 [ $survived = 0 ]

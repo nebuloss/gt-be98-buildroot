@@ -457,6 +457,58 @@ check "STA_LINKWATCH=0: off, nothing done, no state" "no " "$([ -f "$LW" ] && ec
 printf 'STA_WAIT=1\nSTA_LINK_IDLE=30\n' > "$T/confd"; rm -f "$LW"
 GT_BE98_NOW=40000 run linkwatch bcawl0 "$T/sta.conf" sumlw; GT_BE98_NOW=40030 run linkwatch bcawl0 "$T/sta.conf" sumlw
 check "STA_LINK_IDLE=30 (conf.d): step 1 after 30 s" "1" "$(sed -n 's/^step //p' "$LW")"
+# step 3 held while the driver refuses a channel (sta_halt_ch of the RECOVERY line of the health node of
+# the station's own radio, PCIe domain 2 here); every other answer of the node is no hold
+echo 'STA_WAIT=1' > "$T/confd"
+N="$T/dbg/bca/dom2/health"; mkdir -p "${N%/*}" "$T/dbg/bca/dom0" "$T/dbg/bca/dom10" "$T/pci/0002:01:00.0"; ln -sfn "$T/pci/0002:01:00.0" "$T/net/bcawl0/device"
+health() {	# health <the end of the RECOVERY line> [<file>]
+	printf 'radio 6726b0 fw_halted=0\nRECOVERY radio_rebind=1 rebind_n=2 ok=2 fail=0 refused=0 given_up=0 why=trap | stg_live_skip=0 rxr_legacy=0%s\nRXRATE 0\n' "$1" > "${2:-$N}"
+}
+lwat() {	# lwat <now> [<svc> <gap>]: one step at <now>; with svc and gap: step 2 was taken 60 s before
+	[ $# = 1 ] || printf 'since %s\nstep 2\nsvc %s\ngap %s\n' "$(($1 - 60))" "$2" "$3" > "$LW"
+	lwsup; GT_BE98_NOW=$1 GT_BE98_DEBUGFS="$T/dbg" run linkwatch bcawl0 "$T/sta.conf" sumlw
+}
+lws() { tr '\n' ' ' < "$LW" 2>/dev/null; }
+lwl() { grep -c '^logger.*linkwatch' "$T/log"; }
+did() { log '^(wpa_cli.*(enable_network|reassociate)|wpa_supplicant -B|rc-service)' | sed 's/ -i bcawl0 .*//'; }
+health ' | sta_halt_ch=1 sta_join_refused=3'; lwat 50000 0 600
+check "linkwatch, a channel refused: step 3 held: no service restart, step 1 instead" "wpa_cli bcawl0 enable_network all|wpa_cli bcawl0 reassociate" "$(did)"
+check "... one line in syslog, which says why and what to do" "1 yes" \
+	"$(lwl) $(grep -q '^logger.*step 3 held, .*the Wi-Fi driver refuses 1 channel(s) on this radio.*halted its firmware.*side is fixed: rc-service gt-be98-wifi restart' "$T/log" && echo yes || echo no)"
+check "... not counted as a restart (svc, gap), step 1 noted, the next idle period from here" "since 50000 step 1 svc 0 gap 600 " "$(lws)"
+lwat 50010
+check "... the next poll: nothing said, nothing done" "0||since 50000 step 1 svc 0 gap 600 " "$(lwl)|$(did)|$(lws)"
+lwat 50060
+check "... 60 s later step 2 as ever: the supplicant restarted" "wpa_supplicant -B|since 50060 step 2 svc 0 gap 600 " "$(did)|$(lws)"
+lwat 50120
+check "... then held again: one line, no service restart" "1 yes 0" "$(lwl) $(grep -q '^logger.*step 3 held' "$T/log" && echo yes || echo no) $(grep -c '^rc-service' "$T/log")"
+health ' | sta_halt_ch=0 sta_join_refused=0'; lwat 50180; lwat 50240
+check "the count back at 0 (the module reloaded): step 3 the next time it is due, the gap from its old value" "rc-service gt-be98-wifi restart|since 50240 step 0 svc 50240 gap 1200 " "$(did)|$(lws)"
+health ' | sta_halt_ch=2 sta_join_refused=9'; lwat 60000 59500 1200
+check "held inside the service gap: the gap kept as it was, the hold is what is said" "0 since 60000 step 1 svc 59500 gap 1200 yes" \
+	"$(grep -c '^rc-service' "$T/log") $(lws)$(grep -q '^logger.*step 3 held.*refuses 2 channel' "$T/log" && echo yes || echo no)"
+health ' | sta_halt_ch=0 sta_join_refused=0'; lwat 60000 59500 1200
+check "control: 0 inside the gap: rate-limited as ever" "0 yes" "$(grep -c '^rc-service' "$T/log") $(grep -q '^logger.*rate-limited (700s left)' "$T/log" && echo yes || echo no)"
+health ' | sta_halt_ch=1 sta_join_refused=3'; assoc 5180 > "$T/wpa-state-bcawl0"; lwat 61000 0 600
+check "associated while a channel is refused (another one): state forgotten, no hold said" "no 0" "$([ -f "$LW" ] && echo yes || echo no) $(grep -c 'step 3 held' "$T/log")"
+scan
+nohold() {	# nohold <what the node is>: step 3 restarts the service as ever
+	lwat 70000 0 600
+	check "no hold: $1: step 3 restarts the service" "rc-service gt-be98-wifi restart|since 70000 step 0 svc 70000 gap 1200 |0" "$(did)|$(lws)|$(grep -c 'step 3 held' "$T/log")"
+}
+health ' | sta_halt_ch=0 sta_join_refused=7'; nohold "0 channels refused (joins refused earlier)"
+health ''; nohold "the field absent (a driver without the retry limit)"
+for v in x '' -1 3x 1.5 0x1 99999999999999999999; do health " | sta_halt_ch=$v sta_join_refused=3"; nohold "the field is '$v'"; done
+printf 'verdict=UNREAD sta_halt_ch=4\n' > "$N"; nohold "no RECOVERY line"
+: > "$N"; nohold "an empty node"
+rm -f "$N"; mkdir "$N"; nohold "a node that cannot be read"
+rmdir "$N"; nohold "no node (debugfs not mounted, the driver gone)"
+health ' | sta_halt_ch=1 sta_join_refused=3' "$T/dbg/bca/dom0/health"; health ' | sta_halt_ch=1 sta_join_refused=3' "$T/dbg/bca/dom10/health"; health ' | sta_halt_ch=0 sta_join_refused=0'
+nohold "a channel refused on another radio only"
+rm -f "$T/net/bcawl0/device"; health ' | sta_halt_ch=1 sta_join_refused=3'; nohold "a netdev without a device"
+mkdir -p "$T/pci/000a:01:00.0"; ln -sfn "$T/pci/000a:01:00.0" "$T/net/bcawl0/device"; lwat 80000 0 600
+check "PCIe domain 000a is dom10: held" "0 yes" "$(grep -c '^rc-service' "$T/log") $(grep -q 'step 3 held' "$T/log" && echo yes || echo no)"
+rm -rf "${T:?}/net/bcawl0/device" "${T:?}/dbg"; rm -f "$LW"
 run linkwatch eth0 "$T/sta.conf" sumlw
 check "linkwatch eth0: refused" 1 "$rc"
 check "the monitor clears the link watchdog state when it starts (no idle period spans two monitors)" yes "$(sed -n '/^monitor()/,/while :; do/p' "$H" | grep -q 'rm -f "$S"/\*.lw' && echo yes || echo no)"
