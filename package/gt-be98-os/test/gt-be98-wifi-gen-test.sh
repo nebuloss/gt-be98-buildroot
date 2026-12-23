@@ -79,8 +79,63 @@ bssid_rules() {
 		}' | tr '\n' ' ')"
 }
 
+# ---- no installed script may hand a command one argument near Linux's limit (MAX_ARG_STRLEN, 128 KiB: past it
+# the command does not start at all). A quoted text has no such quote inside, so the longest stretch between
+# two quote characters is an upper bound of the longest quoted argument in a file. '\'' and '"'"' (one
+# argument in pieces) are taken out first; so is the generator's program, which is read from fd 3.
+ARGMAX=65536 argn=0
+quoted_max() {	# quoted_max FILE: that bound in bytes, for ' and for "
+	sed '/3<<.GEN-AWK-END/,/^GEN-AWK-END$/d' "$1" > "$T/qm"
+	sed "s/'\\\\''//g; s/'\"'\"'//g" "$T/qm" | LC_ALL=C awk 'BEGIN { RS = "\047" } length($0) > m { m = length($0) } END { print m + 0 }'
+	sed 's/\\"//g' "$T/qm" | LC_ALL=C awk 'BEGIN { RS = "\"" } length($0) > m { m = length($0) } END { print m + 0 }'
+}
+arg_rules() {
+	nf=0 top=0 topf=- long=
+	for f in $(find "$here/../src" -type f ! -name '*.c' ! -name '*.h' ! -name Makefile | sort); do
+		nf=$((nf + 1))
+		for q in $(quoted_max "$f"); do
+			[ "$q" -gt $top ] && { top=$q; topf=${f##*/}; }
+			[ "$q" -ge $ARGMAX ] && long="$long ${f##*/}:$q"
+		done
+	done
+	[ $nf -ge 40 ] || long="$long only-$nf-files-found"
+	check "no installed script has a quoted argument of $ARGMAX bytes or more ($nf files, the longest at most $top: $topf)" "" "$long"
+	for q in "'" '"'; do
+		{ printf '#!/bin/sh\nawk %s\n' "$q"; awk 'BEGIN { for (i = 0; i < 1000; i++) printf "# %070d\n", i }'; echo "$q x"; } > "$T/longarg"
+		check "control: a script with one argument of 73 KB in $q is caught" yes "$(for x in $(quoted_max "$T/longarg"); do [ "$x" -ge $ARGMAX ] && echo yes; done | sort -u)"
+	done
+}
+arg_rules
+
 suite() {
 rm -rf "$T/o" "$T/slots"
+
+# ---- 0. the awk program is no argument: Linux caps one at 128 KiB, and the program is about that long ----
+{ sed '/3<<.GEN-AWK-END/q' "$G"; awk 'BEGIN { for (i = 0; i < 2000; i++) printf "# %070d\n", i }'; sed '1,/3<<.GEN-AWK-END/d' "$G"; } > "$T/big"
+printf 'network=1\nssid=a\nsecurity=psk2\npassphrase=password1\nbands=2g\nvlan=1\n' > "$T/n0"
+check "an awk program 140 KiB longer (over the limit of one argument) still renders" "0 1" \
+	"$($SH "$T/big" -n "$T/n0" -o "$T/o" -m "$M" > /dev/null 2>&1; echo $?) $(grep -c '^bss ' "$T/o/plan" 2>/dev/null)"
+rm -rf "$T/o" "$T/slots"
+
+# what awk and sed are really given: the longest argument of a run, and whether one holds the program's
+# first function (whatever the program's size, and however it is written into the script)
+mk=$(grep -m1 '^function ' "$G"); mk=${mk%%'{'*}; argn=$((argn + 1)); mkdir -p "$T/argbin"
+for c in awk sed; do
+	printf '#!/bin/sh\nfor a; do case $a in *"%s"*) echo "PROGRAM %s";; esac; echo ${#a}; done >> "$ARGLOG"\nexec %s "$@"\n' \
+		"$mk" "$c" "$(command -v $c)" > "$T/argbin/$c"; chmod +x "$T/argbin/$c"
+done
+args_of() {	# args_of GENERATOR TAG (one run each): BSS rendered [the command that was given the program] longest argument short|LONG
+	export ARGLOG="$T/args.$2"
+	PATH="$T/argbin:$PATH" $SH "$1" -n "$T/n0" -o "$T/ao.$2" -m "$M" > /dev/null 2>&1
+	echo "$(grep -c '^bss ' "$T/ao.$2/plan" 2>/dev/null) [$(grep PROGRAM "$ARGLOG" 2>/dev/null | sort -u)]" \
+		"$(awk -v m="$ARGMAX" '$1 + 0 > x { x = $1 + 0 } END { if (!NR) print "none-seen"; else if (x < m / 4) print "short"; else print "LONG " x }' "$ARGLOG" 2>/dev/null)"
+}
+if [ "$(ARGLOG=/dev/null PATH="$T/argbin:$PATH" $SH -c 'command -v awk')" = "$T/argbin/awk" ]; then
+	check "the generator's program is in no argument of awk or sed, and no argument is near the limit" "1 [] short" "$(args_of "$G" $argn)"
+	{ sed '/^LC_ALL=C awk /,$d' "$G"; echo "PROG=\$(cat <<'GEN-AWK-END'"; sed '1,/3<<.GEN-AWK-END/d' "$G" | sed 20q; echo GEN-AWK-END; echo ')'
+		sed -n '/^LC_ALL=C awk /,/3<<.GEN-AWK-END/p' "$G" | sed 's#-f /proc/self/fd/3 \(.*\) 3<<.*#"$PROG" \1 || exit 1#'; } > "$T/asarg"
+	check "control: a program of 20 lines given as an argument is caught too" "[PROGRAM awk]" "$(args_of "$T/asarg" $argn.c | grep -o '\[.*\]')"
+else echo "skip the arguments awk is given (this shell runs its own awk)"; fi
 
 # ---- 1. the three networks of the spec ----
 cat > "$T/n1" <<'EOF'
@@ -1205,31 +1260,48 @@ zw80() {	# zw80 <label> <expected enable_background_radar>
 		"$(for c in 100 104 108 112 132 136; do chl_has bcawl1 $c; done | tr '\n' ' ')$(weather bcawl1)"
 	conf_ok "zw80 $1"
 }
-# [open-wifi ZW-ETSI] the one switch (zwetsi5gh): 0 drops zwdfs=1 on 5gh in an
-# ETSI region like 5gl; flipped to 1 (a copy of the generator) 5gh writes it,
-# 5gl is still dropped, and an FCC country is unchanged
+# [open-wifi ZW-ETSI] 5gh in an ETSI region (function zwetsi5gh): on by default at 20 and 40 MHz, at 80 MHz only with
+# a driver that carries ZW-HOME-RADAR (GT_BE98_ZWHOME), never at 160 MHz or on a block with 120-128
 { printf 'country=DE\nradio=5gl\nzwdfs=1\nchannel=52\nwidth=80\nradio=5gh\nzwdfs=1\nchannel=100\nwidth=40\n'; net 1 a sae password1 "5gl 5gh" 1; } > "$T/x4z"
-rm -f "$T/slots"; gen "$T/x4z" -c; check "ZW-ETSI switch 0, country=DE: zwdfs=1 on 5gh and 5gl both dropped, both warned" "0 no no 1 1" \
+rm -f "$T/slots"; gen "$T/x4z" -c; check "ZW-ETSI country=DE, zwdfs=1 on both: 5gh 100/40 writes enable_background_radar=1, 5gl still dropped with a warning" "0 yes no 0 1" \
 	"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -c 'radio 5gh: zwdfs=1 ignored' "$T/err") $(grep -c 'radio 5gl: zwdfs=1 ignored' "$T/err")"
-check "ZW-ETSI: the generator has exactly one switch, and it is 0" "1 1" \
-	"$(grep -c '^function zwetsi5gh()' "$G") $(grep -c '^function zwetsi5gh() { return 0 }$' "$G")"
-sed 's/^function zwetsi5gh() { return 0 }$/function zwetsi5gh() { return 1 }/' "$G" > "$T/gen-zw1"
-if cmp -s "$G" "$T/gen-zw1"; then check "ZW-ETSI: the switch flip changed the generator" changed same; else
-	G0=$G; G=$T/gen-zw1
-	rm -f "$T/slots"; gen "$T/x4z" -c; check "ZW-ETSI switch 1, country=DE: 5gh writes enable_background_radar=1, 5gl still dropped" "0 yes no 0 1" \
-		"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -c 'radio 5gh: zwdfs=1 ignored' "$T/err") $(grep -c 'radio 5gl: zwdfs=1 ignored' "$T/err")"
-	conf_ok "zwdfs 5gh ETSI (switch 1)"
-	sed 's/^country=DE$/country=US/' "$T/x4z" > "$T/x4zu"
-	rm -f "$T/slots"; gen "$T/x4zu" -c; check "ZW-ETSI switch 1, country=US: both radios write it, no warning" "0 yes yes no" \
-		"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
-	# [ZW80] 5gh at 80 MHz with zero-wait (buildroot hostapd 0005: an 80 MHz
-	# AP keeps a 40 MHz standby): enable_background_radar=1, 80 MHz, and a
-	# chanlist with 100-112 and 132-136 and no weather-radar channel
-	# (120-128, nor 116: the primary of the 116/40 and 116/80 blocks)
-	zw80 "switch 1" "yes"
-	G=$G0
-fi
-zw80 "switch 0" "no"
+conf_ok "zwdfs 5gh ETSI"
+sed 's/^country=DE$/country=US/' "$T/x4z" > "$T/x4zu"
+rm -f "$T/slots"; gen "$T/x4zu" -c; check "ZW-ETSI country=US: both radios write it, no warning" "0 yes yes no" \
+	"$? $(hdr_has bcawl1 enable_background_radar=1) $(hdr_has bcawl0 enable_background_radar=1) $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
+# zwd <country> <channel> <width> [more radio lines]: is it on, and is anything said about it?
+zwd() {
+	{ printf 'country=%s\nradio=5gh\nchannel=%s\nwidth=%s\n' "$1" "$2" "$3"; [ -n "${4:-}" ] && printf '%b' "$4"; net 1 a sae password1 5gh 1; } > "$T/x4d"
+	rm -f "$T/slots"; gen "$T/x4d" -c || { echo refused; return; }
+	echo "$(hdr_has bcawl1 enable_background_radar=1)$(grep -q 'zwdfs' "$T/err" && echo /warned)"
+}
+check "ZW-ETSI default (no zwdfs=), DE, 20 MHz on 100 116 132 140: on" "yes yes yes yes" "$(zwd DE 100 20) $(zwd DE 116 20) $(zwd DE 132 20) $(zwd DE 140 20)"
+check "ZW-ETSI default, DE and FR, 40 MHz on 100 104 108 132 136: on" "yes yes yes yes yes" "$(zwd DE 100 40) $(zwd DE 104 40) $(zwd FR 108 40) $(zwd DE 132 40) $(zwd DE 136 40)"
+conf_ok "zwdfs 5gh ETSI default"
+check "ZW-ETSI default, 100/80: off without ZW-HOME-RADAR in the driver, on with it; nothing said" "no yes" "$(GT_BE98_ZWHOME=0; export GT_BE98_ZWHOME; zwd DE 100 80) $(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zwd DE 100 80)"
+check "ZW-ETSI default, a block with 120-128 (120/20 128/20 116/40 124/40 116/80 100/160): off, nothing said, also with ZW-HOME-RADAR" "no no no no no no" \
+	"$(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; echo "$(zwd DE 120 20) $(zwd DE 128 20) $(zwd DE 116 40) $(zwd DE 124 40) $(zwd DE 116 80) $(zwd DE 100 160)")"
+check "ZW-ETSI zwdfs=0: off at 20, 40, 80 MHz" "no no no" "$(zwd DE 100 20 'zwdfs=0\n') $(zwd DE 100 40 'zwdfs=0\n') $(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zwd DE 100 80 'zwdfs=0\n')"
+check "ZW-ETSI zwdfs=1 where it is not offered (100/80 old driver, 120/20, 100/160): off, with a warning" "no/warned no/warned no/warned" \
+	"$(GT_BE98_ZWHOME=0; export GT_BE98_ZWHOME; zwd DE 100 80 'zwdfs=1\n') $(zwd DE 120 20 'zwdfs=1\n') $(zwd DE 100 160 'zwdfs=1\n')"
+check "ZW-ETSI default with punct= at 80 MHz: off" "no" "$(GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zwd DE 100 80 'be=1\npunct=0x0008\n')"
+check "ZW-ETSI default is for ETSI only: US and JP stay off without zwdfs=1" "no no" "$(zwd US 100 40) $(zwd JP 100 40)"
+{ printf 'country=DE\nradio=5gh\nchannel=auto\nwidth=40\n'; net 1 a sae password1 5gh 1; } > "$T/x4a"
+rm -f "$T/slots"; gen "$T/x4a" -c; check "ZW-ETSI default with channel=auto: off, nothing said" "0 no no" "$? $(hdr_has bcawl1 enable_background_radar=1) $(grep -q 'zwdfs' "$T/err" && echo yes || echo no)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\n'; net 1 a sae password1 5gh 1; } > "$T/x4n"
+rm -f "$T/slots"; gen "$T/x4n"; check "ZW-ETSI default without -c (no 802.11h, so no radar handling): off" "no" "$(hdr_has bcawl1 enable_background_radar=1)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\n'; net 1 m sae password1 "5gh 6g" 1; printf 'mld_ap=1\n'; } > "$T/x4m"
+rm -f "$T/slots"; gen "$T/x4m" -c -M 1; check "ZW-ETSI default beside an MLO network: the network is accepted, 5gh off" "0 no" "$? $(hdr_has bcawl1 enable_background_radar=1)"
+sed 's/^radio=5gh$/radio=5gh\nzwdfs=1/' "$T/x4m" > "$T/x4m1"; rm -f "$T/slots"; gen "$T/x4m1" -c -M 1; check "ZW-ETSI zwdfs=1 beside an MLO network: still refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
+{ printf 'country=DE\nradio=5gh\nchannel=100\nwidth=40\nstation=5gh\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 5gh 1; } > "$T/x4s"
+rm -f "$T/slots"; gen "$T/x4s" -c -U "5gh=5500"; check "ZW-ETSI default on the station radio: off" "no" "$(hdr_has bcawl1 enable_background_radar=1)"
+check "-F: feature zwdfs_etsi_5gh 1" "feature zwdfs_etsi_5gh 1" "$($SH "$G" -F | grep '^feature zwdfs_etsi_5gh ')"
+# [ZW80] 5gh at 80 MHz with zero-wait (buildroot hostapd 0005: an 80 MHz AP keeps a 40 MHz standby):
+# enable_background_radar=1, 80 MHz, and a chanlist with 100-112 and 132-136 and no weather-radar channel
+# (120-128, nor 116: the primary of the 116/40 and 116/80 blocks)
+GT_BE98_ZWHOME=1; export GT_BE98_ZWHOME; zw80 "driver with ZW-HOME-RADAR" "yes"
+GT_BE98_ZWHOME=0; zw80 "driver without it" "no"
+unset GT_BE98_ZWHOME
 # monitor: the radio carries no BSS, its networks keep their slots
 { net 1 a sae password1 "2g 5gh" 1; net 2 b sae password2 5gh 2; } > "$T/x5"
 rm -f "$T/slots"; gen "$T/x5"; check "monitor control: 5gh carries two BSSes" "bcawl1 bcawl1-1" \
@@ -2585,6 +2657,31 @@ rm -f "$T/slots"; gen "$T/l3h" -c -M 1 -G 3
 check "control: mld_2g absent on a 3-member load = 2 links, Home plain on 2.4" "0 0 1" \
 	"$? $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
 
+# ---- [WIFI7-TTLM] mld_off=<band>: the link advertised disabled (hostapd mld_indicate_disabled, patch 0014) ----
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=5gh"; } > "$T/tt1"
+rm -f "$T/slots"; gen "$T/tt1" -c -M 1
+check "mld_off=5gh: accepted, mld_indicate_disabled=1 on the 5 GHz-high link only" "0 1 0" \
+	"$? $(grep -c '^mld_indicate_disabled=1$' "$T/o/sec-bcawl1-mld0") $(cat "$T/o/sec-bcawl2-mld0" "$T"/o/sec-bcawl1 "$T"/o/sec-bcawl2 2>/dev/null | grep -c '^mld_indicate_disabled')"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=6g"; } > "$T/tt2"
+rm -f "$T/slots"; gen "$T/tt2" -c -M 1
+check "mld_off=6g: on the 6 GHz link only" "0 1 0" \
+	"$? $(grep -c '^mld_indicate_disabled=1$' "$T/o/sec-bcawl2-mld0") $(grep -c '^mld_indicate_disabled' "$T/o/sec-bcawl1-mld0")"
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1
+mld_off=2g"; } > "$T/tt3"
+rm -f "$T/slots"; gen "$T/tt3" -c -M 1 -G 3
+check "mld_off=2g with mld_2g=1: on the 2.4 GHz link only" "0 1 0 0" \
+	"$? $(grep -c '^mld_indicate_disabled=1$' "$T/o/sec-bcawl3-mld0") $(grep -c '^mld_indicate_disabled' "$T/o/sec-bcawl2-mld0") $(grep -c '^mld_indicate_disabled' "$T/o/sec-bcawl1-mld0")"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=2g"; } > "$T/tt4"
+mlo_refuse "$T/tt4" "mld_off=2g needs mld_2g=1"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=sae\npassphrase=password1\nbands=5gh 6g\nvlan=921\nmld_off=5gh\n'; } > "$T/tt5"
+mlo_refuse "$T/tt5" "mld_off=5gh needs mld_ap=1"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=5gl"; } > "$T/tt6"
+mlo_refuse "$T/tt6" "mld_off=5gl refused"
+# control: no mld_off = no line anywhere (the default beacon carries no TID-to-link mapping)
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g"; } > "$T/tt7"
+rm -f "$T/slots"; gen "$T/tt7" -c -M 1
+check "control: no mld_off, no mld_indicate_disabled line" "0 0" "$? $(cat "$T"/o/sec-* | grep -c '^mld_indicate_disabled')"
+
 # [WIFI7-PUNCT] punct=0xHHHH -> punct_bitmap on an EHT radio at >= 80 MHz;
 # dropped with a warning on the primary 20, the primary 80 of 320, 2.4 GHz,
 # a too-narrow width or bits above the width
@@ -2906,6 +3003,44 @@ for bad in mscs=2 mscs=yes mscs=; do
 	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
+
+# ---- [SCS] scs= (per network): hostapd ext_capa with Extended Capabilities bit 54, alone and with mscs=1 ----
+{ net 1 a sae password1 "2g 5gl" 1; printf 'scs=1\n'; net 2 b sae password2 "2g" 2; } > "$T/sc1"
+rm -f "$T/slots"; gen "$T/sc1"; check "scs=1: accepted" 0 $?
+check "scs=1 -> ext_capa bit 54 on both BSSes of the network, none on the other" "yes yes no" \
+	"$(has bcawl3 'ext_capa=00000000000040') $(has bcawl0 'ext_capa=00000000000040') $(grep -l '^ext_capa=' "$T"/o/sec-bcawl3-* 2>/dev/null | wc -l | sed 's/^0$/no/;s/^[1-9].*/yes/')"
+conf_ok "scs=1"
+{ net 1 a sae password1 5gl 1; printf 'scs=1\nmscs=1\n'; } > "$T/sc2"
+rm -f "$T/slots"; gen "$T/sc2"; check "scs=1 + mscs=1: ONE ext_capa line with both bits (hostapd keeps only the last line)" "0 1 yes" \
+	"$? $(grep -c '^ext_capa=' "$T/o/sec-bcawl0") $(has bcawl0 'ext_capa=0000000000004000000020')"
+conf_ok "scs=1 mscs=1"
+{ net 1 a sae password1 5gl 1; printf 'scs=1\nscs=0\n'; } > "$T/sc3"
+rm -f "$T/slots"; gen "$T/sc3"; check "scs=0 after scs=1: no ext_capa line (the last one wins)" "0 no" "$? $(grep -q '^ext_capa=' "$T/o/sec-bcawl0" && echo yes || echo no)"
+for bad in scs=2 scs=on scs=; do
+	{ net 1 a sae password1 5gl 1; printf '%s\n' "$bad"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature scs 1" "1" "$($SH "$G" -F | awk '$2 == "scs" { print $3 }')"
+
+# ---- [MU-EDCA] muedca_<ac>= (per radio): hostapd he_mu_edca_ac_<ac>_* ----
+MUE='muedca_be=0,15,15,255\nmuedca_bk=7,4,10,8\nmuedca_vi=2,3,4,1\nmuedca_vo=2,2,3,1\n'
+{ printf "radio=5gl\n$MUE"; net 1 a sae password1 "2g 5gl" 1; } > "$T/mu1"
+rm -f "$T/slots"; gen "$T/mu1"; check "muedca_<ac>=: accepted" 0 $?
+check "muedca_bk -> he_mu_edca_ac_bk_* with its ACI" "yes yes yes yes yes" \
+	"$(hdr_has bcawl0 he_mu_edca_ac_bk_aifsn=7) $(hdr_has bcawl0 he_mu_edca_ac_bk_aci=1) $(hdr_has bcawl0 he_mu_edca_ac_bk_ecwmin=4) $(hdr_has bcawl0 he_mu_edca_ac_bk_ecwmax=10) $(hdr_has bcawl0 he_mu_edca_ac_bk_timer=8)"
+check "muedca: five lines per AC on its radio, none on the other" "20 0" \
+	"$(grep -c '^he_mu_edca_ac_' "$T/o/hdr-bcawl0") $(grep -c '^he_mu_edca_ac_' "$T/o/hdr-bcawl3")"
+conf_ok "muedca_<ac>"
+{ printf 'radio=5gl\nmuedca_be=0,15,15,255\nmuedca_vo=2,2,3,1\n'; net 1 a sae password1 5gl 1; } > "$T/mu2"
+rm -f "$T/slots"; gen "$T/mu2"; check "muedca: two of the four refused, named" "1 1" "$? $(grep -c 'radio 5gl: muedca_be, .* all four needed (2 given)' "$T/err")"
+{ printf "radio=5gl\nax=0\n$MUE"; net 1 a psk2 password1 5gl 1; } > "$T/mu3"
+rm -f "$T/slots"; gen "$T/mu3"; check "muedca with ax=0: ignored with a warning, not written" "0 1 0" \
+	"$? $(grep -c 'warning: radio 5gl: muedca_\*= ignored with ax=0' "$T/err") $(grep -c '^he_mu_edca' "$T/o/hdr-bcawl0")"
+for bad in muedca_be=1,15,15,255 muedca_be=0,15,14,255 muedca_be=0,15,16,255 muedca_be=0,15,15,0 muedca_be=0,15,15,256 muedca_be=0,15,15 muedca_xx=0,15,15,255; do
+	{ printf 'radio=5gl\n%s\n' "$bad"; net 1 a sae password1 5gl 1; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: radio $bad (named)" "1 yes" "$? $(grep -q "radio 5gl: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature muedca 1" "1" "$($SH "$G" -F | awk '$2 == "muedca" { print $3 }')"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

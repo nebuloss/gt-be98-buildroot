@@ -1,0 +1,169 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP MLD: a stale entry's free or timeout leaves the live association alone
+
+A not-associated entry of a station can stay on one link of an AP MLD (an
+authentication abandoned there) while the same station is associated
+through another link. The links share one netdev, so a driver call for the
+entry's address reaches the live station. 0013 and 0016 free such an entry
+in hostapd only, at the authorization and at the association. Left open:
+
+1. Key state, set_wpa_sm_for_each_partner_link(). It writes wpa_sm into, or
+   clears it from, every partner entry of the address:
+   - freeing an abandoned ML authentication in the prune (0013) cleared
+     wpa_sm of the live entry, during its own authorization: the state
+     machine is leaked, and EAPOL and group rekeying skip that station;
+   - with three links, __check_assoc_ies() left the association's wpa_sm in
+     a stale entry of the third link, and freeing that entry freed it.
+   Now only entries of the same association (ML stations with the same
+   association link) are touched. Each caller that frees the state machine
+   also calls clear_wpa_sm_for_all_sta(), so no pointer to it can remain.
+2. A stale entry the prune skips. prune_associations() took a non-MLO entry
+   (mld_assoc_link_id 0, as allocated) for a part of an ML association made
+   through link 0. When that link is not in the association, for example a
+   client on link 0 only after a failed non-MLO join on link 1, the entry
+   stayed. Its 60 s association timer does not fire, because
+   hostapd_new_assoc_sta() cancels it for every partner entry of the
+   address. ap_handle_timer() does, ap_max_inactivity (300 s) after the
+   entry was added: deauthentication and removal of the live station.
+3. The timers. An entry added after the association, by an authentication on
+   another link that never completes, has its 60 s timer. ap_handle_timer()
+   also runs 5 s after a deauthentication by the AP and 30 s after a
+   disassociation. Both timers now free the entry in hostapd only when its
+   address is associated through another link, and log MLD-STALE-TIMEOUT.
+4. The 4-address interface. ap_free_sta() removes the WDS interface of an
+   entry with WLAN_STA_WDS or a Multi-AP backhaul one. Its name is made of
+   the netdev and the AID, and the AID is 0 for every station with a device
+   SME, so this takes the live station off its own interface. It is skipped
+   when the live station has one, and only then.
+
+All of this is from reading the source (review of 0016), none of it was seen
+in a log. The bench cells so far watched the client for 25 s.
+---
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -235,7 +235,11 @@
+ 			continue;
+ 
+ 		lsta = ap_get_sta(lhapd, psta->addr);
+-		if (lsta) {
++		/* gt-be98 0017: only the entries of @psta's own association share its wpa_sm. Another entry of this
++		 * address (an authentication abandoned on that link, a non-MLO one, or the association that is
++		 * live now) has its own or none. */
++		if (lsta && ap_sta_is_mld(lhapd, lsta) &&
++		    lsta->mld_assoc_link_id == psta->mld_assoc_link_id) {
+ 			if (lsta->wpa_sm && lsta->wpa_sm != wpa_sm)
+ 				wpa_printf(MSG_DEBUG,
+ 					   "AP MLD: Replacing lsta->wpa_sm %p with %p for a partner link",
+@@ -608,6 +612,55 @@
+ 		ap_free_sta(hapd, prev);
+ 	}
+ }
++
++
++/* gt-be98 0017: free @sta in hostapd only. Its address is associated through another link of the same AP MLD, as
++ * @live. The links share one netdev, and the driver's station of this address there is @live's. WLAN_STA_PREAUTH keeps
++ * ap_free_sta() away from it (0013, 0016). The 4-address interface is named by netdev and AID (0 for every station
++ * with a device SME) and its removal moves the station: it stays when @live uses it. */
++void ap_free_sta_local(struct hostapd_data *hapd, struct sta_info *sta,
++		       const struct sta_info *live)
++{
++	if (live && (live->flags & WLAN_STA_WDS))
++		sta->flags &= ~(WLAN_STA_WDS | WLAN_STA_MULTI_AP);
++	sta->flags |= WLAN_STA_PREAUTH;
++	ap_free_sta(hapd, sta);
++}
++
++
++/* gt-be98 0017: a timer of @sta expired. If @sta is not associated but its address is, through another link of the same
++ * AP MLD, the deauthentication or removal that follows would end that association: free @sta in hostapd only and
++ * return true. Only the entry the association was made on counts, not its copies on the other links: while an
++ * association ends, the copies can outlive its own entry, and that entry's driver removal must still be sent. */
++static bool ap_sta_stale_timeout(struct hostapd_data *hapd,
++				 struct sta_info *sta)
++{
++	struct hostapd_data *lhapd;
++
++	if (!hapd->mld || (sta->flags & WLAN_STA_ASSOC))
++		return false;
++
++	for_each_mld_link(lhapd, hapd) {
++		struct sta_info *live;
++
++		if (lhapd == hapd)
++			continue;
++		live = ap_get_sta(lhapd, sta->addr);
++		if (!live || !(live->flags & WLAN_STA_ASSOC) ||
++		    hostapd_sta_is_link_sta(lhapd, live))
++			continue;
++
++		wpa_printf(MSG_INFO,
++			   "MLD-STALE-TIMEOUT: stale entry for " MACSTR
++			   " on link %u timed out, the station is associated through link %u: freed in hostapd only (no driver call)",
++			   MAC2STR(sta->addr), hapd->mld_link_id,
++			   lhapd->mld_link_id);
++		ap_free_sta_local(hapd, sta, live);
++		return true;
++	}
++
++	return false;
++}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
+@@ -630,6 +683,10 @@
+ 	wpa_printf(MSG_DEBUG, "%s: %s: " MACSTR " flags=0x%x timeout_next=%d",
+ 		   hapd->conf->iface, __func__, MAC2STR(sta->addr), sta->flags,
+ 		   sta->timeout_next);
++#ifdef CONFIG_IEEE80211BE
++	if (ap_sta_stale_timeout(hapd, sta))	/* gt-be98 0017 */
++		return;
++#endif /* CONFIG_IEEE80211BE */
+ 	if (sta->timeout_next == STA_REMOVE) {
+ 		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_IEEE80211,
+ 			       HOSTAPD_LEVEL_INFO, "deauthenticated due to "
+@@ -905,6 +962,10 @@
+ 	wpa_printf(MSG_DEBUG, "STA " MACSTR
+ 		   " did not complete association in time - remove it",
+ 		   MAC2STR(sta->addr));
++#ifdef CONFIG_IEEE80211BE
++	if (ap_sta_stale_timeout(hapd, sta))	/* gt-be98 0017 */
++		return;
++#endif /* CONFIG_IEEE80211BE */
+ 	if (sta->flags & WLAN_STA_AUTH)
+ 		ap_sta_deauthenticate(hapd, sta,
+ 				      WLAN_REASON_PREV_AUTH_NOT_VALID);
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -472,6 +472,8 @@
+ void ap_sta_free_sta_profile(struct mld_info *info);
+ 
+ void hostapd_free_link_stas(struct hostapd_data *hapd);
++void ap_free_sta_local(struct hostapd_data *hapd, struct sta_info *sta,
++		       const struct sta_info *live);
+ void set_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
+ 				      struct sta_info *psta, void *wpa_sm);
+ void clear_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
+--- a/src/ap/utils.c
++++ b/src/ap/utils.c
+@@ -74,7 +74,10 @@
+ 			continue;
+ 
+ #ifdef CONFIG_IEEE80211BE
++		/* gt-be98 0017: a non-MLO entry has mld_assoc_link_id 0 too, without being part of an association
++		 * through link 0: it is stale and must go. */
+ 		if (data->mld_assoc_link_id >= 0 &&
++		    ap_sta_is_mld(ohapd, osta) &&
+ 		    osta->mld_assoc_link_id == data->mld_assoc_link_id)
+ 			continue;
+ #endif /* CONFIG_IEEE80211BE */
+@@ -92,8 +95,8 @@
+ 				   "%s: MLD-PRUNE-LOCAL: stale entry for " MACSTR
+ 				   " on a partner link freed in hostapd only (no driver call)",
+ 				   ohapd->conf->iface, MAC2STR(osta->addr));
+-			osta->flags |= WLAN_STA_PREAUTH;
+-			ap_free_sta(ohapd, osta);
++			ap_free_sta_local(ohapd, osta,
++					  ap_get_sta(data->hapd, data->addr));
+ 			continue;
+ 		}
+ #endif /* CONFIG_IEEE80211BE */
