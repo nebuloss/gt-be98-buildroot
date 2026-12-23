@@ -11,6 +11,7 @@
  *   E3 only the width was to change and did not; E4 the asked channel, narrower: made;
  *   E5 the radio went to a third channel: over, and hostapd is there;
  *   E6 not made, and a radar came on the old channel meanwhile: the AP is restarted, once;
+ *   E7 only the puncturing was to change: not made with the old bitmap, made with the asked one;
  *   C1 a user's switch onto the background chain's own channel: the chain is picked again elsewhere and the
  *      way back is the user's channel; C2 a radar there makes the AP leave;
  *   C3 a move the driver made keeps the way back; C4 the AP taken down: the chain is off, so the next start
@@ -148,7 +149,7 @@ static int cw(int bw) { return bw == 160 ? CHAN_WIDTH_160 : bw == 80 ? CHAN_WIDT
 
 /* CHAN_SWITCH from the control interface: the request, then CH_SWITCH_STARTED on every BSS; eht = 0 asks for a
  * switch without EHT, as a chan_switch line with no "eht" does */
-static void ask(int freq, int bw, int cf1, int eht)
+static void ask_p(int freq, int bw, int cf1, int eht, int punct)
 {
 	size_t i;
 
@@ -159,22 +160,25 @@ static void ask(int freq, int bw, int cf1, int eht)
 		h->cs_freq_params.freq = freq;
 		h->cs_freq_params.bandwidth = bw;
 		h->cs_freq_params.center_freq1 = cf1;
+		h->cs_freq_params.punct_bitmap = punct;
 		h->csa_in_progress = 1;
 	}
 	conf->ch_switch_vht_config = CH_SWITCH_VHT_ENABLED;
 	conf->ch_switch_he_config = CH_SWITCH_HE_ENABLED;
 	conf->ch_switch_eht_config = eht ? CH_SWITCH_EHT_ENABLED : CH_SWITCH_EHT_DISABLED;
 	for (i = 0; i < iface->num_bss; i++)
-		hostapd_event_ch_switch(iface->bss[i], freq, 1, 1, cw(bw), cf1, 0, 0, 0);
+		hostapd_event_ch_switch(iface->bss[i], freq, 1, 1, cw(bw), cf1, 0, punct, 0);
 }
+static void ask(int freq, int bw, int cf1, int eht) { ask_p(freq, bw, cf1, eht, 0); }
 
-static void done(int freq, int bw, int cf1)	/* CH_SWITCH_NOTIFY on every BSS */
+static void done_p(int freq, int bw, int cf1, int punct)	/* CH_SWITCH_NOTIFY on every BSS */
 {
 	size_t i;
 
 	for (i = 0; i < iface->num_bss; i++)
-		hostapd_event_ch_switch(iface->bss[i], freq, 1, bw >= 40 ? 1 : 0, cw(bw), cf1, 0, 0, 1);
+		hostapd_event_ch_switch(iface->bss[i], freq, 1, bw >= 40 ? 1 : 0, cw(bw), cf1, 0, punct, 1);
 }
+static void done(int freq, int bw, int cf1) { done_p(freq, bw, cf1, 0); }
 
 static int open_csa(void) { return iface->bss[0]->csa_in_progress + iface->bss[1]->csa_in_progress; }
 
@@ -288,6 +292,10 @@ int main(void)
 	done(5660, 40, 5670);
 	CHECK(open_csa() == 0 && nfail == 2 && nfin == 0, "E3 only the width was to change, and it did not: AP-CSA-FAILED (%d / %d)", nfail, nfin);
 	at(5660, 40, 5670);
+	ask(5660, 80, 5690, 1);
+	done(5660, 80, 5690);
+	CHECK(open_csa() == 0 && nfail == 0 && nfin == 2, "E3 it did, with the puncturing as it was: AP-CSA-FINISHED (%d / %d)", nfin, nfail);
+	at(5660, 40, 5670);
 	ask(5500, 80, 5530, 1);
 	done(5500, 40, 5510);
 	CHECK(open_csa() == 0 && nfail == 0 && nfin == 2 && hostapd_get_oper_chwidth(conf) == CONF_OPER_CHWIDTH_USE_HT,
@@ -312,6 +320,20 @@ int main(void)
 	      "E6 a radar came on the old channel while the switch was open: the AP does not stay there (%d stop, %d start)", nstop, nstart);
 	CHECK(ncac == 0, "E6 the restart picks the background chain, not the end of the switch (%d CAC)", ncac);
 	set_dfs(5500, 5560, HOSTAPD_CHAN_DFS_AVAILABLE);
+
+	/* E7 */
+	at(5500, 80, 5530);
+	conf->punct_bitmap = 0;
+	ask_p(5500, 80, 5530, 1, 8);
+	done_p(5500, 80, 5530, 0);
+	CHECK(open_csa() == 0 && nfail == 2 && nfin == 0 && conf->punct_bitmap == 0,
+	      "E7 only the puncturing was to change, and it did not: AP-CSA-FAILED (%d / %d; \"%s\")", nfail, nfin, last_msg);
+	at(5500, 80, 5530);
+	conf->punct_bitmap = 0;
+	ask_p(5500, 80, 5530, 1, 8);
+	done_p(5500, 80, 5530, 8);
+	CHECK(open_csa() == 0 && nfail == 0 && nfin == 2 && conf->punct_bitmap == 8, "E7 it did: AP-CSA-FINISHED (%d / %d)", nfin, nfail);
+	conf->punct_bitmap = 0;
 
 	/* C1: the user takes the standby's own channel */
 	at(5500, 80, 5530);

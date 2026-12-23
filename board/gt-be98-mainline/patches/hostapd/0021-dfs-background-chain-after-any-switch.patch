@@ -218,7 +218,7 @@ diff --git a/src/ap/dfs.h b/src/ap/dfs.h
 diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1340,7 +1340,7 @@ void hostapd_event_ch_switch(struct host
+@@ -1343,7 +1343,7 @@ void hostapd_event_ch_switch(struct host
  	int channel, chwidth, is_dfs0, is_dfs;
  	u8 seg0_idx = 0, seg1_idx = 0, op_class, chan_no;
  	size_t i;
@@ -227,7 +227,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  
  	hostapd_logger(hapd, NULL, HOSTAPD_MODULE_IEEE80211,
  		       HOSTAPD_LEVEL_INFO,
-@@ -1576,6 +1576,9 @@ void hostapd_event_ch_switch(struct host
+@@ -1585,6 +1585,9 @@ void hostapd_event_ch_switch(struct host
  				   hapd->conf->iface, freq);
  			hostapd_disable_iface(hapd->iface);
  			hostapd_enable_iface(hapd->iface);

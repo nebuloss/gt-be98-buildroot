@@ -10,7 +10,8 @@ another channel (the firmware did not switch: open-wifi reports the old one,
 ledger CSA-END; or it went elsewhere), hostapd had the right frequency again
 but the switch stayed open: every later switch was refused, every radar
 ignored ("CSA active"), until the interface was restarted. And a switch that
-was to change only the width was called finished although nothing had moved.
+was to change only the width, or only the puncturing, was called finished
+although nothing had moved.
 Now the switch is over in both cases, the PHY modes of before it are put
 back, and AP-CSA-FAILED says where the AP is and what was asked. A radar that
 came on the old channel while the switch was open was only noted: when the
@@ -24,12 +25,12 @@ hostapd and silent on the air until somebody restarted it. It is restarted
 2 s later on the channel hostapd has, at most 4 times in a row (a link of an
 AP MLD once), never a BSS that is parked (STOP_AP) or whose netdev is down.
 
-Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E6, S1..S3).
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E7, S1..S3).
 ---
 diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1303,6 +1303,35 @@ void hostapd_event_sta_opmode_changed(st
+@@ -1303,6 +1303,38 @@ void hostapd_event_sta_opmode_changed(st
  }
  
  
@@ -38,13 +39,13 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 + * gt-be98 0020: does this end of a switch say that the switch in progress was
 + * not made? The driver reports where the radio really is (open-wifi, ledger
 + * CSA-END): another channel than the asked one, or the channel of before when
-+ * only the width or the block was to change. Stock hostapd compares the
++ * only the width, the block or the puncturing was to change. Stock hostapd compares the
 + * frequency alone and, when it differs, leaves the switch open for good:
 + * every later switch is then refused (hostapd_fill_csa_settings()) and every
 + * radar ignored (hostapd_csa_in_progress()).
 + */
 +static bool hostapd_csa_not_made(struct hostapd_data *hapd, int freq, int width,
-+				 int cf1)
++				 int cf1, u16 punct_bitmap)
 +{
 +	const struct hostapd_freq_params *p = &hapd->cs_freq_params;
 +	const struct hostapd_iface *iface = hapd->iface;
@@ -55,9 +56,12 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +		return true;
 +	if (!iface->csa_before.valid || freq != iface->csa_before.freq)
 +		return false;
-+	return (p->bandwidth && channel_width_to_int(width) != p->bandwidth) ||
-+		(p->bandwidth > 20 && p->center_freq1 && cf1 &&
-+		 cf1 != p->center_freq1);
++	if ((p->bandwidth && channel_width_to_int(width) != p->bandwidth) ||
++	    (p->bandwidth > 20 && p->center_freq1 && cf1 &&
++	     cf1 != p->center_freq1))
++		return true;
++	return punct_bitmap != p->punct_bitmap &&
++		punct_bitmap == iface->csa_before.punct_bitmap;
 +}
 +#endif /* NEED_AP_MLME */
 +
@@ -65,7 +69,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  void hostapd_event_ch_switch(struct hostapd_data *hapd, int freq, int ht,
  			     int offset, int width, int cf1, int cf2,
  			     u16 punct_bitmap, int finished)
-@@ -1311,6 +1340,7 @@ void hostapd_event_ch_switch(struct host
+@@ -1311,6 +1343,7 @@ void hostapd_event_ch_switch(struct host
  	int channel, chwidth, is_dfs0, is_dfs;
  	u8 seg0_idx = 0, seg1_idx = 0, op_class, chan_no;
  	size_t i;
@@ -73,11 +77,12 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  
  	hostapd_logger(hapd, NULL, HOSTAPD_MODULE_IEEE80211,
  		       HOSTAPD_LEVEL_INFO,
-@@ -1330,6 +1360,16 @@ void hostapd_event_ch_switch(struct host
+@@ -1330,6 +1363,21 @@ void hostapd_event_ch_switch(struct host
  		return;
  	}
  
-+	not_made = finished && hostapd_csa_not_made(hapd, freq, width, cf1);
++	not_made = finished && hostapd_csa_not_made(hapd, freq, width, cf1,
++						    punct_bitmap);
 +	if (!finished && hapd->csa_in_progress &&
 +	    !hapd->iface->csa_before.valid) {
 +		hapd->iface->csa_before.valid = 1;
@@ -85,12 +90,16 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +		hapd->iface->csa_before.ieee80211ac = hapd->iconf->ieee80211ac;
 +		hapd->iface->csa_before.ieee80211ax = hapd->iconf->ieee80211ax;
 +		hapd->iface->csa_before.ieee80211be = hapd->iconf->ieee80211be;
++#ifdef CONFIG_IEEE80211BE
++		hapd->iface->csa_before.punct_bitmap =
++			hapd->iconf->punct_bitmap;
++#endif /* CONFIG_IEEE80211BE */
 +	}
 +
  	/* Check if any of configured channels require DFS */
  	is_dfs0 = hostapd_is_dfs_required(hapd->iface);
  	hapd->iface->freq = freq;
-@@ -1435,6 +1475,12 @@ void hostapd_event_ch_switch(struct host
+@@ -1435,6 +1483,12 @@ void hostapd_event_ch_switch(struct host
  	hapd->iconf->ch_switch_vht_config = 0;
  	hapd->iconf->ch_switch_he_config = 0;
  	hapd->iconf->ch_switch_eht_config = 0;
@@ -103,7 +112,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  
  	if (width == CHAN_WIDTH_40 || width == CHAN_WIDTH_80 ||
  	    width == CHAN_WIDTH_80P80 || width == CHAN_WIDTH_160 ||
-@@ -1478,7 +1524,19 @@ void hostapd_event_ch_switch(struct host
+@@ -1478,7 +1532,20 @@ void hostapd_event_ch_switch(struct host
  	if (!finished)
  		return;
  
@@ -111,20 +120,21 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +	if (not_made) {
 +		int asked = hapd->cs_freq_params.freq;
 +		int asked_bw = hapd->cs_freq_params.bandwidth;
++		u16 asked_punct = hapd->cs_freq_params.punct_bitmap;
 +
 +		/* the switch is over, and the AP is where the driver says */
 +		hostapd_cleanup_cs_params(hapd);
 +		ieee802_11_set_beacon(hapd);
 +
 +		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FAILED
-+			"freq=%d bw=%d dfs=%d asked_freq=%d asked_bw=%d",
++			"freq=%d bw=%d dfs=%d asked_freq=%d asked_bw=%d punct=0x%04x asked_punct=0x%04x",
 +			freq, channel_width_to_int(width), is_dfs, asked,
-+			asked_bw);
++			asked_bw, punct_bitmap, asked_punct);
 +	} else if (hapd->csa_in_progress &&
  	    freq == hapd->cs_freq_params.freq) {
  		hostapd_cleanup_cs_params(hapd);
  		ieee802_11_set_beacon(hapd);
-@@ -1504,6 +1562,23 @@ void hostapd_event_ch_switch(struct host
+@@ -1504,6 +1571,23 @@ void hostapd_event_ch_switch(struct host
  		hostapd_enable_iface(hapd->iface);
  	}
  
@@ -148,7 +158,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	for (i = 0; i < hapd->iface->num_bss; i++)
  		hostapd_neighbor_set_own_report(hapd->iface->bss[i]);
  
-@@ -2330,8 +2405,96 @@ void hostapd_event_get_survey(struct hos
+@@ -2330,8 +2414,96 @@ void hostapd_event_get_survey(struct hos
  #ifdef HOSTAPD
  #ifdef NEED_AP_MLME
  
@@ -245,7 +255,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	wpa_printf(MSG_DEBUG, "Interface %s is unavailable -- stopped",
  		   hapd->conf->iface);
  
-@@ -2345,6 +2508,11 @@ static void hostapd_event_iface_unavaila
+@@ -2345,6 +2517,11 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;
@@ -292,19 +302,21 @@ diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
  	struct wpabuf *wps_beacon_ie;
  	struct wpabuf *wps_probe_resp_ie;
  #ifdef CONFIG_WPS
-@@ -685,6 +688,20 @@ struct hostapd_iface {
+@@ -685,6 +688,22 @@ struct hostapd_iface {
  		unsigned int widen:1;
  	} radar_background;
  
 +	/*
-+	 * gt-be98 0020: the channel before the switch in progress and the PHY
-+	 * modes of iface->conf then: hostapd_event_ch_switch() applies the asked
-+	 * ones when the switch starts, and a switch that fails puts them back.
++	 * gt-be98 0020: the channel before the switch in progress, its puncturing
++	 * bitmap and the PHY modes of iface->conf then: hostapd_event_ch_switch()
++	 * applies the asked ones when the switch starts, and a switch that fails
++	 * puts the modes back.
 +	 */
 +	struct {
 +		unsigned int valid:1;
 +		int freq;
 +		int ieee80211ac, ieee80211ax, ieee80211be;
++		u16 punct_bitmap;
 +	} csa_before;
 +	/* gt-be98 0020: restarts after the driver stopped the AP by itself */
 +	unsigned int stopped_restarts;
@@ -313,7 +325,7 @@ diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
  	u16 hw_flags;
  
  	/* Number of associated Non-ERP stations (i.e., stations using 802.11b
-@@ -851,6 +868,7 @@ void hostapd_channel_list_updated(struct
+@@ -851,6 +870,7 @@ void hostapd_channel_list_updated(struct
  void hostapd_set_state(struct hostapd_iface *iface, enum hostapd_iface_state s);
  const char * hostapd_state_text(enum hostapd_iface_state s);
  int hostapd_csa_in_progress(struct hostapd_iface *iface);
