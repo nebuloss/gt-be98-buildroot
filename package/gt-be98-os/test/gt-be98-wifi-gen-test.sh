@@ -1292,7 +1292,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 	"$(for k in he eht twt_responder zwdfs monitor led; do grep "^feature $k " "$T/feat"; done | tr '\n' '|')"
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
 check "-F: feature spr 1 (HE spatial reuse, TWT-SR)" "feature spr 1" "$(grep '^feature spr ' "$T/feat")"
-check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae" \
+check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae owe" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
 check "-F: the security list is the one the checks take" "open owe open-owe owe-transition psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192" \
 	"$(sed -n 's/^security //p' "$T/feat")"
@@ -1911,6 +1911,12 @@ check "SAE station: SAE, PMF required, H2E/HnP, hex password, bssid lower-cased"
 	"$(grep -E '^	(key_mgmt|ieee80211w|sae_pwe|sae_password|bssid)=' "$T/o/sta-bcawl3.conf" | tr '\n' '|')$(grep -q 'psk=' "$T/o/sta-bcawl3.conf" && echo psk || echo no-psk)"
 sta_ok "station sae" "ctrl=/run/wpa_supplicant networks=1 up key_mgmt=0x400 pmf=2 sae_pwe=2 psk=- sae_password=12 bssid=set scan_ssid=1"
 conf_ok "station 2g"
+# an Enhanced Open uplink: OWE, PMF required, never the open BSS of a transition pair
+{ stab 5gl ssid=cafe security=owe; net 1 a sae password1 2g 1; } > "$T/st3"
+rm -f "$T/slots"; gen "$T/st3"; check "OWE station: accepted, OWE, PMF required, owe_only, no secret" \
+	"0 	key_mgmt=OWE|	proto=RSN|	pairwise=CCMP|	ieee80211w=2|	owe_only=1|0" \
+	"$? $(grep -E '^	(key_mgmt|proto|pairwise|ieee80211w|owe_only)=' "$T/o/sta-bcawl0.conf" | tr '\n' '|')$(grep -cE 'psk=|sae_' "$T/o/sta-bcawl0.conf")"
+sta_ok "station owe" "ctrl=/run/wpa_supplicant networks=1 cafe key_mgmt=0x400000 pmf=2 sae_pwe=4 psk=- sae_password=- bssid=- scan_ssid=1"
 # a station with no network: no network block (it only scans); no AP on its radio
 { stab 6g; net 1 a sae password1 2g 1; } > "$T/st3"
 rm -f "$T/slots"; gen "$T/st3"; check "6g station, no ssid: accepted" 0 $?
@@ -1950,7 +1956,10 @@ nl() { echo "$1" | tr '|' '\n'; }
 stref "two station blocks" "one station= block only" station=2g station=5gl $(nl "$N1")
 stref "psk2 with both a quote and #" 'both a double quote and #' station=2g ssid=x security=psk2 'passphrase=sec"r#et-1' $(nl "$N1")
 stref "6g station psk2" "6 GHz needs WPA3 (security=sae or psk2sae)" station=6g ssid=x security=psk2 passphrase=SECRETpass $(nl "$N1")
-stref "station security owe" "security must be psk2, psk2sae or sae" station=2g ssid=x security=owe $(nl "$N1")
+stref "station security wep" "security must be psk2, psk2sae, sae or owe" station=2g ssid=x security=wep $(nl "$N1")
+stref "station security owe on 6g" "security=owe is not offered on 6 GHz" station=6g ssid=x security=owe $(nl "$N1")
+stref "station security owe, 6g a fallback" "6g is a fallback= band" station=5gl ssid=x security=owe fallback=6g $(nl "$N1")
+stref "station security owe with a passphrase" "security owe takes no passphrase" station=2g ssid=x security=owe passphrase=SECRETpass $(nl "$N1")
 stref "short station passphrase" "8-63 printable" station=2g ssid=x security=sae passphrase=short $(nl "$N1")
 stref "passphrase without ssid" "without an ssid" station=2g passphrase=SECRETpass $(nl "$N1")
 stref "multicast bssid" "a unicast MAC address" station=2g ssid=x security=sae passphrase=SECRETpass bssid=01:00:5e:00:00:01 $(nl "$N1")

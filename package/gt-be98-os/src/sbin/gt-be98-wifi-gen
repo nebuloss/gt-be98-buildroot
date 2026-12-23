@@ -923,12 +923,17 @@
 #                                   radio is AP-only (no station)
 #     ssid=...                      1-32 bytes; empty or absent: the station
 #                                   runs with no network (it only scans)
-#     security=psk2|psk2sae|sae     psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
+#     security=psk2|psk2sae|sae|owe psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
 #                                   or hunting-and-pecking, PMF required);
 #                                   psk2sae: WPA2 or WPA3, whichever the AP
 #                                   offers (SAE preferred, PMF optional; a
 #                                   WPA2/WPA3 transition AP). 6g: sae only
-#                                   (psk2sae is written as sae there)
+#                                   (psk2sae is written as sae there);
+#                                   owe: Enhanced Open, no passphrase, PMF
+#                                   required (also through an open BSS in
+#                                   transition mode; never joins unencrypted).
+#                                   Not on 6g, fallback= included: the driver
+#                                   refuses it there (open-wifi RE-OWE 3)
 #     passphrase=...                psk2: 8-63 printable ASCII (not both '"'
 #                                   and '#': wpa_supplicant's comment rule)
 #                                   or 64 hex; sae: 8-63 printable ASCII;
@@ -1349,7 +1354,7 @@ features() {
 	feature shared_vlan 1
 	acs 2g 5gl 5gh
 	feature wps 1
-	station_security psk2 psk2sae sae
+	station_security psk2 psk2sae sae owe
 	feature station_fallback 1
 	feature station_roam 1
 	feature qos_map 1
@@ -2581,7 +2586,10 @@ END {
 					err(tag ": the WPA2/WPA3 passphrase must be 8-63 printable ASCII characters")
 				else if (index(stpass, "\"") && index(stpass, "#"))
 					err(tag ": a WPA2/WPA3 passphrase with both a double quote and # cannot be given to wpa_supplicant (its comment rule)")
-			} else err(tag ": security must be psk2, psk2sae or sae")
+			} else if (stsec == "owe") {
+				if (stpass != "") err(tag ": security owe takes no passphrase")
+				for (sb in storder) if (sb == "6g") err(tag ": security=owe is not offered on 6 GHz (the Wi-Fi driver refuses an OWE uplink there)" (stprim == "6g" ? "" : ": 6g is a fallback= band"))
+			} else err(tag ": security must be psk2, psk2sae, sae or owe")
 			for (sb in storder) if (sb == "6g" && stsec == "psk2")
 				err(tag ": 6 GHz needs WPA3 (security=sae or psk2sae)" (stprim == "6g" ? "" : " (6g is a fallback= band)"))
 		} else if (stsec != "" || stpass != "") err(tag ": security/passphrase given without an ssid")
@@ -3493,6 +3501,11 @@ END {
 				print "\tieee80211w=1" > f; print "\tsae_pwe=2" > f
 				print "\tpsk=\"" stpass "\"" > f
 				print "\tsae_password=" hexs(stpass) > f
+			} else if (stsec == "owe") {
+				# Enhanced Open: owe_only keeps the search through a transition-mode open BSS
+				# but never joins it (an uplink that is asked encrypted stays encrypted)
+				print "\tkey_mgmt=OWE" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
+				print "\tieee80211w=2" > f; print "\towe_only=1" > f
 			} else {
 				# SAE: H2E or hunting-and-pecking, PMF required (the box-verified set)
 				print "\tkey_mgmt=SAE" (stft ? " FT-SAE" : "") > f; print "\tieee80211w=2" > f; print "\tsae_pwe=2" > f
