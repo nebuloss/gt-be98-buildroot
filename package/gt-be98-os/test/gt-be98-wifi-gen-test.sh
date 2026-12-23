@@ -1102,22 +1102,29 @@ check "twt=0 -> he_twt_responder=0 (6g, 5gl); twt=1 -> no line (2g)" "yes yes no
 	"$(hdr_has bcawl2 he_twt_responder=0) $(hdr_has bcawl0 he_twt_responder=0) $(grep -q '^he_twt_responder' "$T/o/hdr-bcawl3" && echo yes || echo no)"
 check "the single-BSS config carries he_twt_responder=0 too" 1 "$(grep -c '^he_twt_responder=0$' "$T/o/bss-bcawl2.conf")"
 conf_ok "twt"
-# [COLOR] bss_color: a number as given, auto from the radio address, nothing without the key
+# [COLOR] bss_color: auto by default (from the radio address), a number as given, off = no line
 { printf 'radio=5gl\nbss_color=17\nradio=6g\nbss_color=auto\nradio=5gh\nbss_color=auto\n'; net 1 a sae password1 "2g 5gl 5gh 6g" 1; } > "$T/x3c"
-rm -f "$T/slots"; gen "$T/x3c"; check "bss_color=17 (5gl), auto (5gh, 6g), none (2g): accepted, no warning about it" "0 0" "$? $(grep -c bss_color "$T/err")"
-check "5gl: he_bss_color=17 once, in the radio and in the single-BSS config; 2g: none" "1 1 0" \
+rm -f "$T/slots"; gen "$T/x3c"; check "bss_color=17 (5gl), auto (5gh, 6g), no key (2g): accepted, no warning about it" "0 0" "$? $(grep -c bss_color "$T/err")"
+check "5gl: he_bss_color=17 once, in the radio and in the single-BSS config; 2g: one line (the default)" "1 1 1" \
 	"$(grep -c '^he_bss_color=17$' "$T/o/hdr-bcawl0") $(grep -c '^he_bss_color=17$' "$T/o/bss-bcawl0.conf") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
-c5=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1") c6=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl2")
+c2=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl3") c5=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1") c6=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl2")
 check "auto: 1..63, not the same on 5gh and 6g" yes "$([ "$c5" -ge 1 ] && [ "$c5" -le 63 ] && [ "$c6" -ge 1 ] && [ "$c6" -le 63 ] && [ "$c5" != "$c6" ] && echo yes || echo "no: $c5 $c6")"
 conf_ok "bss_color"
 rm -f "$T/slots"; gen "$T/x3c"; check "auto: the same colours at the next start" "$c5 $c6" \
 	"$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1") $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl2")"
 check "auto: one value over every awk and shell (the documentation addresses of this test)" "27 7" "$c5 $c6"
-rm -f "$T/slots"; GT_BE98_BSS_COLOR=auto; export GT_BE98_BSS_COLOR; { net 1 a sae password1 "2g 5gl" 1; printf 'radio=2g\nbss_color=off\n'; } > "$T/x3d"; gen "$T/x3d"
-check "default auto: a colour on 5gl, none on 2g with bss_color=off" "0 1 0" "$? $(grep -c '^he_bss_color=' "$T/o/hdr-bcawl0") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
+{ net 1 a sae password1 "2g 5gl 5gh 6g" 1; net 2 b sae password1 "2g 5gl" 2; } > "$T/x3d"
+rm -f "$T/slots"; gen "$T/x3d"; check "a list with no radio block at all: every radio gets the colour auto gives it, once, no warning" "0 $c2 1 $c5 $c6 0" \
+	"$? $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl3") $(grep -c '^he_bss_color=' "$T/o/hdr-bcawl0") $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1") $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl2") $(grep -c bss_color "$T/err")"
+check "the default colour is the same in every single-BSS config of the radio" "1" "$(cat "$T"/o/bss-bcawl3*.conf | grep '^he_bss_color=' | sort -u | grep -c "^he_bss_color=$c2\$")"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'radio=2g\nbss_color=off\n'; } > "$T/x3d"; rm -f "$T/slots"; gen "$T/x3d"
+check "bss_color=off: none on 2g, the default stays on 5gl" "0 1 0" "$? $(grep -c '^he_bss_color=' "$T/o/hdr-bcawl0") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
+rm -f "$T/slots"; GT_BE98_BSS_COLOR=off; export GT_BE98_BSS_COLOR; gen "$T/x3c"
+check "BSS_COLOR=off at the head of the generator: only the radios that ask keep a colour" "0 0 17 $c5" \
+	"$? $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3") $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl0") $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1")"
+unset GT_BE98_BSS_COLOR
 { printf 'radio=2g\nax=0\n'; net 1 a sae password1 2g 1; } > "$T/x3d"; rm -f "$T/slots"; gen "$T/x3d"
 check "default auto, 2g ax=0: no colour, no warning" "0 0 0" "$? $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3") $(grep -c bss_color "$T/err")"
-unset GT_BE98_BSS_COLOR
 { printf 'radio=2g\nax=0\nbss_color=5\n'; net 1 a sae password1 2g 1; } > "$T/x3d"
 rm -f "$T/slots"; gen "$T/x3d"; check "2g ax=0 + bss_color=5: accepted, warned, no line" "0 1 0" "$? $(grep -c 'bss_color=5 ignored with ax=0' "$T/err") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
 # [TWT-SR] HE spatial reuse (spr_*): hostapd he_spr_*, each field only with its SR Control bit

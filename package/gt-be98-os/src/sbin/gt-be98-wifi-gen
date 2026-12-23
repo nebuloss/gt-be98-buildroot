@@ -332,20 +332,22 @@
 #                                   default; 0 writes he_twt_responder=0.
 #                                   Acts only with HE (hostapd advertises
 #                                   TWT with HE only)
-#     bss_color=off|auto|1..63      the HE BSS colour (hostapd he_bss_color):
+#     bss_color=auto|off|1..63      the HE BSS colour (hostapd he_bss_color):
 #                                   the 6-bit number a radio's Wi-Fi 6/7
 #                                   frames carry, by which a neighbour on the
 #                                   same channel tells them from its own and
 #                                   may transmit over them (spatial reuse).
+#                                   Default auto: a colour made from the
+#                                   radio's own address, the same at every
+#                                   start, so two boxes rarely share one.
+#                                   N: that colour, every network of the
+#                                   radio (it is radio-wide in hostapd).
 #                                   off: no line, and hostapd 2.12 then
 #                                   announces "BSS color disabled", which
 #                                   also switches off the colour the firmware
 #                                   would pick itself (open-wifi COLOR-LIVE):
 #                                   no neighbour can reuse the channel.
-#                                   auto: a colour made from the radio's own
-#                                   address, the same at every start, so two
-#                                   boxes rarely share one. Default: see
-#                                   BSS_COLOR below. Acts only with HE
+#                                   Acts only with HE (ax=0: none written)
 #     spr_ctrl=0..31                HE spatial reuse (hostapd he_spr_*):
 #                                   the SR Control field, a sum of 1 PSR
 #                                   disallowed, 2 non-SRG OBSS-PD SR
@@ -1212,14 +1214,14 @@ set -u
 # -F says which: feature ht40_2g 0|1 (the web UI warns on 0).
 # (GT_BE98_HT40_2G: the offline test harness only)
 HT40_2G=${GT_BE98_HT40_2G:-0}
-# [COLOR] the bss_color= of a radio that gives none. "off" is what hostapd does
-# unless told otherwise, and what every image has run since the driver follows
-# hostapd here (box logs: "he bsscolor 61 (disabled) =0, read back 61 disable
-# 1"); "auto" is what a radio needs for its neighbours to reuse the channel, and
-# what the firmware does when nobody tells it (a colour of its own, enabled:
-# open-wifi ledger PHYF-6). Changing it changes a shipped default: the owner's.
+# [COLOR] the bss_color= of a radio that gives none: auto since 2026-12-23
+# (TW-D1). A radio needs a colour for its neighbours to reuse the channel, and
+# the firmware picks one when nobody tells it (open-wifi ledger PHYF-6). Before
+# that no colour was ever written, and hostapd then disables colouring (box
+# logs: "he bsscolor 61 (disabled) =0, read back 61 disable 1"). "off" here
+# brings that back for every radio at once; bss_color=off does for one.
 # (GT_BE98_BSS_COLOR: the offline test harness only)
-BSS_COLOR=${GT_BE98_BSS_COLOR:-off}
+BSS_COLOR=${GT_BE98_BSS_COLOR:-auto}
 # [open-wifi INV-T6] THE one switch of 802.11k/v (network kv=1). 1 (on): the
 # pinned driver passes the RRM / WNM action frames between the firmware and
 # hostapd (open-wifi bca_actframe.c, in the pin since RC16 b1572415) AND the OS
