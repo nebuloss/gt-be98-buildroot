@@ -2061,7 +2061,15 @@ rm -f "$T/slots"; gen "$T/bh2"; check "backhaul=6g psk2sae: accepted, SAE on 6 G
 	"$? $(has bcawl2-1 wpa_key_mgmt=SAE) $(has bcawl2-1 fils_discovery_max_interval=20) $(has bcawl2-1 unsol_bcast_probe_resp_interval=20)"
 { net 1 a sae password1 "5gl" 1; nl 'backhaul=5gl|ssid=mesh5|security=psk2sae|passphrase=password55|leaf=02:00:00:00:00:0a'; } > "$T/bh3"
 rm -f "$T/slots"; gen "$T/bh3"; check "backhaul=5gl psk2sae: WPA-PSK SAE, PMF optional" "0 yes yes" "$? $(has bcawl0-1 'wpa_key_mgmt=WPA-PSK SAE') $(has bcawl0-1 ieee80211w=1)"
-check "backhaul=5gl psk2sae: no sae_require_mfp (the leaf's join is as it was); the sae network beside it has it" "- 1" "$(mfpl bcawl0-1 bcawl0)"
+check "backhaul=5gl psk2sae: sae_require_mfp=1 once, as on the sae network beside it" "1 1" "$(mfpl bcawl0-1 bcawl0)"
+# the other end of that BSS is a leaf made by this generator: with an SAE AKM its station must offer PMF
+for s in sae psk2sae psk2; do
+	{ stab 5gl ssid=mesh5 security=$s passphrase=password55 repeater=multiap trunk=1; net 1 a sae password1 "2g" 10; } > "$T/bhl"
+	rm -f "$T/slots"; gen "$T/bhl"
+	case $s in sae) want="0 SAE 2" ;; psk2sae) want="0 WPA-PSK SAE 1" ;; *) want="0 WPA-PSK 0" ;; esac
+	check "a leaf with security=$s: what its station asks the root for (key_mgmt, ieee80211w)" "$want" \
+		"$? $(sed -n 's/^	key_mgmt=//p' "$T/o/sta-bcawl0.conf") $(sed -n 's/^	ieee80211w=//p' "$T/o/sta-bcawl0.conf")"
+done
 # alone on its radio, the backhaul is the anchor
 { net 1 a sae password1 "2g" 1; nl 'backhaul=5gl|ssid=mesh5|passphrase=password55|leaf=02:00:00:00:00:0a'; } > "$T/bh4"
 rm -f "$T/slots"; gen "$T/bh4"; check "backhaul alone on 5gl: the anchor bcawl0" "0 backhaul 5gl bcawl0 bcawl0" "$? $(grep '^backhaul ' "$T/o/plan" | cut -d' ' -f1-4)"
