@@ -89,7 +89,10 @@
 #  1400/1401 (1300-1302 = series.leds).
 # oe-rtbe86u-bridge-2026-12-08 eeb4053 (1bdf2a8 + 1402 completed): 5217041 + the RT-BE86U's LEDs (gpio-leds) and buttons (gpio-keys-polled) in
 #  rt-be86u-mlboot.dts and patch 1402 (series.rtbe86u): the RT-BE86U kernel series changed, linux-dirclean there.
-GT_BE98_OPEN_ETHERNET_VERSION = e3859208745fe405cd5b9f5699879c7220b14833
+# dleaf1a (TEST leaf image, defect D-LEAF-1): oe-dleaf1-2026-12-23 fece8cb8 = e3859208 (kauai18) + the lab-only diagnosis
+#  print (debugfs ddrmap, dmesg "ddrmap before/after") + two fix candidates behind lab-only load-time switches that are
+#  OFF by default (mcore_recycle, rdd_mpm_base). With both off the driver behaves as kauai18 plus the print.
+GT_BE98_OPEN_ETHERNET_VERSION = 4cf23f9438e3769c7d7367648d58f51d90922f35
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
