@@ -238,7 +238,11 @@
 # An SSID's isolate=1 isolates ITS BSS ports: the bridge goes into the
 # effective WIFI_ISOLATE when every SSID on it is isolated (one SSID per
 # network: as before), else its isolated SSIDs' BSS netdevs go into
-# WIFI_ISOLATE_BSS (l2.conf; gt-be98-netguard keeps both). A Linux bridge
+# WIFI_ISOLATE_BSS (l2.conf; gt-be98-netguard keeps both). An MLO network
+# (mld_ap=1) has its plain BSSes and its AP MLD mld<k>, ONE port for all its
+# links: isolate=1 holds for each of them (not for the hidden placeholder
+# BSSes gt-be98-mlo-<band>: isolated only with the whole bridge). The port of
+# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS. A Linux bridge
 # isolates PORT FROM PORT: an isolated BSS reaches the non-isolated members
 # of its network (the trunk VLAN, the jacks, the gateway address, a
 # non-isolated SSID's clients), never another isolated port.
@@ -253,7 +257,7 @@
 # sub-interfaces and deletes the ones no longer listed after the BSSes
 # using them stopped; only what this service created ($STATE/bridges,
 # $STATE/vlans) is ever deleted. Only bcawl* netdevs in the configs
-# (interface=, bss=). gt-be98-netguard allows exactly the listed
+# (interface=, bss=), and bss=mld<k>, an AP MLD's link. gt-be98-netguard allows exactly the listed
 # <trunk>.<vid> in their bridges and keeps the isolation flags.
 # Multicast (owner batch 1, 11-13): every brwifi bridge snoops IGMP/MLD
 # (multicast_snooping 1, the kernel default made explicit) and its BSS ports
@@ -505,18 +509,21 @@ vlan_prune() {
 	done
 }
 
-# isolate the Wi-Fi ports of the WIFI_ISOLATE bridges and the
-# WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header),
-# never the trunk VLAN
+# isolate the Wi-Fi ports (bcawl*, an AP MLD's mld<k>: the names of
+# gt-be98-netguard's rule 3) of the WIFI_ISOLATE bridges and the
+# WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header)
+# with their 4-address clients' ports <netdev>.sta<n> (matched by the
+# netdev, never listed: the guard reads no name with a dot), never the trunk
+# VLAN
 isolate_ports() {
 	local b p f
 	for b in $1; do
 		for p in "/sys/class/net/$b/brif"/*; do
 			[ -e "$p" ] || continue
 			p=${p##*/}
-			case "$p" in bcawl*) ;; *) continue ;; esac
+			case "$p" in bcawl*|mld[0-9]*) ;; *) continue ;; esac
 			f=off
-			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" $p "*) f=on ;; esac
+			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" ${p%%.sta[0-9]*} "*) f=on ;; esac
 			bridge link set dev "$p" isolated $f
 		done
 	done
@@ -773,7 +780,7 @@ br_prune() {
 	done
 }
 
-# a config may only name bcawl* netdevs and listed bridges
+# a config may only name bcawl* netdevs (bss= also mld<k>) and listed bridges
 conf_check() {
 	local c=$1 brs=$2 v
 	# shellcheck disable=SC2013 # netdev names: no whitespace
@@ -1522,10 +1529,12 @@ six_top() {
 # the network list -> $STATE/gen (configs + plan) and $STATE/slots; the
 # bridges/VLANs/isolation of its networks are added to WIFI_*
 # $1 = "again": the same list rendered once more with the stations'
-# frequencies (-U) that changed since; the bridges/VLANs are not re-read
+# frequencies (-U) that changed since; the plan alone is new: the bridges,
+# VLANs and isolation (WIFI_ISOLATE, WIFI_ISOLATE_BSS) stay those of the first
+# run, which l2.conf already holds (gt-be98-netguard)
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb sm
-	WIFI_ISOLATE_BSS=
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' mlds='' macs now='' up bp st sb sm
+	[ "${1:-}" = again ] || WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
 	[ -f "$n" ] || { eerror "WIFI_NETWORKS $n: missing"; return 1; }
@@ -1579,6 +1588,9 @@ gen_networks() {
 		# carry=, MESH G-B1): a bridge with no BSS, on bhs.<vid> like the others
 		carry)	case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$a"; net_opn="$net_opn $b" ;; esac
 			continue ;;
+		# mld <ifname> <address> <6g dev> <5gh dev> <network> [<2g dev>]: whose
+		# AP MLD it is (its bss lines name its link network, 100001 ...)
+		mld)	d=${d#* }; mlds="$mlds $a:${d%% *}"; continue ;;
 		routed) WIFI_ROUTED="${WIFI_ROUTED:-} $b=$c" ;;
 		# repeated <id> <bridge> <isolate>: the isolate flag is the 4th field
 		repeated) WIFI_REPEATED="${WIFI_REPEATED:-} $b"; [ "$c" = 1 ] && net_iso="$net_iso $b"; continue ;;
@@ -1595,6 +1607,11 @@ gen_networks() {
 		while read -r t a b c d _ _ e _; do
 			[ "$t" = bss ] || continue
 			case " $mixed " in *" $e "*) ;; *) continue ;; esac
+			# an AP MLD: one bss line per link, one port
+			case "$mlds" in *" $b:"*)
+				case " $iso_bss " in *" $b "*) continue ;; esac
+				d=${mlds#*" $b:"}; d=${d%% *} ;;
+			esac
 			case " $iso_ids " in *" $d "*) iso_bss="$iso_bss $b" ;; esac
 		done < "$STATE/gen/plan"
 	fi
@@ -2862,7 +2879,8 @@ status() {
 			ports=
 			for p in "/sys/class/net/$i/brif"/*; do
 				[ -e "$p" ] || continue
-				case " $isb " in *" ${p##*/} "*) ports="$ports${p##*/}(isolated) " ;; *) ports="$ports${p##*/} " ;; esac
+				p=${p##*/}
+				case " $isb " in *" ${p%%.sta[0-9]*} "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
 			done
 			einfo "bridge $i: ports $ports$(case " $iso " in *" $i "*) echo "(Wi-Fi ports isolated)" ;; esac)"
 		else

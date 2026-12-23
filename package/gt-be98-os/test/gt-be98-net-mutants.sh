@@ -51,7 +51,7 @@ mutant "wifi: a shared bridge listed twice" init.d/gt-be98-wifi 's/net)\tcase " 
 mutant "wifi: a mixed bridge isolated whole" init.d/gt-be98-wifi 's/case " \$net_opn " in \*" \$b "\*) mixed="\$mixed \$b" ;; \*) net_iso=/case " $net_opn " in *" nothing "*) mixed="$mixed $b" ;; *) net_iso=/' gt-be98-wifi-service-test.sh
 mutant "wifi: no -L to the generator" init.d/gt-be98-wifi 's/-L "\$NETWORKS_FILE" \$cc -S/$cc -S/' gt-be98-wifi-service-test.sh
 # gt-be98-netguard: rule 3 per BSS
-mutant "netguard: WIFI_ISOLATE_BSS ignored" sbin/gt-be98-netguard 's/case " \${ISOLATE_BSS:-} " in \*" \$i "\*) f=1 ;; esac ;; esac/;; esac/' gt-be98-netguard-test.sh
+mutant "netguard: WIFI_ISOLATE_BSS ignored" sbin/gt-be98-netguard 's/case " \${ISOLATE_BSS:-} " in \*" \${i%%.sta\[0-9\]\*} "\*) f=1 ;; esac ;; esac/;; esac/' gt-be98-netguard-test.sh
 # gt-be98-lan: the network's own bridge first
 mutant "lan: the SSID's bridge before the network's" init.d/gt-be98-lan 's/^lan_net_list() { lan_nets_file; lan_net_wifi; }$/lan_net_list() { lan_net_wifi; lan_nets_file; }/' gt-be98-lan-test.sh
 # gt-be98-gw: the networks' bridges before the addresses
