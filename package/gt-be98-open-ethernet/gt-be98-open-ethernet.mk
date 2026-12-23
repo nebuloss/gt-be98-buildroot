@@ -86,9 +86,11 @@
 # dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
 #  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
 # oe-rc17.4-int-2026-12-17 510ea8c2 (int lane, RC17.4): RC17.3 7337cdef + patch-header scrub (neutral author; image unchanged)
-# offload-dor 2026-12-22 (D0 BENCH image only, not a release pin): oe-offload-dor-2026-12-22 266c2a0f = 510ea8c2 + the DoR merge
-#  (kernel patches 0908/0909 in series.pcie, 0990 in the bench-only series.dor-bench, D1/D2 bench code in the Runner module).
-GT_BE98_OPEN_ETHERNET_VERSION = 266c2a0f75b1195632cdf2617dad75b948e28ef3
+# offload-dor 2026-12-23 (DoR BENCH image only, not a release pin): oe-offload-dor-2026-12-22 997ad15b = 510ea8c2 + the DoR merge
+#  (kernel patches 0908/0909 in series.pcie, 0990 in the bench-only series.dor-bench, D1/D2 bench code in the Runner module), the
+#  review fixes of D1/D2, and one change that is NOT bench-only: the DQM's token address and buffer base are set before the first
+#  queue enable. Bench variant of the module: board/gt-be98-mainline/README.md, "DoR bench image".
+GT_BE98_OPEN_ETHERNET_VERSION = 997ad15bab1eda4de30ea05137fbfce30aaee4f0
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

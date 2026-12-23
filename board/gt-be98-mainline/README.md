@@ -88,8 +88,34 @@ before building anything else in that output directory.
   a no-map 4 KB scratch page at 0x7f000000 and an extra inbound PCIe window
   on core 2 (the 2.4 GHz radio) mapping PCIe 0x82800000, the Runner core-0
   wakeup register, onto it. Arm RUNNER-DOR-D0: a radio soft doorbell shows
-  up at offset 4 of the page (`devmem 0x7f000004 32`) instead of waking a
-  Runner thread.
+  up at offset 4 of the page (`w1` in `bca/dom2/ring_softdb` of the bench
+  Wi-Fi module) instead of waking a Runner thread.
+
+### DoR bench image
+
+One lab image for the DoR phases D0, D1 and D2: the bench kernel series plus
+the bench variants of both driver modules. No option of its own; three lines
+in `$OUT/local.mk` before the first build of a fresh `$OUT`:
+
+```make
+GT_BE98_OPEN_ETHERNET_SERIES_EXTRA = series.dor-bench
+GT_BE98_OPEN_ETHERNET_MODULE_MAKE_OPTS = RUNNER_LAB=y RUNNER_BENCH=y
+GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS = BCA_BENCH_CFLAGS=-DBCA_BENCH_PARAMS
+```
+
+`<PKG>_MODULE_MAKE_OPTS` is Buildroot's own variable for a kernel-module
+package. The third line is what `BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH=y` sets
+(the driver's `make bench`), for both Wi-Fi modules of an MLO image. Without
+these lines the branch builds the shipped variants.
+
+Check the result, not the lines: `modinfo -p` of the Runner module lists
+`fc_greesp`, that of each Wi-Fi module `rxpost_cwi32`, and the build log says
+56 kernel patches. `/etc/gt-be98-release` names the pins, not the variant.
+Never use such an `$OUT` for another image.
+
+Everything is off after the boot: D0 = a write to `bca/dom2/ring_softdb`,
+D1 = a write to `bcm4916-runner/dhd_tables`, D2 = a write to
+`bca/dom<0|1|3>/dor_attach` with the Runner loaded with `ddr_win_zero=1`.
 
 ### Kernel config
 

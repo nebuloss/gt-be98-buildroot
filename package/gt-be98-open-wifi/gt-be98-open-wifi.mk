@@ -115,7 +115,9 @@
 #  4.19-only cqm_config guard dropped every CQM RSSI notify on v7.2, so a station's bgscan never saw a signal edge)
 # ow-rc17.5-cand-2026-12-18 42dbca66 (int lane, RC17.5 candidate b): 208fd269 + CQM-INIT-EDGE (80701868 cherry-picked: report
 #  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
-GT_BE98_OPEN_WIFI_VERSION = 42dbca66c7682c63cbeadebf4509716f55db2d56
+# offload-dor 2026-12-23 (DoR BENCH image only, not a release pin): ow-offload-dor-2026-12-22 37302173 = 42dbca66 + the DoR merge
+#  (D0 debugfs hook, D2 dor_attach) + the review fixes; inert in a shipped build. Bench variant: board/gt-be98-mainline/README.md, "DoR bench image".
+GT_BE98_OPEN_WIFI_VERSION = 37302173d97d214de69aba7df97e59c4c9290db0
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
