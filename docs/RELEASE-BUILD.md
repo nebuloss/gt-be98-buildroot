@@ -63,6 +63,7 @@ keys is set, or when `OUT` is under `/home` or contains the user name:
 | `WEBUI_PASSWORD`, `WEBUI_PASSWORD_HASH` | the hash baked into `/etc/webui/auth.conf` | must be empty: first-login setup token (below) |
 | `ROOTFS_URL` | HTTP rootfs fallback in the initramfs | must be empty (see "What a release loses") |
 | `SYSLOG_REMOTE`, `NETCONSOLE`, `RNR0_FALLBACK`, `USB_FALLBACK` | lab log hosts and static lab addresses | must be empty; the owner can set them on the box (`/etc/conf.d/gt-be98-netconsole`, ...) |
+| `PRIVATE_OVERLAY` | an owner's own files for his own unit (`package/gt-be98-os/apply-private-overlay.sh`) | must be empty, and `OUT` must never have held one: the build also fails when the target directory or the rootfs carries the marker `/etc/gt-be98-private-overlay` |
 | `SSH_AUTHORIZED_KEYS` | the lab keys | the recipient's public keys; only `type base64` is kept (comment and options dropped) |
 
 The same refusals run again inside the build (`apply-local-conf.sh`,
@@ -82,7 +83,7 @@ sh board/gt-be98-mainline/release-check.sh -f ~/.config/gt-be98-os/lab-patterns 
 
 Exit 0 and `release-check: PASS`, or no hand-over. The built-in checks need
 no input (host keys, private keys, password hashes, remote log/netconsole/
-static fallback, key comments, the release marker, `ROOTFS_URL`, `/home/<x>/`
+static fallback, key comments, the release marker, a private overlay, `ROOTFS_URL`, `/home/<x>/`
 paths). The lab values are given **at run time only**, in a file that is
 never committed (one per line: `ip:ADDR` whole IPv4 address, `fixed:STRING`,
 `user:NAME`, `re:ERE`; `#` comments): the lab addresses of the lab harness,

@@ -103,6 +103,12 @@ esac
 # initramfs then boots a GTBE98-ROOT USB partition or slot 1's vol 4 only)
 [ "$RELEASE_MODE" = no ] || [ -z "$ROOTFS_URL" ] ||
 	die "RELEASE=1: ROOTFS_URL must be empty (it is written into the initramfs)"
+# nor an owner's private files (package/gt-be98-os/apply-private-overlay.sh),
+# whatever put them into the target directory
+PRIVATE=no
+[ ! -e "$TARGET_DIR/etc/gt-be98-private-overlay" ] || PRIVATE=yes
+[ "$RELEASE_MODE" = no ] || [ "$PRIVATE" = no ] ||
+	die "RELEASE=1: the rootfs carries a private overlay (/etc/gt-be98-private-overlay)"
 [ "$IMAGE" = netroot ] && [ -z "$ROOTFS_URL" ] && [ "$NAND" = off ] &&
 	echo "post-image: WARNING: IMAGE=netroot without ROOTFS_URL and NAND=off: only a GTBE98-ROOT USB root can boot"
 
@@ -413,6 +419,7 @@ sha() { sha256sum "$1" | cut -d' ' -f1; }
 	echo "stock bootfs sha256: $(sha "$STOCK_BOOTFS")"
 	echo "boot: RESCUE=$RESCUE WDT_MAX=$WDT_MAX ROOTFS_URL=${ROOTFS_URL:-<none>} NAND=$NAND"
 	echo "release mode: $RELEASE_MODE"
+	[ "$PRIVATE" = no ] || echo "private overlay: yes, never publish this image or a kit made from it"
 	echo "build id (DT): $BUILD_ID"
 	echo "cmdline: $CMDLINE"
 } > "$B/ml-bootfs.info"

@@ -132,6 +132,10 @@ define GT_BE98_OS_FINALIZE
 	  echo "release-mode $(if $(BR2_PACKAGE_GT_BE98_OS_RELEASE),yes,no)"; \
 	  $(if $(BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U),echo "board $(GT_BE98_OS_BOARD)";) \
 	} > $(TARGET_DIR)/etc/gt-be98-release
+	# last: an owner's own files (none without PRIVATE_OVERLAY; refused in a release)
+	GT_BE98_LOCAL_CONF="$(GT_BE98_OS_LOCAL_CONF)" TARGET_DIR="$(TARGET_DIR)" BUILD_DIR="$(BUILD_DIR)" \
+		GT_BE98_RELEASE="$(BR2_PACKAGE_GT_BE98_OS_RELEASE)" \
+		$(BR2_EXTERNAL_GT_BE98_PATH)/package/gt-be98-os/apply-private-overlay.sh
 endef
 GT_BE98_OS_TARGET_FINALIZE_HOOKS += GT_BE98_OS_FINALIZE
 

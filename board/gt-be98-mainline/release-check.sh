@@ -19,6 +19,9 @@
 #             dhcpcd fallback address
 #   AKCOMMENT an authorized_keys line with a comment (user@host)
 #   RELMODE   /etc/gt-be98-release does not say "release-mode yes"
+#   PRIVATE   the marker of a private overlay (/etc/gt-be98-private-overlay,
+#             package/gt-be98-os/apply-private-overlay.sh) in the rootfs, or its
+#             line in ml-bootfs.info: an owner's own files, never in a release
 #   ROOTFSURL a non-empty ROOTFS_URL in rescue/ml-defaults (the initramfs
 #             copy) or ml-bootfs.info (images directory only)
 #   HOMEPATH  a build-host home path (/home/<name>/) in any file
@@ -147,6 +150,12 @@ check_root() {	# rootfs dir
 		fail "RELMODE /etc/gt-be98-release does not say \"release-mode yes\" (not a RELEASE=1 build)"
 	fi
 
+	if [ -e "$R/etc/gt-be98-private-overlay" ] || [ -L "$R/etc/gt-be98-private-overlay" ]; then
+		fail "PRIVATE the image carries a private overlay (/etc/gt-be98-private-overlay)"
+	else
+		note "PRIVATE no private overlay"
+	fi
+
 	# a path that starts at /home (not e.g. the stock /tmp/home/root)
 	x=$(grep -rlaE -e '(^|[^A-Za-z0-9._/-])/home/[A-Za-z0-9._-]+/' "$R" 2>/dev/null | rel)
 	[ -z "$x" ] && note "HOMEPATH no /home/<name>/ path" || fail "HOMEPATH build-host home path in: $x"
@@ -169,6 +178,9 @@ check_extras() {	# images dir
 	fi
 	x=$(echo $x)
 	[ -z "$x" ] && note "ROOTFSURL no ROOTFS_URL" || fail "ROOTFSURL ROOTFS_URL set in: $x"
+	if [ -f "$d/ml-bootfs.info" ] && grep -q '^private overlay:' "$d/ml-bootfs.info"; then
+		fail "PRIVATE ml-bootfs.info says the image was built with a private overlay"
+	fi
 	if [ -f "$d/ml-bootfs.info" ]; then
 		x=$(sed -n 's/^board: \([A-Za-z0-9-]*\).*/\1/p' "$d/ml-bootfs.info" | head -n 1)
 		if [ "${x:-GT-BE98}" = "${RBOARD:-GT-BE98}" ]; then
@@ -299,6 +311,9 @@ selftest() {
 	plant fallback; printf 'profile fb\nstatic ip_address=192.0.2.9/24\n' >> "$D/etc/dhcpcd.conf"; expect fallback 1 REMOTE "$D"
 	plant akcomment; echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIother bob@box' >> "$D/etc/ssh/authorized_keys/root"; expect akcomment 1 AKCOMMENT "$D"
 	plant relmode; echo 'release-mode no' > "$D/etc/gt-be98-release"; expect relmode 1 RELMODE "$D"
+	plant private; echo x > "$D/etc/gt-be98-private-overlay"; expect private-overlay 1 PRIVATE "$D"
+	plant private-link; ln -s /nonexistent "$D/etc/gt-be98-private-overlay"; expect private-overlay-dangling 1 PRIVATE "$D"
+	plant private-near; echo 'see etc/gt-be98-private-overlay' > "$D/etc/notes4"; expect private-overlay-named-only 0 '' "$D"
 	plant homepath; printf '\000/home/bob/src/x.c\000' > "$D/usr/bin/tool2"; expect homepath 1 HOMEPATH "$D"
 	plant labip; printf '\000\001server=203.0.113.9\000' > "$D/usr/bin/tool3"; expect lab-ip-regex 1 PATTERN "$D"
 	plant labfixed; echo 'url http://labhost.example/x' > "$D/etc/notes2"; expect lab-fixed-string 1 PATTERN "$D"
@@ -319,6 +334,9 @@ selftest() {
 		printf 'WDT_MAX=600\nRESCUE=0\nROOTFS_URL=\n' > "$I/rescue/ml-defaults"
 		printf 'cmdline ip=203.0.113.4\n' >> "$I/ml-bootfs.info"
 		expect images-pattern-extras 1 PATTERN "$I"
+		echo 'boot: RESCUE=0 WDT_MAX=600 ROOTFS_URL=<none> NAND=rw-jffs' > "$I/ml-bootfs.info"
+		echo 'private overlay: yes, never publish this image or a kit made from it' >> "$I/ml-bootfs.info"
+		expect images-private-overlay 1 PRIVATE "$I"
 		echo 'boot: RESCUE=0 WDT_MAX=600 ROOTFS_URL=<none> NAND=rw-jffs' > "$I/ml-bootfs.info"
 		echo 'board: RT-BE86U (rt-be86u.dts, MPM 0x0)' >> "$I/ml-bootfs.info"
 		expect images-board-mismatch 1 BOARD "$I"

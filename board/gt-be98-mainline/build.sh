@@ -67,7 +67,7 @@ if [ "$RELEASE" = 1 ]; then
 	# fail early (apply-local-conf.sh and post-image.sh check again)
 	bad=
 	for k in SSH_HOSTKEY_DIR WEBUI_PASSWORD WEBUI_PASSWORD_HASH ROOTFS_URL SYSLOG_REMOTE \
-		NETCONSOLE RNR0_FALLBACK USB_FALLBACK BRIDGE_SSID BRIDGE_PASSPHRASE LAB_OVERLAY; do
+		NETCONSOLE RNR0_FALLBACK USB_FALLBACK BRIDGE_SSID BRIDGE_PASSPHRASE LAB_OVERLAY PRIVATE_OVERLAY; do
 		eval "v=\${$k:-}"
 		[ -z "$v" ] || bad="$bad $k"
 	done
@@ -79,6 +79,9 @@ if [ "$RELEASE" = 1 ]; then
 	case "$o/" in
 	/home/*|*"/$u/"*) echo "RELEASE=1: OUT=$o is under /home or carries the user name; build a release in a neutral directory (e.g. /srv/gt-be98-release, docs/RELEASE-BUILD.md)"; exit 1 ;;
 	esac
+	# an output directory that once held a private overlay never makes a release
+	[ ! -e "$OUT/target/etc/gt-be98-private-overlay" ] ||
+		{ echo "RELEASE=1: OUT=$OUT was built with a private overlay (package/gt-be98-os/apply-private-overlay.sh); use a new output directory"; exit 1; }
 	echo "build.sh: RELEASE=1 (no host keys, no web UI password, no lab addresses) -> $OUT" >&2
 fi
 

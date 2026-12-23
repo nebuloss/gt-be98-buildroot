@@ -113,3 +113,9 @@ BRIDGE_PASSPHRASE=
 # kept). E.g. a unit's networks, port profiles and bridge station block.
 # Applied before BRIDGE_*. Refused in a release.
 LAB_OVERLAY=
+# An owner's own files for his own unit, never in a repository or a release: a
+# directory (mode 0700, outside every git work tree) whose root/ is ADDED to the
+# rootfs. The image gets the marker /etc/gt-be98-private-overlay and must never
+# be published; a RELEASE=1 build fails with this key set, and in an output
+# directory that once held such files. package/gt-be98-os/apply-private-overlay.sh
+PRIVATE_OVERLAY=
