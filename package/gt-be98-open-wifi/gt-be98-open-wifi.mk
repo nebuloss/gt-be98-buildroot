@@ -117,7 +117,9 @@
 #  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
 # br-mlo-legacy-fix 2026-12-22 084d09be (42dbca66 RC17.5 + MLO-LEGACY-AUTH: a non-ML auth on an AAP link is answered on that link)
 # br-mlo-legacy-fix 2026-12-22 65e6427a (+ MLO-LEGACY-AUTH-2: an AAP-raised auth without event 91 stays on its link)
-GT_BE98_OPEN_WIFI_VERSION = 65e6427ab27d945f09fece54cb66ac728aa69fbe
+# br-feat-mlo 2026-12-23 03fe6269 (+ MLO-FIRST-ASSOC-KICK: event 91 pairs with its event 3 by station and raising link, a station
+#  record that is neither authenticated nor associated moves nothing; + MLO-AAP-OWN-ML: three witness lines, no route changed)
+GT_BE98_OPEN_WIFI_VERSION = 03fe6269cb4a488213af43cee49438e065aed629
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
