@@ -548,6 +548,60 @@ check "open-owe on 2.4 GHz (open), SAE, WPA2: no disable_pmksa_caching" "" \
 check "the single-BSS config of an OWE BSS carries it too" 1 "$(grep -c '^disable_pmksa_caching=1$' "$T/o/bss-$(ifo 1 bcawl2).conf")"
 conf_ok "owe pmksa"
 
+# ---- 10b2b. security=owe-transition [OWE-TM]: the open BSS and its hidden OWE BSS on 2.4/5 GHz ----
+owetm() { printf 'network=%s\nssid=%s\nsecurity=owe-transition\nbands=%s\nvlan=%s\n' "$1" "$2" "$3" "$4"; }
+val() { sed -n "s/^$2=//p" "$T/o/sec-$1"; }
+{ net 1 h psk2 password1 "2g 5gl" 1
+  owetm 3 guest "2g 5gl 6g" 3; printf 'isolate=1\nmax_clients=20\nrate_down=5000\ndtim_period=3\n'; } > "$T/tm"
+rm -f "$T/slots"; gen "$T/tm"; check "owe-transition: accepted, no warning" "0 " "$? $(cat "$T/err")"
+check "owe-transition: an open and an OWE BSS on 2g and 5gl, one BSS on 6g (network 3 = its OWE)" \
+	"bcawl3-1 3|bcawl3-2 200003|bcawl0-1 3|bcawl0-2 200003|bcawl2 3|" \
+	"$(awk '$1 == "bss" && $5 != 1 { printf "%s %s|", $3, $5 }' "$T/o/plan")"
+bssid_rules "owe-transition"
+for d in bcawl3 bcawl0; do
+	o=$(ifo 3 $d) h=$(ifo 200003 $d)
+	check "owe-transition $d: the open BSS is open, visible, and names the OWE BSS (address, SSID guest_owe)" \
+		"yes no $(bssid_of "$h") 67756573745f6f7765" "$(has "$o" wpa=0) $(has "$o" ignore_broadcast_ssid=1) $(val "$o" owe_transition_bssid) $(val "$o" owe_transition_ssid)"
+	check "owe-transition $d: the OWE BSS is hidden, PMF required, no PMKSA caching, and names the open BSS (address, SSID guest)" \
+		"yes yes yes yes $(bssid_of "$o") 6775657374" "$(has "$h" ignore_broadcast_ssid=1) $(has "$h" wpa_key_mgmt=OWE) $(has "$h" ieee80211w=2) $(has "$h" disable_pmksa_caching=1) $(val "$h" owe_transition_bssid) $(val "$h" owe_transition_ssid)"
+	check "owe-transition $d: the OWE BSS has the settings of the network" "yes yes yes yes" \
+		"$(has "$h" ssid=guest_owe) $(has "$h" ap_isolate=1) $(has "$h" max_num_sta=20) $(has "$h" dtim_period=3)"
+	check "owe-transition $d: the rate limit is on both BSSes" "5000|5000|" \
+		"$(awk -v o="$o" -v h="$h" '$1 == "rate" && ($2 == o || $2 == h) { printf "%s|", $3 }' "$T/o/plan")"
+done
+check "owe-transition 6g: OWE with its own SSID, visible, no transition element" "yes yes no 0" \
+	"$(has bcawl2 wpa_key_mgmt=OWE) $(has bcawl2 ssid=guest) $(has bcawl2 ignore_broadcast_ssid=1) $(grep -c '^owe_transition' "$T/o/sec-bcawl2")"
+check "owe-transition: both SSIDs on the bridge of the network, isolated" "net 1 brwifi1 1 0|net 3 brwifi3 3 1|net 200003 brwifi3 3 1|" "$(sh_net)"
+conf_ok "owe-transition"
+# the pair is sticky, and a rename of the network changes the element of the OWE BSS
+cp "$T/o/plan" "$T/tmp1"; gen "$T/tm"
+check "owe-transition: the same list again, the same plan" "" "$(diff "$T/tmp1" "$T/o/plan")"
+sed 's/^ssid=guest$/ssid=visitors/' "$T/tm" > "$T/tm2"; gen "$T/tm2"
+check "owe-transition: a rename reaches the element of the peer, and its checksum" "76697369746f7273 1" \
+	"$(val "$(ifo 200003 bcawl3)" owe_transition_ssid) $(awk -v h="$(ifo 200003 bcawl3)" 'NR == FNR { if ($1 == "bss" && $3 == h) c = $10; next } $1 == "bss" && $3 == h { print (c != $10) }' "$T/tmp1" "$T/o/plan")"
+# 6 GHz only, a long SSID, a taken name
+rm -f "$T/slots"; owetm 4 g6 6g 4 > "$T/tm"; gen "$T/tm"
+check "owe-transition on 6 GHz only: one OWE BSS, warned" "0 1 yes 1" "$? $(grep -c '^bss ' "$T/o/plan") $(has bcawl2 wpa_key_mgmt=OWE) $(grep -c 'rendered as OWE' "$T/err")"
+rm -f "$T/slots"; owetm 4 a2345678901234567890123456789 2g 4 > "$T/tm"; gen "$T/tm"
+check "owe-transition with a 29-byte SSID: the hashed name (8 bytes)" "0 1" "$? $(sed -n 's/^ssid=//p' "$T/o/sec-$(ifo 200004 bcawl3)" | grep -cE '^owe-[0-9a-f]{4}$')"
+rm -f "$T/slots"; { owetm 4 g 2g 4; net 5 g_owe psk2 password5 2g 5; } > "$T/tm"; gen "$T/tm"
+check "owe-transition: g_owe is a network of the list: the hashed name" "0 1" "$? $(sed -n 's/^ssid=//p' "$T/o/sec-$(ifo 200004 bcawl3)" | grep -cE '^owe-[0-9a-f]{4}$')"
+# scheduled off: the pair leaves and returns together with the same sections; one sched line
+rm -f "$T/slots"; { owetm 6 s 2g 6; printf 'schedule=daily@08:00-22:00\n'; net 7 t psk2 password7 2g 7; } > "$T/tm"
+gen "$T/tm" -T "1 12:00"; cp "$T/o/sec-bcawl3" "$T/tms"; grep '^bss ' "$T/o/plan" > "$T/tmp1"
+gen "$T/tm" -T "1 23:00"
+check "owe-transition off, its open BSS the anchor: parked, its section unchanged (the radio is not restarted)" "park 2g bcawl3 bcawl3 6|net 6 off|0" \
+	"$(grep '^park ' "$T/o/plan")|$(cat "$T/o/sched")|$(cmp -s "$T/tms" "$T/o/sec-bcawl3"; echo $?)"
+check "owe-transition off: the OWE BSS is not rendered" "" "$(ifo 200006 bcawl3)"
+gen "$T/tm" -T "2 12:00"; check "owe-transition on again: the same BSSes" "" "$(grep '^bss ' "$T/o/plan" | diff "$T/tmp1" -)"
+# refused
+rm -f "$T/slots"; { owetm 8 g 2g 8; printf 'hidden=1\n'; } > "$T/tm"; gen "$T/tm"; check "owe-transition with hidden=1: refused, named" "1 1" "$? $(grep -c 'hidden=1 refused with security owe-transition' "$T/err")"
+{ owetm 8 g 2g 8; printf 'passphrase=password8\n'; } > "$T/tm"; gen "$T/tm"; check "owe-transition with a passphrase: refused, named" "1 1" "$? $(grep -c 'security owe-transition takes no passphrase' "$T/err")"
+{ net 1 a psk2 password1 2g 1; net 2 b psk2 password2 2g 2; net 3 c psk2 password3 2g 3; owetm 4 g 2g 4; } > "$T/tm"
+rm -f "$T/slots"; gen "$T/tm" -C 4; check "owe-transition as the 4th network of a 4-BSS radio: refused, says it counts twice" "1 1" "$? $(grep -c 'counts twice here' "$T/err")"
+rm -f "$T/slots"; gen "$T/tm" -C 5; check "... and accepted at 5" 0 $?
+rm -f "$T/slots"
+
 # ---- 10b3. DFS channels need the country (IEEE 802.11h); soak 1102-1259:
 # 5gh ch100 without a country never started ----
 { printf 'radio=5gh\nchannel=100\nwidth=20\n'; net 1 a sae password1 "5gl 5gh" 1; } > "$T/d0"
@@ -1240,7 +1294,7 @@ check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T
 check "-F: feature spr 1 (HE spatial reuse, TWT-SR)" "feature spr 1" "$(grep '^feature spr ' "$T/feat")"
 check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"
-check "-F: the security list is the one the checks take" "open owe open-owe psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192" \
+check "-F: the security list is the one the checks take" "open owe open-owe owe-transition psk2 psk2sae sae sae-ext sae-ext-only wpa2-eap wpa3-eap wpa2-wpa3-eap wpa3-eap-192" \
 	"$(sed -n 's/^security //p' "$T/feat")"
 # the manifest both ways: every band x width the generator accepts on the
 # band's default channel is listed by -F, and nothing else
