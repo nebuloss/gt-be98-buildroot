@@ -911,6 +911,14 @@ conf_ok "no_pri_sec_switch beside ACS"
 { printf 'country=DE\nradio=5gh\nchannel=auto\nwidth=80\n'; printf 'station=5gh\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 5gh 1; } > "$T/np"
 rm -f "$T/slots"; gen "$T/np" -c -U "5gh=5620"
 check "station radio + auto (uplink 124): fixed to the uplink, so written" "0 channel=124 1" "$? $(grep '^channel=' "$T/o/hdr-bcawl1") $(nps bcawl1)"
+# reacs= (gt-be98-rfscan's later moves of a channel=auto radio): only 0 is written, only with auto
+{ printf 'country=DE\nradio=2g\nchannel=auto\nreacs=0\nradio=5gl\nchannel=auto\nreacs=1\nradio=5gh\nchannel=100\nwidth=80\nreacs=0\n'; net 1 a sae password1 "2g 5gl 5gh" 1; } > "$T/ra"
+rm -f "$T/slots"; gen "$T/ra" -c
+check "reacs=0 with channel=auto: the comment line; reacs=1 and a fixed channel: none" "0 1 0 0" \
+	"$? $(grep -c '^#reacs=0$' "$T/o/hdr-bcawl3") $(grep -c 'reacs' "$T/o/hdr-bcawl0") $(grep -c 'reacs' "$T/o/hdr-bcawl1")"
+conf_ok "reacs"
+sed 's/^reacs=0/reacs=2/' "$T/ra" > "$T/ra2"; rm -f "$T/slots"; gen "$T/ra2" -c; check "reacs=2: refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
+check "-F: feature reacs 1" "feature reacs 1" "$($SH "$G" -F | grep '^feature reacs ')"
 check "-F: feature acs 1, acs 2g 5gl 5gh" "feature acs 1|acs 2g 5gl 5gh" "$($SH "$G" -F | grep -E '^(feature acs|acs) ' | tr '\n' '|' | sed 's/|$//')"
 
 # ---- 10b4. 6 GHz secondaries = the anchor's nontransmitted BSSIDs (soak

@@ -1,0 +1,271 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] DFS: the background chain follows every switch, and a radar
+ on the home is the home's
+
+The background chain was looked after only by the switches dfs.c makes
+itself. With enable_background_radar=1:
+ - CHAN_SWITCH (a user, or the background ACS) onto the channel the chain was
+   keeping ready left the chain on it. A radar there was then taken for one on
+   the background chain ("just select a new channel for monitoring") and the
+   AP stayed on the radar channel.
+ - the way back (0005) still named the block from before the user's switch, so
+   the next background CAC took the AP away from the channel just chosen.
+ - after a disable + enable (hostapd's own fallback after a failed switch, a
+   restart by 0020) `channel` was still set, so the chain, which is started
+   only from -1, never ran again.
+ - a standby CAC the driver ended without a radar (it gives way to a switch, or
+   a radar on the home ended it) was not asked for again when the first new
+   try was refused; only the way back was retried.
+Now: a radar on our own channels makes the AP leave, whatever the chain is on;
+when a switch is over the standby is picked again if it overlaps the home or
+the chain is off, and the channel somebody chose becomes the one to come back
+to (a move the driver made by itself keeps the way back); the chain is reset
+when the AP is taken down; every CAC ended without a radar is retried
+(30 s, at most 20 times).
+
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (C1..C4); 0005's and
+0010's tests are unchanged.
+---
+diff --git a/src/ap/dfs.c b/src/ap/dfs.c
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1133,6 +1133,7 @@ static int hostapd_dfs_request_channel_s
+ 		hostapd_disable_iface(iface);
+ 		return err;
+ 	}
++	iface->radar_background.dfs_switch = 1;
+ 
+ 	for (i = 0; i < iface->num_bss; i++) {
+ 		err = hostapd_switch_channel(iface->bss[i], &csa_settings);
+@@ -1365,15 +1366,92 @@ static void hostapd_dfs_background_retry
+ 	if (!iface->conf || iface->state != HAPD_IFACE_ENABLED ||
+ 	    iface->radar_background.channel != -1)
+ 		return;
+-	wpa_printf(MSG_INFO, "DFS: way back retry %u/%u",
++	wpa_printf(MSG_INFO, "DFS: background chain retry %u/%u",
+ 		   iface->radar_background.upgrade_retries, DFS_BG_RETRY_MAX);
+ 	hostapd_dfs_update_background_chain(iface);
+ }
+ 
+ 
++/*
++ * gt-be98 0021: called whenever the AP is taken down (it was called only when
++ * the interface goes for good). The chain belongs to the running AP: the kernel
++ * ends its CAC with the AP, and a channel it had cleared may be back to "usable"
++ * by the next start. Kept across a disable + enable, `channel` stayed set, so the
++ * restarted AP never got a background chain again (it is started only when
++ * channel == -1). The configured block (cfg_*) stays: it is the way back.
++ */
+ void hostapd_dfs_background_deinit(struct hostapd_iface *iface)
+ {
+ 	eloop_cancel_timeout(hostapd_dfs_background_retry, iface, ELOOP_ALL_CTX);
++	iface->radar_background.channel = -1;
++	iface->radar_background.freq = 0;
++	iface->radar_background.temp_ch = 0;
++	iface->radar_background.cac_started = 0;
++	iface->radar_background.upgrade = 0;
++	iface->radar_background.widen = 0;
++	iface->radar_background.dfs_switch = 0;
++}
++
++
++/* gt-be98 0021: the background chain's block overlaps the main chain's */
++static bool dfs_background_overlaps_home(struct hostapd_iface *iface)
++{
++	int hlo, hhi, lo, hi;
++
++	dfs_block_range(iface->freq, iface->conf->secondary_channel,
++			hostapd_get_oper_chwidth(iface->conf),
++			hostapd_get_oper_centr_freq_seg0_idx(iface->conf),
++			&hlo, &hhi);
++	dfs_block_range(iface->radar_background.freq,
++			iface->radar_background.secondary_channel,
++			iface->radar_background.oper_chwidth,
++			iface->radar_background.centr_freq_seg0_idx, &lo, &hi);
++	return lo < hhi && hlo < hi;
++}
++
++
++/*
++ * gt-be98 0021: a channel switch of this AP is over (hostapd_event_ch_switch()).
++ * `asked`: hostapd asked for it and it was made. The chain was looked after only
++ * by the switches dfs.c makes itself. After any other one (CHAN_SWITCH from a user
++ * or the background ACS, a move the driver reports):
++ *  - the standby could BE the new home: a radar there was then taken for one on
++ *    the background chain, and the AP stayed on the radar channel;
++ *  - the "way back" still named the old block, so the next background CAC took the
++ *    AP away from the channel the user had just chosen.
++ * Now the channel somebody chose is the configured one (a move the driver made by
++ * itself is not a choice: the way back stays), and a standby that overlaps the
++ * home, or a chain that is off, is picked again. A CAC that runs is left to the
++ * driver, which ends it when it overlaps the home: its end picks again.
++ */
++void hostapd_dfs_switch_done(struct hostapd_iface *iface, bool asked)
++{
++	bool own = iface->radar_background.dfs_switch;
++
++	iface->radar_background.dfs_switch = 0;
++	if (!dfs_use_radar_background(iface) || !iface->current_mode ||
++	    iface->current_mode->mode != HOSTAPD_MODE_IEEE80211A ||
++	    iface->state != HAPD_IFACE_ENABLED)
++		return;
++
++	if (asked && !own) {
++		iface->radar_background.cfg_chwidth_set = 0;
++		dfs_note_cfg_chwidth(iface);
++		iface->radar_background.temp_ch = 0;
++		iface->radar_background.upgrade = 0;
++		iface->radar_background.widen = 0;
++		iface->radar_background.upgrade_retries = 0;
++	}
++	if (iface->radar_background.cac_started)
++		return;
++	if (iface->radar_background.channel == -1 ||
++	    dfs_background_overlaps_home(iface)) {
++		wpa_printf(MSG_INFO,
++			   "DFS: the AP is on %d MHz after a switch%s: picking its background chain again (was chan %d)",
++			   iface->freq, own ? "" : " dfs.c did not make",
++			   iface->radar_background.channel);
++		hostapd_dfs_update_background_chain(iface);
++	}
+ }
+ 
+ 
+@@ -1913,13 +1991,16 @@ int hostapd_dfs_complete_cac(struct host
+ 			}
+ 		}
+ 	} else if (hostapd_dfs_is_background_event(iface, freq)) {
+-		bool was_upgrade = iface->radar_background.upgrade;
+-
+ 		iface->radar_background.cac_started = 0;
+ 		hostapd_dfs_update_background_chain(iface);
+-		/* gt-be98 0005 r3: a way back ended without a radar: retry it */
+-		if (was_upgrade &&
+-		    iface->radar_background.channel == -1 &&
++		/*
++		 * gt-be98 0005 r3: a way back ended without a radar: retry it.
++		 * gt-be98 0021: the same for a standby. The driver also ends one
++		 * for a channel switch or for a radar on the home, and refuses
++		 * the next one while the radio is not ready: with no retry the
++		 * AP had no standby until the next radar.
++		 */
++		if (iface->radar_background.channel == -1 &&
+ 		    iface->radar_background.upgrade_retries < DFS_BG_RETRY_MAX) {
+ 			iface->radar_background.upgrade_retries++;
+ 			eloop_cancel_timeout(hostapd_dfs_background_retry, iface,
+@@ -2059,7 +2140,7 @@ static int hostapd_dfs_start_channel_swi
+ 
+ static int
+ hostapd_dfs_background_start_channel_switch(struct hostapd_iface *iface,
+-					    int freq)
++					    bool background)
+ {
+ 	if (!dfs_use_radar_background(iface))
+ 		return -1; /* Background radar chain not supported. */
+@@ -2073,7 +2154,7 @@ hostapd_dfs_background_start_channel_swi
+ 	if (hostapd_csa_in_progress(iface))
+ 		return 0;
+ 
+-	if (hostapd_dfs_is_background_event(iface, freq)) {
++	if (background) {
+ 		/*
+ 		 * Radar pattern is reported on the background chain.
+ 		 * Just select a new random channel according to the
+@@ -2187,6 +2268,8 @@ int hostapd_dfs_radar_detected(struct ho
+ 			       int ht_enabled, int chan_offset, int chan_width,
+ 			       int cf1, int cf2)
+ {
++	bool background;
++
+ 	if (!hostapd_is_freq_in_current_hw_info(iface, freq)) {
+ 		wpa_msg(iface->bss[0]->msg_ctx, MSG_INFO,
+ 			DFS_EVENT_RADAR_DETECTED
+@@ -2213,14 +2296,19 @@ int hostapd_dfs_radar_detected(struct ho
+ 			   cf1, cf2, HOSTAPD_CHAN_DFS_UNAVAILABLE))
+ 		return 0;
+ 
+-	if (!hostapd_dfs_is_background_event(iface, freq)) {
++	/*
++	 * gt-be98 0021: a radar on our own channels is ours first, also when the
++	 * chain's last channel is one of them: the AP has to leave.
++	 */
++	background = false;
++	if (!dfs_are_channels_overlapped(iface, freq, chan_width, cf1, cf2)) {
+ 		/* Skip if reported radar event not overlapped our channels */
+-		if (!dfs_are_channels_overlapped(iface, freq, chan_width,
+-						 cf1, cf2))
++		if (!hostapd_dfs_is_background_event(iface, freq))
+ 			return 0;
++		background = true;
+ 	}
+ 
+-	if (hostapd_dfs_background_start_channel_switch(iface, freq)) {
++	if (hostapd_dfs_background_start_channel_switch(iface, background)) {
+ 		/* Radar detected while operating, switch the channel. */
+ 		return hostapd_dfs_start_channel_switch(iface);
+ 	}
+diff --git a/src/ap/dfs.h b/src/ap/dfs.h
+--- a/src/ap/dfs.h
++++ b/src/ap/dfs.h
+@@ -31,6 +31,7 @@ int hostapd_dfs_start_cac(struct hostapd
+ 			  int cf1, int cf2);
+ int hostapd_handle_dfs_offload(struct hostapd_iface *iface);
+ void hostapd_dfs_background_deinit(struct hostapd_iface *iface);
++void hostapd_dfs_switch_done(struct hostapd_iface *iface, bool asked);
+ int hostapd_is_dfs_overlap(struct hostapd_iface *iface, enum chan_width width,
+ 			   int center_freq);
+ 
+diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1343,7 +1343,7 @@ void hostapd_event_ch_switch(struct host
+ 	int channel, chwidth, is_dfs0, is_dfs;
+ 	u8 seg0_idx = 0, seg1_idx = 0, op_class, chan_no;
+ 	size_t i;
+-	bool not_made;
++	bool not_made, was_csa = hapd->csa_in_progress;
+ 
+ 	hostapd_logger(hapd, NULL, HOSTAPD_MODULE_IEEE80211,
+ 		       HOSTAPD_LEVEL_INFO,
+@@ -1585,6 +1585,9 @@ void hostapd_event_ch_switch(struct host
+ 				   hapd->conf->iface, freq);
+ 			hostapd_disable_iface(hapd->iface);
+ 			hostapd_enable_iface(hapd->iface);
++		} else {
++			hostapd_dfs_switch_done(hapd->iface,
++						was_csa && !not_made);
+ 		}
+ 	}
+ 
+diff --git a/src/ap/hostapd.c b/src/ap/hostapd.c
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -769,6 +769,7 @@ void hostapd_cleanup_iface_partial(struc
+ 	eloop_cancel_timeout(channel_list_update_timeout, iface, NULL);
+ #ifdef NEED_AP_MLME
+ 	hostapd_stop_setup_timers(iface);
++	hostapd_dfs_background_deinit(iface);
+ #endif /* NEED_AP_MLME */
+ 	if (iface->current_mode)
+ 		acs_cleanup(iface);
+@@ -804,7 +805,6 @@ static void hostapd_cleanup_iface(struct
+ 	hostapd_afc_stop(iface);
+ 	eloop_cancel_timeout(hostapd_interface_setup_failure_handler, iface,
+ 			     NULL);
+-	hostapd_dfs_background_deinit(iface);
+ 
+ 	hostapd_cleanup_iface_partial(iface);
+ 	hostapd_config_free(iface->conf);
+diff --git a/src/ap/hostapd.h b/src/ap/hostapd.h
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -686,6 +686,9 @@ struct hostapd_iface {
+ 		 * configured block the main chain does not serve on; its
+ 		 * completion switches to the WHOLE configured block */
+ 		unsigned int widen:1;
++		/* gt-be98 0021: the switch in progress is this file's own answer
++		 * to a radar or to a finished background CAC, not a user's */
++		unsigned int dfs_switch:1;
+ 	} radar_background;
+ 
+ 	/*

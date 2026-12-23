@@ -56,6 +56,10 @@ rc=0; run "$w/t-given" || rc=$?
 [ $rc = 0 ] || { echo "RED (selftest: the given tree is RED)"; exit 1; }
 echo "=== control: the same tree with 0010 reversed (must be RED on both radios)"
 rm -rf "$w/cb"; cp -a "$src" "$w/cb"
+# 0021 and 0020 sit on top of 0010's code: off first
+for k in 0021-dfs-background-chain-after-any-switch 0020-csa-ends-where-the-radio-is; do
+	[ ! -f "$pd/$k.patch" ] || (cd "$w/cb" && patch -p1 -R -s < "$pd/$k.patch")
+done
 (cd "$w/cb" && patch -p1 -R -s < "$p8")
 build "$w/cb" "$w/t-cb"
 lo=0; hi=0
