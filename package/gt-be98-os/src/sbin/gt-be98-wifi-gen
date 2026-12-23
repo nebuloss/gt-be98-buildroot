@@ -773,6 +773,12 @@
 #                                   pairs (DSCP 0..63, UP 0..7) then 8
 #                                   low,high ranges for UP 0..7 (0..63,
 #                                   low <= high, or 255,255 = unused)
+#                                   With a map, the AP sends an IP packet
+#                                   whose DSCP the map names at the map's UP
+#                                   even when the stack or a tc / iptables
+#                                   rule gave it a priority of 1 to 7 (a
+#                                   rule still wins with 256 + UP, tc
+#                                   skbedit priority 0:100 to 0:107)
 #     mscs=0|1                      1: the BSS offers MSCS (Wi-Fi QoS
 #                                   Management, mirrored stream
 #                                   classification: a station asks the AP
