@@ -238,7 +238,9 @@
 # An SSID's isolate=1 isolates ITS BSS ports: the bridge goes into the
 # effective WIFI_ISOLATE when every SSID on it is isolated (one SSID per
 # network: as before), else its isolated SSIDs' BSS netdevs go into
-# WIFI_ISOLATE_BSS (l2.conf; gt-be98-netguard keeps both). A Linux bridge
+# WIFI_ISOLATE_BSS (l2.conf; gt-be98-netguard keeps both). An MLO network
+# (mld_ap=1) has its plain BSSes and its AP MLD mld<k>, ONE port for all its
+# links: all of them are isolated. A Linux bridge
 # isolates PORT FROM PORT: an isolated BSS reaches the non-isolated members
 # of its network (the trunk VLAN, the jacks, the gateway address, a
 # non-isolated SSID's clients), never another isolated port.
@@ -505,7 +507,8 @@ vlan_prune() {
 	done
 }
 
-# isolate the Wi-Fi ports of the WIFI_ISOLATE bridges and the
+# isolate the Wi-Fi ports (bcawl*, an AP MLD's mld<k>: the names of
+# gt-be98-netguard's rule 3) of the WIFI_ISOLATE bridges and the
 # WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header),
 # never the trunk VLAN
 isolate_ports() {
@@ -514,7 +517,7 @@ isolate_ports() {
 		for p in "/sys/class/net/$b/brif"/*; do
 			[ -e "$p" ] || continue
 			p=${p##*/}
-			case "$p" in bcawl*) ;; *) continue ;; esac
+			case "$p" in bcawl*|mld[0-9]*) ;; *) continue ;; esac
 			f=off
 			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" $p "*) f=on ;; esac
 			bridge link set dev "$p" isolated $f
@@ -1524,7 +1527,7 @@ six_top() {
 # $1 = "again": the same list rendered once more with the stations'
 # frequencies (-U) that changed since; the bridges/VLANs are not re-read
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' macs now='' up bp st sb sm
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' mlds='' macs now='' up bp st sb sm
 	WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1579,6 +1582,9 @@ gen_networks() {
 		# carry=, MESH G-B1): a bridge with no BSS, on bhs.<vid> like the others
 		carry)	case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$a"; net_opn="$net_opn $b" ;; esac
 			continue ;;
+		# mld <ifname> <address> <6g dev> <5gh dev> <network> [<2g dev>]: whose
+		# AP MLD it is (its bss lines name its link network, 100001 ...)
+		mld)	d=${d#* }; mlds="$mlds $a:${d%% *}"; continue ;;
 		routed) WIFI_ROUTED="${WIFI_ROUTED:-} $b=$c" ;;
 		# repeated <id> <bridge> <isolate>: the isolate flag is the 4th field
 		repeated) WIFI_REPEATED="${WIFI_REPEATED:-} $b"; [ "$c" = 1 ] && net_iso="$net_iso $b"; continue ;;
@@ -1595,6 +1601,11 @@ gen_networks() {
 		while read -r t a b c d _ _ e _; do
 			[ "$t" = bss ] || continue
 			case " $mixed " in *" $e "*) ;; *) continue ;; esac
+			# an AP MLD: one bss line per link, one port
+			case "$mlds" in *" $b:"*)
+				case " $iso_bss " in *" $b "*) continue ;; esac
+				d=${mlds#*" $b:"}; d=${d%% *} ;;
+			esac
 			case " $iso_ids " in *" $d "*) iso_bss="$iso_bss $b" ;; esac
 		done < "$STATE/gen/plan"
 	fi

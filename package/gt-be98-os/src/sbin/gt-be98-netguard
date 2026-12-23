@@ -14,7 +14,8 @@
 #      for the VLAN jacks while Wi-Fi does not run);
 #      anything else is detached;
 #   2. no bridge port ever has hairpin mode on;
-#   3. the Wi-Fi ports (bcawl*) of the WIFI_ISOLATE bridges are isolated,
+#   3. the Wi-Fi ports (bcawl*, and mld<k>: an MLO network's AP MLD, one port
+#      for all its links) of the WIFI_ISOLATE bridges are isolated,
 #      and so is each BSS netdev listed in WIFI_ISOLATE_BSS (an isolated
 #      SSID on a network it shares with other SSIDs: gt-be98-wifi), those
 #      of other brwifi bridges and the trunk VLANs are not;
@@ -783,7 +784,7 @@ sweep() {
 			case "$m" in
 			brwifi[0-9]*)
 				f=0
-				case "$i" in bcawl*) case " $ISOLATE " in *" $m "*) f=1 ;; esac
+				case "$i" in bcawl*|mld[0-9]*) case " $ISOLATE " in *" $m "*) f=1 ;; esac
 					case " ${ISOLATE_BSS:-} " in *" $i "*) f=1 ;; esac ;; esac
 				# the repeater's uplink port is the way out: never isolated
 				repeater_of "$i" "$m" && f=0
