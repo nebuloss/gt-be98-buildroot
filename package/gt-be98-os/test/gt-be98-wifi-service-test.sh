@@ -1223,6 +1223,16 @@ check "MLD set 2 -> 1: full restart, mld0 and mld1 deleted, mld0 made again, mld
 check "MLD set 1 -> 2: full restart, mld0 and mld1 made" "0 stop|start 2" \
 	"$rc $(cut -d' ' -f1 "$T/daemon" | tr '\n' '|' | sed 's/|$//') $(grep -c 'interface add mld' "$T/iwlog")"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
+# isolation (gt-be98-wifi-isolate-test.sh runs it down to the port flags): an MLO network alone on its bridge
+# is isolated whole; on a bridge shared with an open SSID its netdevs are listed, its AP MLD once among them
+# (the bss lines of mld0 name the link network 100001, not network 1)
+{ mlo_nets; echo isolate=1; } > "$T/nets"; apply
+check "MLO network isolated, alone on its bridge: the bridge whole" '0 "brwifi1" ""' \
+	"$rc $(sed -n 's/^WIFI_ISOLATE=//p' "$T/run/gt-be98-wifi/l2.conf") $(sed -n 's/^WIFI_ISOLATE_BSS=//p' "$T/run/gt-be98-wifi/l2.conf")"
+{ mlo_nets; echo isolate=1; net 5 open sae password5 2g 10; } > "$T/nets"; apply
+check "MLO network isolated on a shared bridge: its plain BSSes and mld0, once" '0 "" "bcawl3 bcawl0 mld0"' \
+	"$rc $(sed -n 's/^WIFI_ISOLATE=//p' "$T/run/gt-be98-wifi/l2.conf") $(sed -n 's/^WIFI_ISOLATE_BSS=//p' "$T/run/gt-be98-wifi/l2.conf")"
+rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 # MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
 # it unloaded, then start), once; any other MLO change keeps the reload. Module fakes: $T/loaded, $T/modlog
 wifi_loaded() { [ -f "$T/loaded" ]; }

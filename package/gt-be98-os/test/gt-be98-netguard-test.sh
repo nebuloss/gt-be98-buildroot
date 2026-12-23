@@ -13,7 +13,7 @@
 #    either, it is a write) and, with strace, forks nothing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-G="$here/../src/sbin/gt-be98-netguard"
+G=${NETGUARD:-$here/../src/sbin/gt-be98-netguard}	# (NETGUARD=: another version, the mutants)
 SH=${SH:-sh}
 # busybox sh runs its own ip and logger applets before PATH: the fakes would
 # not be used (and ip would act on this machine). The image's /bin/sh is bash.
@@ -86,6 +86,25 @@ printf 'WIFI_TRUNK="rnr0"\nWIFI_VLANS="brwifi100007:10"\nWIFI_ISOLATE=""\n' > "$
 itree; : > "$T/acts"; PATH="$T/bin:$PATH" $SH "$G" --sweep
 check "control (no WIFI_ISOLATE_BSS): no port isolated" "0 0 0" \
 	"$(cat "$S/bcawl3/brport/isolated") $(cat "$S/bcawl3-1/brport/isolated") $(cat "$S/rnr0.10/brport/isolated")"
+# an MLO network's AP MLD (mld<k>, one port): isolated with its bridge or when
+# listed; one on another bridge, or not listed, is not; its
+# multicast_to_unicast (rule 5: bcawl* only) is not touched
+mldtree() {
+	rm -rf "$S"; mkdir -p "$S/lo"
+	port brwifi1 bcawl0 0 1; port brwifi1 mld0 0 0; port brwifi1 rnr0.10 0 0		# isolated whole: mld0 -> 1
+	port brwifi1 mld0.sta1 0 0	# a 4-address client of it: -> 1
+	port brwifi2 bcawl0-1 0 0; port brwifi2 mld1 0 1; port brwifi2 rnr0.20 0 0	# not isolated: mld1 -> 0
+	port brwifi3 mld2 0 0; port brwifi3 mld3 0 0; port brwifi3 rnr0.30 0 0		# shared: mld2 listed -> 1
+	for p in mld0 mld1 mld2; do echo 0 > "$S/$p/brport/multicast_to_unicast"; done
+}
+printf 'WIFI_TRUNK="rnr0"\nWIFI_VLANS="brwifi1:10 brwifi2:20 brwifi3:30"\nWIFI_ISOLATE="brwifi1"\nWIFI_ISOLATE_BSS="mld2"\n' > "$T/l2.conf"
+mldtree; : > "$T/acts"; PATH="$T/bin:$PATH" $SH "$G" --sweep
+check "AP MLD ports: mld0 (isolated bridge), its 4-address client and mld2 (listed) -> 1, mld1 and mld3 -> 0, no trunk VLAN, m2u untouched" "1 1 0 1 0 0 0 0 0 0 0" \
+	"$(for p in mld0 mld0.sta1 mld1 mld2 mld3 rnr0.10 rnr0.20 rnr0.30; do cat "$S/$p/brport/isolated"; done | tr '\n' ' ')$(for p in mld0 mld1 mld2; do cat "$S/$p/brport/multicast_to_unicast"; done | tr '\n' ' ' | sed 's/ $//')"
+check "... each change logged, nothing detached" "isolated=0 on mld1 (bridge brwifi2)|isolated=1 on mld0 (bridge brwifi1)|isolated=1 on mld0.sta1 (bridge brwifi1)|isolated=1 on mld2 (bridge brwifi3)|0" \
+	"$(sed -n 's/^log \(isolated=.*\)/\1/p' "$T/acts" | LC_ALL=C sort | tr '\n' '|')$(grep -c nomaster "$T/acts")"
+: > "$T/acts"; PATH="$T/bin:$PATH" $SH "$G" --sweep
+check "... a second sweep changes nothing" "0" "$(grep -c 'isolated=' "$T/acts")"
 mv "$T/l2.keep" "$T/l2.conf"
 # 1b. multicast-to-unicast (rule 5): BSS ports follow WIFI_MCAST_TO_UNICAST
 # (default 1), the repeater's uplink is 0, a trunk VLAN is never touched, a
