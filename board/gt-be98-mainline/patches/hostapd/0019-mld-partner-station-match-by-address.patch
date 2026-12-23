@@ -1,0 +1,59 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP MLD: match a station's partner-link entries by address too
+
+hostapd_ml_get_assoc_sta() and ap_sta_ml_disconnect() look for the entries of
+one station on the other links by its association link and its AID, without
+looking at the address. With a device SME hostapd assigns no AID, so it is 0
+in every entry. Two multi-link stations associated through the same link then
+match each other. A non-MLO station matches a multi-link station associated
+through link 0: a new entry has association link 0.
+
+- ap_sta_ml_disconnect(): a deauthentication or disassociation of one station
+  by the AP is applied, on the list of every partner BSS, to the first entry
+  that matches. A list holds the newest entry first. On a list that also holds
+  the station's own entry, that is another station which joined later. On a
+  link outside the station's association it is any station that matches.
+- hostapd_ml_get_assoc_sta(): a leave reported on a link other than the
+  association link can return another station's entry, which is then the one
+  removed from the driver.
+
+Both now require the same address as well. All entries of one station carry
+it: the entry made at authentication or association has the station's MLD
+address, and ieee80211_ml_process_link() adds the other links' entries with
+that same address. The AID and association link tests stay.
+
+Found by reading the source; not seen on an AP. A host harness compiles the
+two functions against stub structures: unpatched, one station's kick reaches
+another station's entries; patched, only its own.
+
+Not covered: hostapd_ml_handle_disconnect() and hostapd_ml_handle_assoc_cb()
+match by AID and association link too. The first serves Deauthentication and
+Disassociation frames hostapd receives itself, the second the TX status of an
+Association Response it sends itself. With a device SME over nl80211 it does
+neither.
+---
+--- a/src/ap/ieee802_11_shared.c
++++ b/src/ap/ieee802_11_shared.c
+@@ -1252,7 +1252,8 @@
+ 	 */
+ 	for (tmp_sta = other_hapd->sta_list; tmp_sta; tmp_sta = tmp_sta->next) {
+ 		if (tmp_sta->mld_assoc_link_id == sta->mld_assoc_link_id &&
+-		    tmp_sta->aid == sta->aid) {
++		    tmp_sta->aid == sta->aid &&
++		    ether_addr_equal(tmp_sta->addr, sta->addr)) {
+ 			*assoc_hapd = other_hapd;
+ 			return tmp_sta;
+ 		}
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -1290,7 +1290,9 @@
+ 
+ 				if (tmp_sta->mld_assoc_link_id !=
+ 				    assoc_sta->mld_assoc_link_id ||
+-				    tmp_sta->aid != assoc_sta->aid)
++				    tmp_sta->aid != assoc_sta->aid ||
++				    !ether_addr_equal(tmp_sta->addr,
++						      assoc_sta->addr))
+ 					continue;
+ 
+ 				if (op == AP_STA_DISASSOCIATE)

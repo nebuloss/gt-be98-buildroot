@@ -86,7 +86,16 @@
 # dev-int 2026-12-08 (imgdev3): oe-dev-int-2026-12-08 7337cde = ba114cf + oe-wan10g-link 1616174 (XPHY EEE/downshift
 #  kernel patch), oe-fc-greesp 6008346, oe-mcast-os a31a238, oe-wfd e5adfae.
 # oe-rc17.4-int-2026-12-17 510ea8c2 (int lane, RC17.4): RC17.3 7337cdef + patch-header scrub (neutral author; image unchanged)
-GT_BE98_OPEN_ETHERNET_VERSION = 510ea8c2e4e8cb0190ee67c2214e5bdb64b8dcb6
+# oe-dleaf1-gt-2026-12-23 20ab7027 (LAB image imgint22e only, not for a release): 510ea8c2 + the D-LEAF-1 diagnosis print and
+#  three lab-only load-time switches, all off by default
+# D-LEAF-1 fix: oe-dleaf1-fix-gt-2026-12-23 1c546138 = 510ea8c2 + ONE commit: the queue manager's token-fetch address and
+#  buffer base are written before the first queue enable, as the vendor does. It replaces the diagnosis pin 20ab7027 (print
+#  and lab switches), which this commit does not contain. Tested on the RT-BE86U only; the pick applied here unchanged.
+# imgint22f: oe-rc175-fixes-2026-12-23 847bc041 = 1c546138 + ONE commit: the flow cache's worker stays out while a station
+#  flush frees entries (it holds the station-flush mutex around its passes). It closes a possible use-after-free when a
+#  station leaves while its flows are being programmed or aged. Found by reading, never reproduced, not run on a router.
+#  No new parameter. So this pin is the release pin 510ea8c2 plus two commits: the D-LEAF-1 fix and this one.
+GT_BE98_OPEN_ETHERNET_VERSION = 847bc0413bb2e5c1044fb3279cd4a4ef70c12ebf
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

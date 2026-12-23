@@ -117,7 +117,15 @@
 #  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
 # br-mlo-legacy-fix 2026-12-22 084d09be (42dbca66 RC17.5 + MLO-LEGACY-AUTH: a non-ML auth on an AAP link is answered on that link)
 # br-mlo-legacy-fix 2026-12-22 65e6427a (+ MLO-LEGACY-AUTH-2: an AAP-raised auth without event 91 stays on its link)
-GT_BE98_OPEN_WIFI_VERSION = 65e6427ab27d945f09fece54cb66ac728aa69fbe
+# br-feat-mlo 2026-12-23 03fe6269 (+ MLO-FIRST-ASSOC-KICK: event 91 pairs with its event 3 by station and raising link, a station
+#  record that is neither authenticated nor associated moves nothing; + MLO-AAP-OWN-ML: three witness lines, no route changed)
+# ow-int22f-2026-12-23 e9cdee5f (integration for imgint22f): 03fe6269 + client steering on an AP MLD with its review fixes
+#  (73946bdb) + the channel-width fixes up to 2866c377 (bw_cap band number, refused start, narrowed and punctured switch)
+# ow-int22f-2026-12-23 d7ab5508 (imgint22f): e9cdee5f + STA-M2-FLUSH (a station's first message 2 of the 4-way is sent when its TX ring opens)
+# ow-int22g-2026-12-23 b32311e0 (the image after imgint22f): d7ab5508 + four merges: the stale-record sweep on an AP MLD
+#  with its review fixes (b0d7a2a9), the rest of the channel-width lane (5e5d5706), the QoS lane (4636d1b2) and the client
+#  lane's driver part (bf97797b). Three module flavours build with the base's 8 warnings. Not run on a router.
+GT_BE98_OPEN_WIFI_VERSION = b32311e0036aa35b27069ddc4d70bff522425e91
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

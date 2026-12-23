@@ -2530,6 +2530,31 @@ rm -f "$T/slots"; gen "$T/l3h" -c -M 1 -G 3
 check "control: mld_2g absent on a 3-member load = 2 links, Home plain on 2.4" "0 0 1" \
 	"$? $(awk '$1 == "mld" { print NF - 6 }' "$T/o/plan") $(grep -c '^ssid=Home$' "$T/o/sec-bcawl3")"
 
+# ---- [WIFI7-TTLM] mld_off=<band>: the link advertised disabled (hostapd mld_indicate_disabled, patch 0014) ----
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=5gh"; } > "$T/tt1"
+rm -f "$T/slots"; gen "$T/tt1" -c -M 1
+check "mld_off=5gh: accepted, mld_indicate_disabled=1 on the 5 GHz-high link only" "0 1 0" \
+	"$? $(grep -c '^mld_indicate_disabled=1$' "$T/o/sec-bcawl1-mld0") $(cat "$T/o/sec-bcawl2-mld0" "$T"/o/sec-bcawl1 "$T"/o/sec-bcawl2 2>/dev/null | grep -c '^mld_indicate_disabled')"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=6g"; } > "$T/tt2"
+rm -f "$T/slots"; gen "$T/tt2" -c -M 1
+check "mld_off=6g: on the 6 GHz link only" "0 1 0" \
+	"$? $(grep -c '^mld_indicate_disabled=1$' "$T/o/sec-bcawl2-mld0") $(grep -c '^mld_indicate_disabled' "$T/o/sec-bcawl1-mld0")"
+{ mlo_radios; r2g; mlo_net 1 Home sae "2g 5gh 6g" "mld_2g=1
+mld_off=2g"; } > "$T/tt3"
+rm -f "$T/slots"; gen "$T/tt3" -c -M 1 -G 3
+check "mld_off=2g with mld_2g=1: on the 2.4 GHz link only" "0 1 0 0" \
+	"$? $(grep -c '^mld_indicate_disabled=1$' "$T/o/sec-bcawl3-mld0") $(grep -c '^mld_indicate_disabled' "$T/o/sec-bcawl2-mld0") $(grep -c '^mld_indicate_disabled' "$T/o/sec-bcawl1-mld0")"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=2g"; } > "$T/tt4"
+mlo_refuse "$T/tt4" "mld_off=2g needs mld_2g=1"
+{ mlo_radios; printf 'network=1\nssid=Home\nsecurity=sae\npassphrase=password1\nbands=5gh 6g\nvlan=921\nmld_off=5gh\n'; } > "$T/tt5"
+mlo_refuse "$T/tt5" "mld_off=5gh needs mld_ap=1"
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g" "mld_off=5gl"; } > "$T/tt6"
+mlo_refuse "$T/tt6" "mld_off=5gl refused"
+# control: no mld_off = no line anywhere (the default beacon carries no TID-to-link mapping)
+{ mlo_radios; mlo_net 1 Home sae "5gh 6g"; } > "$T/tt7"
+rm -f "$T/slots"; gen "$T/tt7" -c -M 1
+check "control: no mld_off, no mld_indicate_disabled line" "0 0" "$? $(cat "$T"/o/sec-* | grep -c '^mld_indicate_disabled')"
+
 # [WIFI7-PUNCT] punct=0xHHHH -> punct_bitmap on an EHT radio at >= 80 MHz;
 # dropped with a warning on the primary 20, the primary 80 of 320, 2.4 GHz,
 # a too-narrow width or bits above the width
@@ -2851,6 +2876,44 @@ for bad in mscs=2 mscs=yes mscs=; do
 	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
 done
 check "-F: feature mscs 1" "1" "$($SH "$G" -F | awk '$2 == "mscs" { print $3 }')"
+
+# ---- [SCS] scs= (per network): hostapd ext_capa with Extended Capabilities bit 54, alone and with mscs=1 ----
+{ net 1 a sae password1 "2g 5gl" 1; printf 'scs=1\n'; net 2 b sae password2 "2g" 2; } > "$T/sc1"
+rm -f "$T/slots"; gen "$T/sc1"; check "scs=1: accepted" 0 $?
+check "scs=1 -> ext_capa bit 54 on both BSSes of the network, none on the other" "yes yes no" \
+	"$(has bcawl3 'ext_capa=00000000000040') $(has bcawl0 'ext_capa=00000000000040') $(grep -l '^ext_capa=' "$T"/o/sec-bcawl3-* 2>/dev/null | wc -l | sed 's/^0$/no/;s/^[1-9].*/yes/')"
+conf_ok "scs=1"
+{ net 1 a sae password1 5gl 1; printf 'scs=1\nmscs=1\n'; } > "$T/sc2"
+rm -f "$T/slots"; gen "$T/sc2"; check "scs=1 + mscs=1: ONE ext_capa line with both bits (hostapd keeps only the last line)" "0 1 yes" \
+	"$? $(grep -c '^ext_capa=' "$T/o/sec-bcawl0") $(has bcawl0 'ext_capa=0000000000004000000020')"
+conf_ok "scs=1 mscs=1"
+{ net 1 a sae password1 5gl 1; printf 'scs=1\nscs=0\n'; } > "$T/sc3"
+rm -f "$T/slots"; gen "$T/sc3"; check "scs=0 after scs=1: no ext_capa line (the last one wins)" "0 no" "$? $(grep -q '^ext_capa=' "$T/o/sec-bcawl0" && echo yes || echo no)"
+for bad in scs=2 scs=on scs=; do
+	{ net 1 a sae password1 5gl 1; printf '%s\n' "$bad"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: $bad (named)" "1 yes" "$? $(grep -q "network 1: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature scs 1" "1" "$($SH "$G" -F | awk '$2 == "scs" { print $3 }')"
+
+# ---- [MU-EDCA] muedca_<ac>= (per radio): hostapd he_mu_edca_ac_<ac>_* ----
+MUE='muedca_be=0,15,15,255\nmuedca_bk=7,4,10,8\nmuedca_vi=2,3,4,1\nmuedca_vo=2,2,3,1\n'
+{ printf "radio=5gl\n$MUE"; net 1 a sae password1 "2g 5gl" 1; } > "$T/mu1"
+rm -f "$T/slots"; gen "$T/mu1"; check "muedca_<ac>=: accepted" 0 $?
+check "muedca_bk -> he_mu_edca_ac_bk_* with its ACI" "yes yes yes yes yes" \
+	"$(hdr_has bcawl0 he_mu_edca_ac_bk_aifsn=7) $(hdr_has bcawl0 he_mu_edca_ac_bk_aci=1) $(hdr_has bcawl0 he_mu_edca_ac_bk_ecwmin=4) $(hdr_has bcawl0 he_mu_edca_ac_bk_ecwmax=10) $(hdr_has bcawl0 he_mu_edca_ac_bk_timer=8)"
+check "muedca: five lines per AC on its radio, none on the other" "20 0" \
+	"$(grep -c '^he_mu_edca_ac_' "$T/o/hdr-bcawl0") $(grep -c '^he_mu_edca_ac_' "$T/o/hdr-bcawl3")"
+conf_ok "muedca_<ac>"
+{ printf 'radio=5gl\nmuedca_be=0,15,15,255\nmuedca_vo=2,2,3,1\n'; net 1 a sae password1 5gl 1; } > "$T/mu2"
+rm -f "$T/slots"; gen "$T/mu2"; check "muedca: two of the four refused, named" "1 1" "$? $(grep -c 'radio 5gl: muedca_be, .* all four needed (2 given)' "$T/err")"
+{ printf "radio=5gl\nax=0\n$MUE"; net 1 a psk2 password1 5gl 1; } > "$T/mu3"
+rm -f "$T/slots"; gen "$T/mu3"; check "muedca with ax=0: ignored with a warning, not written" "0 1 0" \
+	"$? $(grep -c 'warning: radio 5gl: muedca_\*= ignored with ax=0' "$T/err") $(grep -c '^he_mu_edca' "$T/o/hdr-bcawl0")"
+for bad in muedca_be=1,15,15,255 muedca_be=0,15,14,255 muedca_be=0,15,16,255 muedca_be=0,15,15,0 muedca_be=0,15,15,256 muedca_be=0,15,15 muedca_xx=0,15,15,255; do
+	{ printf 'radio=5gl\n%s\n' "$bad"; net 1 a sae password1 5gl 1; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
+	check "refused: radio $bad (named)" "1 yes" "$? $(grep -q "radio 5gl: $bad refused" "$T/err" && echo yes || echo no)"
+done
+check "-F: feature muedca 1" "1" "$($SH "$G" -F | awk '$2 == "muedca" { print $3 }')"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

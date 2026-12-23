@@ -1,0 +1,201 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] Look for a lost AP on its own channel first
+
+When a working connection ends (a deauthentication by the AP, beacon loss) wpa_supplicant scans every
+channel of the band before it tries again. On the GT-BE98 / RT-BE86U 5 GHz radio that is 19 channels and
+3.2 s, with the AP usually still there, or just restarted, on the channel it had: a Wi-Fi client bridge
+is without its uplink for all of it. The existing shortcut (reconnect to the same BSS without a scan) is limited to
+a few reason codes and trusts a BSS entry that may be old.
+
+The first scan after the loss of a COMPLETED infrastructure connection is now limited to the channel of that
+connection (assoc_freq, which follows a channel switch), through next_scan_freqs, the list WNM and the OWE
+transition search use. If that scan finds nothing suitable the full scan follows at once, not after
+scan_interval (5 s): an AP that moved or is gone costs the time of one channel.
+
+Only when the lost AP is the one to go back to (wpas_quick_rescan_freq). A one-channel scan shows no other AP, and
+wpa_supplicant_pick_network() then clears the ignore list and takes the lost one again, where the full scan
+would have found the network's other AP. So the usual full scan stays when:
+ - a second AP of the network was ever seen (other_bss_seen) and no bssid= ties us to this one. Remembered on the
+   network until the configuration is read again: the BSS list drops an AP after bss_expiration_age
+   (180 s), and a station with a good signal scans once an hour. A replaced AP (new BSSID) counts as a second;
+ - the AP sent us away: reason 5 (busy), reason 12 (BSS transition), or a BSS transition still open;
+ - the supplicant itself leaves for another network (own_disconnect_req);
+ - more than one network is enabled.
+Nothing changes for a first connection, a failed one, or a list somebody else already set.
+
+diff --git a/wpa_supplicant/config_ssid.h b/wpa_supplicant/config_ssid.h
+--- a/wpa_supplicant/config_ssid.h
++++ b/wpa_supplicant/config_ssid.h
+@@ -903,6 +903,14 @@ struct wpa_ssid {
+ 	u8 disabled_due_to[ETH_ALEN];
+ 
+ 	/**
++	 * other_bss_seen - A second AP with this SSID was in the scan results
++	 *
++	 * Set at run time and kept until the configuration is read again. A lost
++	 * connection is then looked for on all channels, not first on its own.
++	 */
++	int other_bss_seen;
++
++	/**
+ 	 * parent_cred - Pointer to parent wpa_cred entry
+ 	 *
+ 	 * This pointer can be used to delete temporary networks when a wpa_cred
+diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -2493,6 +2493,34 @@ static bool wpas_short_ssid_match(struct
+ }
+ 
+ 
++/* Remember on each network that a second AP of it was seen (the BSS list forgets
++ * one after bss_expiration_age, a well connected station scans once an hour) */
++static void wpas_note_other_bss(struct wpa_supplicant *wpa_s)
++{
++	struct wpa_ssid *ssid;
++	struct wpa_bss *bss, *first;
++
++	for (ssid = wpa_s->conf->ssid; ssid; ssid = ssid->next) {
++		first = NULL;
++		if (ssid->other_bss_seen || !ssid->ssid || !ssid->ssid_len)
++			continue;
++		dl_list_for_each(bss, &wpa_s->bss, struct wpa_bss, list) {
++			if (bss->ssid_len != ssid->ssid_len ||
++			    os_memcmp(bss->ssid, ssid->ssid,
++				      ssid->ssid_len) != 0)
++				continue;
++			if (!first) {
++				first = bss;
++			} else if (!ether_addr_equal(bss->bssid,
++						     first->bssid)) {
++				ssid->other_bss_seen = 1;
++				break;
++			}
++		}
++	}
++}
++
++
+ /*
+  * Return a negative value if no scan results could be fetched or if scan
+  * results should not be shared with other virtual interfaces.
+@@ -2560,6 +2588,8 @@ static int _wpa_supplicant_event_scan_re
+ 		goto scan_work_done;
+ 	}
+ 
++	wpas_note_other_bss(wpa_s);
++
+ #ifndef CONFIG_NO_RANDOM_POOL
+ 	num = scan_res->num;
+ 	if (num > 10)
+@@ -2755,6 +2785,10 @@ static int wpas_select_network_from_last
+ 	struct wpa_bss *selected;
+ 	struct wpa_ssid *ssid = NULL;
+ 	int time_to_reenable = wpas_reenabled_network_time(wpa_s);
++	bool quick_rescan = new_scan && own_request && wpa_s->quick_rescan;
++
++	if (quick_rescan)
++		wpa_s->quick_rescan = 0;
+ 
+ 	if (time_to_reenable > 0) {
+ 		wpa_dbg(wpa_s, MSG_DEBUG,
+@@ -2826,6 +2860,13 @@ static int wpas_select_network_from_last
+ 			if (new_scan)
+ 				wpa_supplicant_rsn_preauth_scan_results(wpa_s);
+ 		} else if (own_request) {
++			if (quick_rescan) {
++				wpa_dbg(wpa_s, MSG_DEBUG,
++					"Quick rescan: nothing suitable on the lost AP's channel - scan the others now");
++				wpa_supplicant_req_new_scan(wpa_s, 0, 0);
++				return 0;
++			}
++
+ 			if (wpa_s->support_6ghz && trigger_6ghz_scan && data &&
+ 			    wpas_trigger_6ghz_scan(wpa_s, data) > 0)
+ 				return 1;
+@@ -5115,6 +5156,40 @@ static int could_be_psk_mismatch(struct
+ }
+ 
+ 
++/*
++ * A working connection ended: the channel to look for its AP on before all the
++ * others, or 0 for the usual scan. Only when that AP is the one we want back:
++ * a one-channel scan shows no other AP, and network selection then clears the
++ * ignore list and takes the lost one again.
++ */
++static int wpas_quick_rescan_freq(struct wpa_supplicant *wpa_s,
++				  u16 reason_code, int locally_generated)
++{
++	struct wpa_ssid *ssid = wpa_s->current_ssid;
++
++	if (wpa_s->wpa_state != WPA_COMPLETED || !ssid ||
++	    ssid->mode != WPAS_MODE_INFRA || !ssid->ssid_len)
++		return 0;
++	/* we leave on purpose, for another network */
++	if (wpa_s->own_disconnect_req)
++		return 0;
++	/* another enabled network may be the better choice now */
++	if (wpa_supplicant_enabled_networks(wpa_s) != 1)
++		return 0;
++	/* the AP wants us somewhere else */
++	if (wnm_active_bss_trans_mgmt(wpa_s) ||
++	    (!locally_generated &&
++	     (reason_code == WLAN_REASON_DISASSOC_AP_BUSY ||
++	      reason_code == WLAN_REASON_BSS_TRANSITION_DISASSOC)))
++		return 0;
++	/* the network has a second AP and we are not tied to this one */
++	if (!ssid->bssid_set && ssid->other_bss_seen)
++		return 0;
++
++	return wpa_s->assoc_freq;
++}
++
++
+ static void wpa_supplicant_event_disassoc_finish(struct wpa_supplicant *wpa_s,
+ 						 u16 reason_code,
+ 						 int locally_generated)
+@@ -5123,6 +5198,7 @@ static void wpa_supplicant_event_disasso
+ 	struct wpa_bss *fast_reconnect = NULL;
+ 	struct wpa_ssid *fast_reconnect_ssid = NULL;
+ 	struct wpa_bss *curr = NULL;
++	int quick_freq = 0;
+ 
+ 	if (!wpa_s->disconnected && wpa_s->wpa_state >= WPA_AUTHENTICATING &&
+ 	    reason_code == WLAN_REASON_DISASSOC_DUE_TO_INACTIVITY &&
+@@ -5176,6 +5252,8 @@ static void wpa_supplicant_event_disasso
+ 			fast_reconnect = wpa_s->current_bss;
+ 			fast_reconnect_ssid = wpa_s->current_ssid;
+ 		} else if (wpa_s->wpa_state >= WPA_ASSOCIATING) {
++			quick_freq = wpas_quick_rescan_freq(wpa_s, reason_code,
++							    locally_generated);
+ 			wpa_supplicant_req_scan(wpa_s, 0, 100000);
+ 		} else {
+ 			wpa_dbg(wpa_s, MSG_DEBUG, "Do not request new "
+@@ -5194,6 +5272,15 @@ static void wpa_supplicant_event_disasso
+ 		bssid = wpa_s->pending_bssid;
+ 	if (wpa_s->wpa_state >= WPA_AUTHENTICATING)
+ 		wpas_connection_failed(wpa_s, bssid, NULL);
++	if (quick_freq && !wpa_s->next_scan_freqs &&
++	    !radio_work_pending(wpa_s, "connect") &&
++	    !radio_work_pending(wpa_s, "sme-connect")) {
++		wpa_dbg(wpa_s, MSG_DEBUG,
++			"Quick rescan: look for the lost AP on %d MHz first",
++			quick_freq);
++		int_array_add_unique(&wpa_s->next_scan_freqs, quick_freq);
++		wpa_s->quick_rescan = 1;
++	}
+ 	wpa_sm_notify_disassoc(wpa_s->wpa);
+ 	ptksa_cache_flush(wpa_s->ptksa, wpa_s->bssid, WPA_CIPHER_NONE);
+ 
+diff --git a/wpa_supplicant/wpa_supplicant_i.h b/wpa_supplicant/wpa_supplicant_i.h
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -963,6 +963,8 @@ struct wpa_supplicant {
+ 	unsigned int manual_scan_passive:1;
+ 	unsigned int manual_scan_use_id:1;
+ 	unsigned int manual_scan_only_new:1;
++	unsigned int quick_rescan:1; /* next_scan_freqs holds the channel of the AP
++				      * that was just lost */
+ 	unsigned int own_scan_requested:1;
+ 	unsigned int own_scan_running:1;
+ 	unsigned int clear_driver_scan_cache:1;
