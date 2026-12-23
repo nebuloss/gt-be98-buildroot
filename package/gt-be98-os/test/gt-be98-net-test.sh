@@ -135,8 +135,15 @@ NT stop; check "stop: 10 deleted (net only), 9 kept for lan, no status" "no yes 
 check "... status empty" "" "$(NT status)"
 # 10. the package: tool + service installed, in the default runlevel, after the Wi-Fi, before the LAN and the gateway
 S="$here/.."
+# the sbin install list may run over several lines: they are joined before the look (2026-12-10: a tool on a
+# line of its own after this one moved the list's end to the next line, and this check has been red since)
+mkinst() { awk '{ if (sub(/\\$/, "")) { b = b $0; next } print b $0; b = "" }' "$1" | grep -qE 'gt-be98-mesh[[:space:]]+gt-be98-net gt-be98-addr([[:space:]]+[a-z0-9-]+)*; do' && echo yes || echo no; }
 check "gt-be98-os.mk installs gt-be98-net (tool and service) and puts it in the default runlevel" "yes yes yes" \
-	"$(grep -q 'gt-be98-mesh \\$' "$S/gt-be98-os.mk" && grep -qE '^		gt-be98-net gt-be98-addr( [a-z0-9-]+)*; do' "$S/gt-be98-os.mk" && echo yes || echo no) $(grep -qE "gt-be98-gw gt-be98-net gt-be98-addr( [a-z0-9-]+)* \\\\$" "$S/gt-be98-os.mk" && echo yes || echo no) $(grep -q 'gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do' "$S/gt-be98-os.mk" && echo yes || echo no)"
+	"$(mkinst "$S/gt-be98-os.mk") $(grep -qE "gt-be98-gw gt-be98-net gt-be98-addr( [a-z0-9-]+)* \\\\$" "$S/gt-be98-os.mk" && echo yes || echo no) $(grep -q 'gt-be98-lan gt-be98-gw gt-be98-net gt-be98-addr; do' "$S/gt-be98-os.mk" && echo yes || echo no)"
+sed 's/^\([[:space:]]*\)gt-be98-net gt-be98-addr /\1gt-be98-addr /' "$S/gt-be98-os.mk" > "$T/mk-nonet"; sed 's/^\([[:space:]]*\)gt-be98-net gt-be98-addr /\1gt-be98-net /' "$S/gt-be98-os.mk" > "$T/mk-noaddr"
+sed -e '/gt-be98-coredump \\$/{N;s/ \\\n[[:space:]]*/ /;}' "$S/gt-be98-os.mk" > "$T/mk-oneline"
+check "... that look is red without gt-be98-net, red without gt-be98-addr, green with the list's end on the same line" "no no yes" \
+	"$(mkinst "$T/mk-nonet") $(mkinst "$T/mk-noaddr") $(mkinst "$T/mk-oneline")"
 check "the service: after gt-be98-wifi, before gt-be98-lan and gt-be98-gw; features when stopped" "yes yes features|features netbridges" \
 	"$(grep -q 'after gt-be98-drivers gt-be98-wifi$' "$S/src/init.d/gt-be98-net" && echo yes || echo no) $(grep -q 'before gt-be98-lan gt-be98-gw' "$S/src/init.d/gt-be98-net" && echo yes || echo no) $(GT_BE98_NET="$NETT"; extra_commands=; . "$S/src/init.d/gt-be98-net"; echo "$extra_commands|$(features)")"
 echo "gt-be98-net-test: $pass ok, $fail failed"
