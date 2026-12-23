@@ -255,7 +255,7 @@
 # sub-interfaces and deletes the ones no longer listed after the BSSes
 # using them stopped; only what this service created ($STATE/bridges,
 # $STATE/vlans) is ever deleted. Only bcawl* netdevs in the configs
-# (interface=, bss=). gt-be98-netguard allows exactly the listed
+# (interface=, bss=), and bss=mld<k>, an AP MLD's link. gt-be98-netguard allows exactly the listed
 # <trunk>.<vid> in their bridges and keeps the isolation flags.
 # Multicast (owner batch 1, 11-13): every brwifi bridge snoops IGMP/MLD
 # (multicast_snooping 1, the kernel default made explicit) and its BSS ports
@@ -776,7 +776,7 @@ br_prune() {
 	done
 }
 
-# a config may only name bcawl* netdevs and listed bridges
+# a config may only name bcawl* netdevs (bss= also mld<k>) and listed bridges
 conf_check() {
 	local c=$1 brs=$2 v
 	# shellcheck disable=SC2013 # netdev names: no whitespace
