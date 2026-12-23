@@ -57,7 +57,10 @@ for cp in $CONTROL_PATCHES; do
 	k=$((k + 1))
 	echo "=== control $k: $(basename "$cp") in place of the given 0005 (must be RED)"
 	rm -rf "$w/cb"; cp -a "$src" "$w/cb"
-	# 0010 sits on top of 0005's code: off first (the controls are 0005s alone)
+	# 0021, 0020 and 0010 sit on top of 0005's code: off first (the controls are 0005s alone)
+	for q in 0021-dfs-background-chain-after-any-switch 0020-csa-ends-where-the-radio-is; do
+		[ ! -f "$pd/$q.patch" ] || (cd "$w/cb" && patch -p1 -R -s < "$pd/$q.patch")
+	done
 	(cd "$w/cb" && { [ ! -f "$pd/0010-dfs-zero-wait-at-the-configured-width.patch" ] ||
 			 patch -p1 -R -s < "$pd/0010-dfs-zero-wait-at-the-configured-width.patch"; } &&
 	 patch -p1 -R -s < "$pd/0005-dfs-background-chain-narrower-standby-and-way-back.patch" && patch -p1 -s < "$cp")
