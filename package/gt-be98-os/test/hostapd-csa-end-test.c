@@ -16,7 +16,8 @@
  *      way back is the user's channel; C2 a radar there makes the AP leave;
  *   C3 a move the driver made keeps the way back; C4 the AP taken down: the chain is off, so the next start
  *      picks one;
- *   S1 the driver stops the AP: one restart 2 s later; S2 not a parked or a disabled BSS; S3 bounded.
+ *   S1 the driver stops the AP: one restart 2 s later; S2 not a parked or a disabled BSS; S3 bounded;
+ *   S4 a stopped AP MLD link alone restarts nothing, with a plain BSS stopped too the radio restarts once.
  * Exit 0 GREEN, 1 RED.
  */
 #include "utils/includes.h"
@@ -196,6 +197,16 @@ static void chain(int freq, int bw, int running)	/* the background chain's state
 	iface->radar_background.cfg_seg0 = 106;
 	iface->radar_background.cfg_freq = 5500;
 	iface->radar_background.cfg_sec = 1;
+}
+
+static void no_stops(void)	/* as if it was never stopped */
+{
+#ifdef AP_CSA_FAILED	/* absent in the control tree without 0020 */
+	iface->stopped_restarts = 0;
+	iface->bss[0]->drv_stopped = iface->bss[1]->drv_stopped = false;
+#endif
+	tmo_h = NULL;
+	nstop = nstart = 0;
 }
 
 static void fire(void)
@@ -398,6 +409,32 @@ int main(void)
 		fire();
 	}
 	CHECK(nstop > 0 && nstop < 6, "S3 a driver that keeps stopping the AP is not followed for ever (%d restarts of 12 stops)", nstop);
+
+	/* S4 */
+	{
+		static struct hostapd_bss_config link;
+
+		link = *conf->bss[0];
+		link.mld_ap = 1;
+		bss[1]->conf = &link;
+		at(5500, 80, 5530);
+		no_stops();
+		wpa_supplicant_event(bss[1], EVENT_INTERFACE_UNAVAILABLE, NULL);
+		CHECK(!tmo_h && nstop == 0, "S4 an AP MLD link stopped alone does not restart its radio (%d)", nstop);
+#ifdef AP_CSA_FAILED
+		wpa_supplicant_event(bss[0], EVENT_INTERFACE_UNAVAILABLE, NULL);
+		bss[0]->drv_stopped = 0;	/* its beacon was set again before the 2 s were over */
+#endif
+		fire();
+		CHECK(nstop == 0, "S4 the plain BSS is back, the link is not: no restart for it (%d)", nstop);
+		for (i = 0; i < 4; i++) {
+			wpa_supplicant_event(bss[1], EVENT_INTERFACE_UNAVAILABLE, NULL);
+			wpa_supplicant_event(bss[0], EVENT_INTERFACE_UNAVAILABLE, NULL);
+			fire();
+		}
+		CHECK(nstop == 1, "S4 with a plain BSS of the radio stopped too: one restart, not more (%d of 4 stops)", nstop);
+		bss[1]->conf = conf->bss[0];
+	}
 
 	printf("%s: %d RED\n", bad ? "RED" : "GREEN", bad);
 	return bad ? 1 : 0;

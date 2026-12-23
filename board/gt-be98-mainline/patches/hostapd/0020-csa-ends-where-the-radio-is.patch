@@ -22,10 +22,11 @@ restarted, which takes it to one that is.
 with no switch in progress: a radar answered with a stop, a CAC with no
 result, a channel the regulatory domain took away) stayed "ENABLED" in
 hostapd and silent on the air until somebody restarted it. It is restarted
-2 s later on the channel hostapd has, at most 4 times in a row (a link of an
-AP MLD once), never a BSS that is parked (STOP_AP) or whose netdev is down.
+2 s later on the channel hostapd has, at most 4 times in a row, once when the
+radio carries a link of an AP MLD; never for such a link alone, for a BSS that
+is parked (STOP_AP) or for one whose netdev is down.
 
-Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E7, S1..S3).
+Host test: package/gt-be98-os/test/hostapd-csa-end-test.c (E1..E7, S1..S4).
 ---
 diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 --- a/src/ap/drv_callbacks.c
@@ -158,7 +159,7 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	for (i = 0; i < hapd->iface->num_bss; i++)
  		hostapd_neighbor_set_own_report(hapd->iface->bss[i]);
  
-@@ -2330,8 +2414,96 @@ void hostapd_event_get_survey(struct hos
+@@ -2330,8 +2414,111 @@ void hostapd_event_get_survey(struct hos
  #ifdef HOSTAPD
  #ifdef NEED_AP_MLME
  
@@ -170,21 +171,35 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 + * interface stays "ENABLED" and nothing beacons until somebody restarts it.
 + * It is restarted here, once per stop, on the channel hostapd has now (with its
 + * CAC when that is a DFS channel). Bounded: STOPPED_AP_MAX restarts, counted
-+ * again from zero after STOPPED_AP_CALM_S without one. A link of an AP MLD gets
-+ * one: its restart takes the whole MLO group through a new start, and a driver
-+ * that stopped it for the group's sake would only stop it again.
++ * again from zero after STOPPED_AP_CALM_S without one.
++ * A link of an AP MLD that is stopped alone restarts nothing: the driver takes a
++ * link down for the group's sake and would only do it again, and the restart
++ * would take the radio's other BSSes and the whole MLO group with it. When a
++ * plain BSS of its radio was stopped too, the link comes back with that one
++ * restart, and there is only one (STOPPED_AP_MAX_MLD).
 + */
 +#define STOPPED_AP_DELAY_S 2
 +#define STOPPED_AP_MAX 4
 +#define STOPPED_AP_MAX_MLD 1
 +#define STOPPED_AP_CALM_S 600
 +
-+static unsigned int hostapd_stopped_ap_max(struct hostapd_iface *iface)
++static bool hostapd_is_mld_link(const struct hostapd_data *hapd)
 +{
 +#ifdef CONFIG_IEEE80211BE
-+	if (iface->conf->bss[0]->mld_ap)
-+		return STOPPED_AP_MAX_MLD;
++	return hapd->conf->mld_ap;
++#else /* CONFIG_IEEE80211BE */
++	return false;
 +#endif /* CONFIG_IEEE80211BE */
++}
++
++
++static unsigned int hostapd_stopped_ap_max(struct hostapd_iface *iface)
++{
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++)
++		if (hostapd_is_mld_link(iface->bss[i]))
++			return STOPPED_AP_MAX_MLD;
 +	return STOPPED_AP_MAX;
 +}
 +
@@ -200,7 +215,8 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
 +		return;
 +	for (i = 0; i < iface->num_bss; i++)
 +		if (iface->bss[i]->started && iface->bss[i]->drv_stopped &&
-+		    !iface->bss[i]->bss_parked && !iface->bss[i]->disabled)
++		    !iface->bss[i]->bss_parked && !iface->bss[i]->disabled &&
++		    !hostapd_is_mld_link(iface->bss[i]))
 +			down++;
 +	if (!down)
 +		return;	/* taken down on purpose, or somebody was faster */
@@ -255,14 +271,15 @@ diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
  	wpa_printf(MSG_DEBUG, "Interface %s is unavailable -- stopped",
  		   hapd->conf->iface);
  
-@@ -2345,6 +2517,11 @@ static void hostapd_event_iface_unavaila
+@@ -2345,6 +2532,12 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;
 +
 +	if (restart) {
 +		hapd->drv_stopped = true;
-+		hostapd_stopped_ap(hapd->iface);
++		if (!hostapd_is_mld_link(hapd))
++			hostapd_stopped_ap(hapd->iface);
 +	}
  }
  
