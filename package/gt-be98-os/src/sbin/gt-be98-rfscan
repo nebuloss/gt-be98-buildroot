@@ -114,7 +114,10 @@
 #    and the AP serves on where it was). The next tick reads the channel the
 #    AP is really on: only then is it "moved to N" and counted, else it is
 #    "not made", counted apart, and the dwell before the next try grows by
-#    REACS_DWELL each time (at most REACS_BACKOFF times).
+#    REACS_DWELL each time (at most REACS_BACKOFF times). A block whose
+#    switch was refused or not made is left out for REACS_BAD s: the next try
+#    is the next best one, not the same one again. A channel that changes by
+#    another hand ends the back-off.
 #  - a moment of traffic (more than BG_MAX_KBPS, the background step's own
 #    gate: a call, a game, a stream) holds the move back, at most REACS_HOLD
 #    ticks in a row: a congested busy radio still gets its move.
@@ -139,6 +142,7 @@ REACS_DWELL=900
 REACS_MAX_AGE=900
 REACS_BACKOFF=3
 REACS_HOLD=10
+REACS_BAD=7200
 # (the offline test only: run exits after this many ticks; 0 = forever)
 TICKS=${GT_BE98_TICKS:-0}
 
@@ -615,6 +619,13 @@ render() {	# <band> <dev>
 			for (f = KC[k] - KW[k] / 2 + 10; f < KC[k] + KW[k] / 2; f += 20) if (!inlist(chn(f), chl)) return 0
 			return 1
 		}
+		# re-ACS: a switch to block k was refused or not made in the last REACS_BAD s (meta reacs_bad,
+		# "<freq>/<width>@<until> ...")
+		function tried(k,   i, m, t, r) {
+			m = split(META["reacs_bad"], t, " ")
+			for (i = 1; i <= m; i++) if (split(t[i], r, "@") == 2 && r[1] == KP[k] "/" KW[k] && r[2] + 0 > now) return 1
+			return 0
+		}
 		# the re-ACS inputs of the daemon (file pol): the airtime of others on a fresh, split window, and the
 		# best CAC-free allowed block beating ours by the margin (action move), else stay / none
 		function policy(act, why, k, cs, bs) {
@@ -632,11 +643,11 @@ render() {	# <band> <dev>
 			}
 			close(pol)
 		}
-		function recommend(   k, s, best, bs, cur, cs, cb, cn, cnb, gain, ab, sa) {
+		function recommend(   k, s, best, bs, cur, cs, cb, cn, cnb, gain, ab, sa, nt) {
 			if (!serving) { policy("none", "not serving"); printf ",\"recommendation\":{\"action\":\"none\",\"reason\":\"the radio is not serving\"}"; return }
 			cs = score(of, oc, ow, 1); cb = SB; cn = SN; cnb = SNB
 			if (cs == "") { policy("none", "our channel unmeasured"); printf ",\"recommendation\":{\"action\":\"none\",\"reason\":\"our channel has no measurement yet\"}"; return }
-			candidates(ow); best = 0; bs = 0; ab = 0; sa = 0
+			candidates(ow); best = 0; bs = 0; ab = 0; sa = 0; nt = 0
 			printf ",\"candidates\":["
 			for (k = 1; k <= K; k++) {
 				mine = in_block(of, KC[k], KW[k])
@@ -646,10 +657,13 @@ render() {	# <band> <dev>
 				if (s == "" || mine) continue
 				if (!best || s < bs) { best = k; bs = s }
 				# re-ACS: no CAC to pay, inside the lists of the config, a primary measured recently
-				if (!KNA[k] && allowed(k) && now - WAT[KP[k]] <= maxage && (!ab || s < sa)) { ab = k; sa = s }
+				if (!KNA[k] && allowed(k) && now - WAT[KP[k]] <= maxage) {
+					if (tried(k)) nt++
+					else if (!ab || s < sa) { ab = k; sa = s }
+				}
 			}
 			printf "]"
-			if (!ab) policy("stay", "no CAC-free allowed channel measured")
+			if (!ab) policy("stay", nt ? "every allowed channel was tried lately and not made" : "no CAC-free allowed channel measured")
 			else if (sa >= cs || (cs > 0 ? (cs - sa) / cs : 0) * 100 < margin || cs - sa < 0.05) policy("stay", "within the margin")
 			else policy("move", "", ab, cs, sa)
 			if (!best) { printf ",\"recommendation\":{\"action\":\"stay\",\"reason\":\"no other channel is measured yet: scan first\"}"; return }
@@ -674,6 +688,10 @@ pol_get() { sed -n "s/^$2=//p" "$ST/$1/reacs" 2>/dev/null | tail -n1; }
 pol_ch() { echo "$1" | awk '{ f = $1 + 0; if (f == 2484) c = 14; else if (f < 3000) c = (f - 2407) / 5; else if (f < 5950) c = (f - 5000) / 5; else c = (f - 5950) / 5; if (f > 0) print c "/" $2; else print "no channel" }'; }
 # "<freq> <width> <centre>" of the chan_switch words "<freq> center_freq1=<c> bandwidth=<w> ..."
 args_op() { echo "$1" | awk '{ for (i = 2; i <= NF; i++) { if (sub(/^center_freq1=/, "", $i)) c = $i; else if (sub(/^bandwidth=/, "", $i)) w = $i } print $1, w, c }'; }
+# a switch to "<freq> <width> <centre>" was refused or not made: that block is left out for REACS_BAD s
+bad_add() {	# <band> <freq> <width> <centre> <t>
+	meta_set "$1" reacs_bad "$(meta_get "$1" reacs_bad | tr ' ' '\n' | awk -F@ -v t="$5" -v k="$2/$3" 'NF == 2 && $2 + 0 > t && $1 != k { printf "%s ", $0 }')$2/$3@$(($5 + REACS_BAD))"
+}
 reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey refresh and render
 	local b=$1 d=$2 kb=${3:-0} conf op t since hot oth wat bss0 ctrl st args r want fl hold dwell
 	conf=$(band_conf "$b")
@@ -692,6 +710,8 @@ reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey 
 		else
 			meta_set "$b" reacs_failed "$(($(meta_get "$b" reacs_failed) + 1))"
 			[ "$fl" -lt "$REACS_BACKOFF" ] && fl=$((fl + 1))
+			# shellcheck disable=SC2086 # freq, width, centre
+			bad_add "$b" $want "$t"
 			meta_set "$b" reacs_last "not made: asked $(pol_ch "$want"), on $(pol_ch "$op")"
 			log "REACS band=$b dev=$d: the switch to $want was NOT made, the AP is on ${op:-no channel}; next try after $((REACS_DWELL * (fl + 1))) s"
 		fi
@@ -700,11 +720,13 @@ reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey 
 		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
 		return 0
 	fi
-	dwell=$((REACS_DWELL * (fl + 1)))
-	# the dwell clock restarts at every change of our channel (ACS's pick, a radar move, ours)
+	# the dwell clock restarts at every change of our channel (ACS's pick, a radar move, ours); one we did
+	# not make also ends the back-off: the failures were counted on another channel
 	if [ "$(meta_get "$b" reacs_op)" != "$op" ]; then
 		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
+		fl=0; meta_set "$b" reacs_fails 0
 	fi
+	dwell=$((REACS_DWELL * (fl + 1)))
 	since=$(meta_get "$b" reacs_since); since=${since:-$t}
 	oth=$(pol_get "$b" others); wat=$(pol_get "$b" win_at)
 	hot=$(meta_get "$b" reacs_hot); hot=${hot:-0}
@@ -737,6 +759,8 @@ reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey 
 		log "REACS band=$b dev=$d others=${oth}% score $(pol_get "$b" score_ours) -> $(pol_get "$b" score_best): chan_switch 5 $args OK"
 	else
 		meta_set "$b" reacs_refused "$(($(meta_get "$b" reacs_refused) + 1))"
+		# shellcheck disable=SC2046 # freq, width, centre
+		bad_add "$b" $(args_op "$args") "$t"
 		meta_set "$b" reacs "refused: $(echo "$r" | head -n1 | tr -d '\n' | tr -c 'A-Za-z0-9 ._-' '_' | cut -c1-60)"
 		log "REACS band=$b dev=$d chan_switch 5 $args refused: $(echo "$r" | head -n1)"
 	fi

@@ -510,7 +510,31 @@ check "T16l the AP is still on 36/80: not made, no move counted, logged" "not ma
 rtick; rtick; rtick 960
 check "T16l the first dwell over: no second try yet, the back-off holds" "1 congested: dwell 1020/1800 s" "$(sw) $(meta reacs)"
 rtick 900
-check "T16l the back-off over: a second try" "2 switching to 52" "$(sw) $(meta reacs)"
+check "T16l the back-off over: the same block is not tried again" "1 congested: every allowed channel was tried lately and not made" "$(sw) $(meta reacs)"
+[ $PY = 1 ] && check "T16l the page still recommends it" "move 52" "$(jget "$T/run/gt-be98-rfscan/5gl/json" "j['recommendation']['action'], j['recommendation']['ch']")"
+rtick 5400
+check "T16l 2 h after the failure it may be tried again" "2 switching to 52" "$(sw) $(meta reacs)"
+
+# T16l2 with two quieter blocks (40 MHz) the next try is the other one; a refused one is left out too
+i40() { printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel %s (%s MHz), width: 40 MHz, center1: %s MHz\n' "$1" "$2" "$3" > "$T/iw/info.bcawl0"; }
+tgt() { sed -n 's/.* chan_switch 5 \([0-9]*\) .*/\1/p' "$T/hap" | tr '\n' ' '; }
+reset5gl; i40 36 5180 5190
+rtick; rtick; rtick; rtick 960
+check "T16l2 (premise) the best 40 MHz block first" "5300 " "$(tgt)"
+rtick; rtick; rtick 1800
+check "T16l2 not made: the second best next" "5300 5260 " "$(tgt)"
+reset5gl; touch "$T/hapfail"
+rtick; rtick; rtick; rtick 960; rtick; rtick 900
+check "T16l2 refused by hostapd: the second best next" "5300 5260 " "$(tgt)"
+rm -f "$T/hapfail"
+# T16l3 the user (or a radar) moves the AP: the back-off was counted on the old channel
+reset5gl
+rtick; rtick; rtick; rtick 960; rtick
+check "T16l3 (premise) one failure counted" "1" "$(meta reacs_fails)"
+i40 44 5220 5230
+rtick
+check "T16l3 the channel changed by another hand: no back-off left" "0" "$(meta reacs_fails)"
+printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
 
 # T16m reacs=0 on the radio: ACS at start only, hostapd is not asked
 reset5gl; echo '#reacs=0' >> "$T/conf/hostapd-bcawl0.conf"

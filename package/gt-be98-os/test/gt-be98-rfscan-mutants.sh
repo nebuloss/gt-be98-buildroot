@@ -50,7 +50,7 @@ mutant "the noise term dropped" 's/: -95) + 100) \/ 30)$/: -95) + 100) \/ 30) * 
 mutant "a channel absent from one dump loses its record" 's/for (g in pc) if (!(g in seen) \&\& !(g in nd)) print pc\[g\] > out/;/'
 mutant "re-ACS: a block that needs a CAC is a move target" 's/if (!KNA\[k\] \&\& allowed(k)/if (allowed(k)/'
 mutant "re-ACS: a fixed channel is moved too" 's/if \[ "\$(conf_get "\$conf" channel)" != acs_survey \]; then/if false; then/'
-mutant "re-ACS: the dwell ignored" 's/if \[ \$((t - since)) -lt "\$REACS_DWELL" \]; then/if false; then/'
+mutant "re-ACS: the dwell ignored" 's/if \[ \$((t - since)) -lt "\$dwell" \]; then/if false; then/'
 mutant "re-ACS: one congested window moves" 's/if \[ "\$hot" -lt "\$REACS_HOT" \]; then/if false; then/'
 mutant "re-ACS: our own traffic counted as others" 's/clamp((WB\[of\] - WX\[of\] - WS\[of\]) \/ WT\[of\])/clamp(WB[of] \/ WT[of])/'
 mutant "re-ACS: hostapd state not checked" 's/if \[ "\$st" != ENABLED \]; then/if false; then/'
@@ -62,5 +62,9 @@ mutant "re-ACS: no back-off after a switch that was not made" 's/dwell=\$((REACS
 mutant "re-ACS: reacs=0 ignored" 's/if \[ "\$(conf_get "\$conf" .#reacs.)" = 0 \]; then/if false; then/'
 mutant "re-ACS: traffic never holds a move" 's/if \[ "\$kb" -gt "\$BG_MAX_KBPS" \] \&\& \[ "\$hold" -lt "\$REACS_HOLD" \]; then/if false; then/'
 mutant "re-ACS: traffic holds a move for ever" 's/\[ "\$hold" -lt "\$REACS_HOLD" \]/true/'
+mutant "re-ACS: a block that failed is tried again and again" 's/if (tried(k)) nt++/if (0) nt++/'
+mutant "re-ACS: a block that failed is left out for ever" 's/r\[1\] == KP\[k\] "\/" KW\[k\] \&\& r\[2\] + 0 > now) return 1/r[1] == KP[k] "\/" KW[k]) return 1/'
+mutant "re-ACS: a refused block is not remembered" 's/^\t\tbad_add "\$b" \$(args_op "\$args") "\$t"$/\t\t:/'
+mutant "re-ACS: the back-off outlives the channel" 's/^\t\tfl=0; meta_set "\$b" reacs_fails 0$/\t\t:/'
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
