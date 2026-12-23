@@ -145,6 +145,13 @@ check "shared bridge, a 3-link MLO network isolated: the plan's line, mld0 once"
 both "shared bridge, a 3-link MLO network isolated" "bcawl0-1=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3=0 mld0=1 rnr0.10=0"
 rm -f "$STATE/mlo.members" "$T/slots"
 
+# ... mld0 changes hands between two lists of one process: the open MLO network
+# goes, the isolated one becomes mld0
+{ hdr; net 1 10 "5gh 6g" 0 1; net 2 10 "5gh 6g" 1 1; } > "$T/nets"; render
+{ hdr; net 2 10 "5gh 6g" 1 1; net 5 10 "2g" 0 0; } > "$T/nets"; render
+check "mld0 is another network's now: listed for its new owner" '""|"mld0"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
+rm -f "$T/slots"
+
 # 6. a list without MLO: whole and shared bridges as before
 { hdr; net 1 10 "2g 5gl" 1 0; net 5 20 "2g" 1 0; net 6 20 "5gl" 0 0; } > "$T/nets"; render
 check "no MLO network: the lists as before" '"brwifi1"|"bcawl3-1"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
@@ -191,6 +198,47 @@ rm -f "$STATE/l2.conf"; mkdir -p "$T/run/gt-be98-l2"
 printf 'trunk rnr0\nuplink rnr0\nvid 10\nmade_bridge 1\nmade_vlan 1\nuser lan\n' > "$T/run/gt-be98-l2/brwifi1"
 guard_w
 check "teardown: the trunk VLAN stays, not isolated; the guard does nothing" "rnr0.10=0 0" "$(flags) $(grep -c . "$T/acts")"
+
+# 9. the calls in apply_hostapd (the real one; what needs a kernel, hostapd or
+# another tool is a stub): l2.conf names the isolated ports before the first
+# radio starts, so the guard never judges a port by an old list, and
+# isolate_ports runs after the last one. A radio's start is a fake: its BSSes
+# become ports, as hostapd makes them. The guard does not run here, or it
+# would hide a missing call
+rm -rf "${T:?}/run/gt-be98-l2"
+apply() (	# apply <what sta_prepare returns: 2 = a station's frequency changed>
+	STA_RC=$1
+	: > "$T/started"; radios; rm -f "$STATE/l2.conf"; rm -rf "$STATE/applied"
+	WIFI_BRIDGES='' WIFI_VLANS='' WIFI_ISOLATE='' WIFI_ISOLATE_BSS='' WIFI_STA=true WIFI_L2=true
+	for f in ap_override stop_legacy write_leds mon_prune vlan_prune net_yield hap_daemon_stop hap_daemon_start unit_remove \
+		rate_apply vif_prune br_prune net_prune sta_mon_apply mon_apply txp_apply members_up ids_prune mesh_apply; do
+		eval "$f() { :; }"
+	done
+	hap_running() { return 1; }
+	sta_prepare() { return "$STA_RC"; }
+	net_up() { port "$1" "$2.$3"; }
+	mld_create() { mld_want | while read -r i _; do mkdir -p "$S/$i"; done; }
+	unit_apply() {
+		local b i
+		echo "$1 $(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)" >> "$T/started"
+		awk -v d="$1" '$1 == "bss" && $2 == d { print $8, $3 }' "$STATE/gen/plan" > "$T/pp"
+		while read -r b i; do [ -e "$S/$b/brif/$i" ] || port "$b" "$i"; done < "$T/pp"
+		mkdir -p "$STATE/applied"; cp "$STATE/want/$1" "$STATE/applied/$1"
+	}
+	apply_hostapd
+)
+applied() {	# applied <name> <sta_prepare's rc> <l2.conf's two lists> <flags wanted>
+	apply "$2" >> "$T/out" 2>&1; a=$?
+	check "apply_hostapd, $1: rc 0, l2.conf complete at the start of each of the 4 radios" "0 4 $3" \
+		"$a $(wc -l < "$T/started" | tr -d ' ') $(cut -d' ' -f2- "$T/started" | sort -u)"
+	check "apply_hostapd, $1: the flags it leaves" "$4" "$(flags)"
+}
+{ hdr; net 1 10 "$ALL" 1 1; } > "$T/nets"
+applied "isolated MLO network" 0 '"brwifi1"|""' "bcawl0=1 bcawl1=1 bcawl2=1 bcawl3=1 mld0=1 rnr0.10=0"
+{ hdr; net 1 10 "$ALL" 1 1; net 5 10 "2g 5gl" 0 0; } > "$T/nets"
+SH_F="bcawl0-1=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3-1=0 bcawl3=1 mld0=1 rnr0.10=0"
+applied "shared bridge" 0 '""|"bcawl3 bcawl0 mld0"' "$SH_F"
+applied "shared bridge, rendered again for a station" 2 '""|"bcawl3 bcawl0 mld0"' "$SH_F"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED ($n checks)"; fi
 exit $fail
