@@ -1102,6 +1102,24 @@ check "twt=0 -> he_twt_responder=0 (6g, 5gl); twt=1 -> no line (2g)" "yes yes no
 	"$(hdr_has bcawl2 he_twt_responder=0) $(hdr_has bcawl0 he_twt_responder=0) $(grep -q '^he_twt_responder' "$T/o/hdr-bcawl3" && echo yes || echo no)"
 check "the single-BSS config carries he_twt_responder=0 too" 1 "$(grep -c '^he_twt_responder=0$' "$T/o/bss-bcawl2.conf")"
 conf_ok "twt"
+# [COLOR] bss_color: a number as given, auto from the radio address, nothing without the key
+{ printf 'radio=5gl\nbss_color=17\nradio=6g\nbss_color=auto\nradio=5gh\nbss_color=auto\n'; net 1 a sae password1 "2g 5gl 5gh 6g" 1; } > "$T/x3c"
+rm -f "$T/slots"; gen "$T/x3c"; check "bss_color=17 (5gl), auto (5gh, 6g), none (2g): accepted, no warning about it" "0 0" "$? $(grep -c bss_color "$T/err")"
+check "5gl: he_bss_color=17 once, in the radio and in the single-BSS config; 2g: none" "1 1 0" \
+	"$(grep -c '^he_bss_color=17$' "$T/o/hdr-bcawl0") $(grep -c '^he_bss_color=17$' "$T/o/bss-bcawl0.conf") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
+c5=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1") c6=$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl2")
+check "auto: 1..63, not the same on 5gh and 6g" yes "$([ "$c5" -ge 1 ] && [ "$c5" -le 63 ] && [ "$c6" -ge 1 ] && [ "$c6" -le 63 ] && [ "$c5" != "$c6" ] && echo yes || echo "no: $c5 $c6")"
+conf_ok "bss_color"
+rm -f "$T/slots"; gen "$T/x3c"; check "auto: the same colours at the next start" "$c5 $c6" \
+	"$(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl1") $(sed -n 's/^he_bss_color=//p' "$T/o/hdr-bcawl2")"
+check "auto: one value over every awk and shell (the documentation addresses of this test)" "27 7" "$c5 $c6"
+rm -f "$T/slots"; GT_BE98_BSS_COLOR=auto; export GT_BE98_BSS_COLOR; { net 1 a sae password1 "2g 5gl" 1; printf 'radio=2g\nbss_color=off\n'; } > "$T/x3d"; gen "$T/x3d"
+check "default auto: a colour on 5gl, none on 2g with bss_color=off" "0 1 0" "$? $(grep -c '^he_bss_color=' "$T/o/hdr-bcawl0") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
+{ printf 'radio=2g\nax=0\n'; net 1 a sae password1 2g 1; } > "$T/x3d"; rm -f "$T/slots"; gen "$T/x3d"
+check "default auto, 2g ax=0: no colour, no warning" "0 0 0" "$? $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3") $(grep -c bss_color "$T/err")"
+unset GT_BE98_BSS_COLOR
+{ printf 'radio=2g\nax=0\nbss_color=5\n'; net 1 a sae password1 2g 1; } > "$T/x3d"
+rm -f "$T/slots"; gen "$T/x3d"; check "2g ax=0 + bss_color=5: accepted, warned, no line" "0 1 0" "$? $(grep -c 'bss_color=5 ignored with ax=0' "$T/err") $(grep -c '^he_bss_color' "$T/o/hdr-bcawl3")"
 # [TWT-SR] HE spatial reuse (spr_*): hostapd he_spr_*, each field only with its SR Control bit
 { printf 'radio=5gl\nspr_ctrl=12\nspr_nsrg=10\nspr_srg_min=2\nspr_srg_max=15\nspr_srg_colors=1,2,10,63\nspr_srg_bssid=0 5\nradio=6g\nspr_ctrl=1\n'; net 1 a sae password1 "2g 5gl 6g" 1; } > "$T/x3s"
 rm -f "$T/slots"; gen "$T/x3s"; check "spr_ctrl=12 with its fields (5gl) + spr_ctrl=1 (6g): accepted" 0 $?
@@ -1215,7 +1233,7 @@ check "-F: feature txpower 1, range 1 31" "feature txpower 1|txpower 1 31" \
 	"$($SH "$G" -F | grep -E '^(feature )?txpower ' | tr '\n' '|' | sed 's/|$//')"
 rm -f "$T/slots"; gen "$T/x9"; cp "$T/slots.keep" "$T/slots.keep0"; cp "$T/slots" "$T/slots.keep"	# refuse() compares with this state
 for kv in 'radio=6g ax=0' 'radio=2g ax=2' 'radio=5gl be=2' 'radio=5gl twt=x' 'radio=2g zwdfs=1' 'radio=6g zwdfs=1' 'radio=5gl zwdfs=01' \
-	'radio=5gh monitor=yes' 'radio=2g led=2' 'radio=5gl txpower=0' 'radio=5gl txpower=32' 'radio=6g txpower=020' 'radio=2g txpower=max'; do
+	'radio=5gl bss_color=0' 'radio=5gl bss_color=64' 'radio=5gl bss_color=x' 'radio=5gh monitor=yes' 'radio=2g led=2' 'radio=5gl txpower=0' 'radio=5gl txpower=32' 'radio=6g txpower=020' 'radio=2g txpower=max'; do
 	{ printf '%s\n%s\n' "${kv%% *}" "${kv#* }"; net 1 a sae password1 2g 1; } > "$T/r"; refuse "$kv" "$T/r"
 done
 { net 1 a sae password1 2g 1; printf 'twt=1\n'; } > "$T/r"; refuse "network twt=1 (TWT is radio-wide)" "$T/r"
@@ -1237,6 +1255,7 @@ check "-F: the radio features he, eht, twt_responder, zwdfs, monitor, led" \
 	"feature he 1|feature eht 1|feature twt_responder 1|feature zwdfs 1|feature monitor 1|feature led 1|" \
 	"$(for k in he eht twt_responder zwdfs monitor led; do grep "^feature $k " "$T/feat"; done | tr '\n' '|')"
 check "-F: feature airtime 1" "feature airtime 1" "$(grep '^feature airtime' "$T/feat")"
+check "-F: feature bss_color 1" "feature bss_color 1" "$(grep '^feature bss_color ' "$T/feat")"
 check "-F: feature spr 1 (HE spatial reuse, TWT-SR)" "feature spr 1" "$(grep '^feature spr ' "$T/feat")"
 check "-F: station and routed networks, the station security modes" "feature station 1|feature routed 1|station_security psk2 psk2sae sae" \
 	"$(grep -E '^(feature (station|routed)|station_security) ' "$T/feat" | tr '\n' '|' | sed 's/|$//')"

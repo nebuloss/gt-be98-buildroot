@@ -32,7 +32,10 @@
 # HE); be=0|1 is EHT (802.11be, Wi-Fi 7): on by default on 5gl/5gh/6g, off
 # on 2g, where the firmware never beamforms a Wi-Fi 7 client and Wi-Fi 6 is
 # faster (be=1 turns it on there); twt=0 turns hostapd's TWT responder off
-# (on by default, HE radios only); zwdfs=1 (5gl/5gh, a DFS channel,
+# (on by default, HE radios only); bss_color=auto|1..63 gives the radio a
+# BSS colour, by which neighbours on the same channel can transmit over its
+# frames when it is far enough (spatial reuse; without the key hostapd
+# announces "disabled"); zwdfs=1 (5gl/5gh, a DFS channel,
 # country set) is zero-wait DFS: the radio starts at once on a non-DFS
 # channel, the DFS channel's CAC runs in the background, then hostapd moves
 # there; monitor=1 makes the radio a
