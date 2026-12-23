@@ -518,7 +518,10 @@
 #                                   has the bridge, isolate, max_clients, kv,
 #                                   rate, airtime and schedule settings of the
 #                                   network. Not with hidden=1 or mld_ap=1;
-#                                   psk2sae: WPA2/WPA3, pure SAE on 6 GHz;
+#                                   psk2sae: WPA2/WPA3, pure SAE on 6 GHz; a
+#                                   client that comes in with WPA3 must
+#                                   protect its management frames (PMF), one
+#                                   that comes in with WPA2 need not;
 #                                   sae-ext: WPA3 for Wi-Fi 7 clients too:
 #                                   SAE and SAE-EXT-KEY (AKM 24), CCMP and
 #                                   GCMP-256, H2E only, groups 19 20 (open-
@@ -1122,8 +1125,10 @@
 #     enabled=0|1                   default 1; 0 keeps the settings, no BSS
 #     ssid=...                      1-32 bytes, never broadcast (hidden)
 #     security=sae|psk2sae          default sae (WPA3-SAE, PMF required);
-#                                   psk2sae: WPA2/WPA3 (an older leaf). 6g:
-#                                   sae (psk2sae is written as sae there)
+#                                   psk2sae: WPA2/WPA3 (an older leaf; PMF is
+#                                   optional there for WPA3 too, unlike on a
+#                                   network). 6g: sae (psk2sae is written as
+#                                   sae there)
 #     passphrase=...                8-63 printable ASCII
 #     leaf=aa:bb:cc:dd:ee:ff        REQUIRED, exactly one: the leaf's station
 #                                   address (the only station admitted;
@@ -3470,8 +3475,13 @@ END {
 				# AKM 12 (firmware wpa_auth bit 22, inside its AP MLD gate), GCMP-256 for
 				# data and group, BIP-GMAC-256 (the driver stamps it as the firmware `bip`)
 				else if (s == "wpa3-eap-192") { print "wpa_key_mgmt=WPA-EAP-SUITE-B-192" > f; print "ieee80211w=2" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
+				# WPA2/WPA3: PMF stays optional for the WPA2 client (ieee80211w=1), and an SAE
+				# client has to have it (sae_require_mfp=1: hostapd.conf's transition mode, and
+				# what hostapd's own WPS writes for these two AKMs). Without the line
+				# hostapd takes an SAE client that offers no PMF. Not the backhaul= block, whose
+				# only client is a leaf somebody else configured.
 				# [MLO-SEC] the SAE of an MLD link is H2E only (as sae below): sae_pwe=1 there
-				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK " (ft[i] ? "FT-PSK " : "") "SAE" > f; print "ieee80211w=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
+				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK " (ft[i] ? "FT-PSK " : "") "SAE" > f; print "ieee80211w=1" > f; if (!bh[i]) print "sae_require_mfp=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
 				# [MLO-SEC] SAE-EXT-KEY (AKM 24, 802.11-2024 12.4): H2E only; groups 19 (P-256) and
 				# 20 (P-384), whose longer key the AKM exists for; the driver maps AKM 24 to the
 				# firmware wpa_auth bit 23 (bca_cfg80211_ap_crypto.c AP AKM table)

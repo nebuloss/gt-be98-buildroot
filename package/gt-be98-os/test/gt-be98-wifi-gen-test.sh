@@ -36,6 +36,8 @@ plan_bss() { awk '$1 == "bss" { print $3, $4, $5, $6, $7, $8 }' "$T/o/plan"; }
 # BSSID of ifname $1
 bssid_of() { awk -v i="$1" '$1 == "bss" && $3 == i { print $7 }' "$T/o/plan"; }
 has() { grep -qx "$2" "$T/o/sec-$1" && echo yes || echo no; }
+# the number of sae_require_mfp=1 lines in the section of each ifname, "-" for none (another value shows as it is)
+mfpl() { for x in "$@"; do awk '/^sae_require_mfp/ { n++; if ($0 != "sae_require_mfp=1") bad = bad $0 } END { printf "%s ", bad != "" ? bad : n ? n : "-" }' "$T/o/sec-$x"; done | sed 's/ $//'; }
 conf_ok() {	# every generated config parses with hostapd (when available)
 	[ -n "$CONFCHECK" ] || { echo "skip $1 (no hostapd-confcheck)"; return 0; }
 	if "$CONFCHECK" "$T"/o/hostapd-*.conf "$T"/o/bss-*.conf > "$T/cc" 2>&1; then
@@ -136,6 +138,11 @@ check "6 GHz discovery on a PSC channel (default 37): probe responses, 6 GHz onl
 	"$(has bcawl2 unsol_bcast_probe_resp_interval=20) $(has bcawl2 fils_discovery_max_interval=20) $(has bcawl3 unsol_bcast_probe_resp_interval=20) $(has bcawl0-1 unsol_bcast_probe_resp_interval=20) $(has bcawl1 unsol_bcast_probe_resp_interval=20)"
 check "home transition: PSK+SAE, PMF optional, H2E+HnP" "yes yes yes" \
 	"$(has bcawl0-1 'wpa_key_mgmt=WPA-PSK SAE') $(has bcawl0-1 ieee80211w=1) $(has bcawl0-1 sae_pwe=2)"
+# WPA2/WPA3: a WPA3 (SAE) client must have PMF, a WPA2 one need not
+check "home transition: sae_require_mfp=1 on 2.4, 5 low and 5 high, once; none on the open guest and the WPA2 iot" "1 1 1 - -" \
+	"$(mfpl bcawl3-1 bcawl0-1 bcawl1-1 bcawl3 bcawl3-2)"
+check "home transition: in the single-BSS config (ADD bss_config) too, in no other of this list" "bss-bcawl0-1.conf bss-bcawl1-1.conf bss-bcawl3-1.conf" \
+	"$(cd "$T/o" && grep -l '^sae_require_mfp=1$' bss-*.conf | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 check "isolate -> ap_isolate=1 (guest only)" "yes no" "$(has bcawl3 ap_isolate=1) $(has bcawl3-1 ap_isolate=1)"
 check "wmm_enabled=1 everywhere" "" "$(for f in "$T"/o/sec-*; do grep -qx wmm_enabled=1 "$f" || echo "${f##*/}"; done)"
 check "5gl radio lines (ch 40, 80 MHz)" "channel=40 ht_capab=[HT40-] vht_oper_chwidth=1 vht_oper_centr_freq_seg0_idx=42" \
@@ -176,6 +183,7 @@ sed 's/^bands=2g 5gl 5gh$/bands=2g 5gl 5gh 6g/' "$T/n1" > "$T/n2"
 gen "$T/n2"; check "home on 6g: accepted" 0 $?
 check "6g home: SAE, H2E only, PMF required, no PSK" "yes yes yes yes no" \
 	"$(has bcawl2-1 wpa_key_mgmt=SAE) $(has bcawl2-1 sae_pwe=1) $(has bcawl2-1 ieee80211w=2) $(has bcawl2-1 sae_require_mfp=1) $(grep -q WPA-PSK "$T/o/sec-bcawl2-1" && echo yes || echo no)"
+check "home on 6g: sae_require_mfp=1 once on each of its four BSSes" "1 1 1 1" "$(mfpl bcawl3-1 bcawl0-1 bcawl1-1 bcawl2-1)"
 check "home keeps its slots/BSSIDs elsewhere" "b2:00:5e:00:53:a1 d2:00:5e:00:53:a5" "$(bssid_of bcawl3-1) $(bssid_of bcawl0-1)"
 conf_ok "6g SAE"
 # the instrument's negative control: hostapd must refuse WPA2 / no PMF on 6 GHz
@@ -1040,6 +1048,7 @@ check "ft=1: one mobility domain per network, on every radio of it" "1" \
 	"$(grep -h '^mobility_domain=' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0" | sort -u | wc -l | tr -d ' ')"
 check "ft=1 psk2sae: FT-PSK on 2.4 GHz, none on the 6 GHz SAE BSS" "yes no" \
 	"$(has bcawl3-1 'wpa_key_mgmt=WPA-PSK FT-PSK SAE') $(grep -q '^mobility_domain=' "$T/o/sec-bcawl2" && echo yes || echo no)"
+check "ft=1: sae_require_mfp=1 on the psk2sae BSS, none on the two WPA2 networks (FT or not)" "1 - -" "$(mfpl bcawl3-1 bcawl3 bcawl3-2)"
 check "ft=0 (network 3): no FT line" "" "$(grep -hE '^(mobility_domain|ft_|nas_identifier)' "$T/o/sec-bcawl3-2")"
 check "ft=1: the MDID is the SSID's (networks a and b differ)" "2" "$(grep -h '^mobility_domain=' "$T"/o/sec-* | sort -u | wc -l | tr -d ' ')"
 conf_ok "ft"
@@ -2052,6 +2061,7 @@ rm -f "$T/slots"; gen "$T/bh2"; check "backhaul=6g psk2sae: accepted, SAE on 6 G
 	"$? $(has bcawl2-1 wpa_key_mgmt=SAE) $(has bcawl2-1 fils_discovery_max_interval=20) $(has bcawl2-1 unsol_bcast_probe_resp_interval=20)"
 { net 1 a sae password1 "5gl" 1; nl 'backhaul=5gl|ssid=mesh5|security=psk2sae|passphrase=password55|leaf=02:00:00:00:00:0a'; } > "$T/bh3"
 rm -f "$T/slots"; gen "$T/bh3"; check "backhaul=5gl psk2sae: WPA-PSK SAE, PMF optional" "0 yes yes" "$? $(has bcawl0-1 'wpa_key_mgmt=WPA-PSK SAE') $(has bcawl0-1 ieee80211w=1)"
+check "backhaul=5gl psk2sae: no sae_require_mfp (the leaf's join is as it was); the sae network beside it has it" "- 1" "$(mfpl bcawl0-1 bcawl0)"
 # alone on its radio, the backhaul is the anchor
 { net 1 a sae password1 "2g" 1; nl 'backhaul=5gl|ssid=mesh5|passphrase=password55|leaf=02:00:00:00:00:0a'; } > "$T/bh4"
 rm -f "$T/slots"; gen "$T/bh4"; check "backhaul alone on 5gl: the anchor bcawl0" "0 backhaul 5gl bcawl0 bcawl0" "$? $(grep '^backhaul ' "$T/o/plan" | cut -d' ' -f1-4)"
@@ -2185,6 +2195,7 @@ check "wps=1: no static AP PIN, no label/display method, anywhere" "" "$(cat "$T
 check "wps=1: one UUID on both WPS BSSes, RFC 4122 shape" "1 yes" \
 	"$(cat "$T"/o/sec-* | grep '^uuid=' | sort -u | wc -l | tr -d ' ') $(grep -qE '^uuid=[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$' "$T/o/sec-bcawl3" && echo yes || echo no)"
 check "wps=1: the single-BSS config carries it too" "1" "$(grep -c '^wps_state=2$' "$T/o/bss-bcawl0.conf")"
+check "wps=1: sae_require_mfp=1 on the psk2sae BSSes, none on the WPA2 ones" "1 1 1 - -" "$(mfpl bcawl3 bcawl0 bcawl2 bcawl3-1 bcawl0-1)"
 conf_ok "wps=1 psk2sae"
 { net 1 w psk2 password1 2g 10; printf 'wps=1\n'; } > "$T/wps2"
 gen "$T/wps2"; check "wps=1 on psk2 2.4 GHz only: wps_rf_bands=g" "0 yes" "$? $(has bcawl3 wps_rf_bands=g)"
@@ -2480,6 +2491,7 @@ conf_ok "MLO-SEC sae-ext-only configs"
 check "MLO-SEC psk2sae: accepted, an MLD" "0 1" "$? $(grep -c '^mld mld0 ' "$T/o/plan")"
 check "MLO-SEC psk2sae: the 6 GHz link SAE, PMF required; the 5 GHz-high link WPA-PSK SAE, PMF optional, H2E" "yes yes yes yes yes" \
 	"$(has bcawl2-mld0 wpa_key_mgmt=SAE) $(has bcawl2-mld0 ieee80211w=2) $(has bcawl1-mld0 'wpa_key_mgmt=WPA-PSK SAE') $(has bcawl1-mld0 ieee80211w=1) $(has bcawl1-mld0 sae_pwe=1)"
+check "MLO-SEC psk2sae: sae_require_mfp=1 on both links and on the plain 2.4 GHz BSS" "1 1 1" "$(mfpl bcawl2-mld0 bcawl1-mld0 bcawl3)"
 check "MLO-SEC psk2sae: the plain 2.4 GHz BSS keeps sae_pwe=2" "yes" "$(has bcawl3 sae_pwe=2)"
 conf_ok "MLO-SEC psk2sae configs"
 { mlo_radios; printf 'network=1\nssid=Home\nsecurity=owe\nbands=2g 5gh 6g\nvlan=921\nmld_ap=1\n'; } > "$T/ms4"; rm -f "$T/slots"; gen "$T/ms4" -c -M 1
@@ -2709,6 +2721,7 @@ check "repeater=ap: accepted, the uplink 4addr, the AP (network 100001) on bcawl
 { nl "$RA|ap_ssid=extender|ap_security=psk2sae|ap_passphrase=password7"; net 1 a sae password1 2g 5; } > "$T/ra2"
 rm -f "$T/slots"; gen "$T/ra2" -L "$T/objs"
 check "repeater=ap: ap_ssid/ap_security/ap_passphrase name the AP" "0 yes" "$? $(grep -q 'repeater=ap: the AP "extender" on radio 5gl' "$T/err" && echo yes || echo no)"
+check "repeater=ap ap_security=psk2sae: sae_require_mfp=1 on that AP" "1" "$(mfpl "$(awk '$1 == "bss" && $5 == 100001 { print $3 }' "$T/o/plan")")"
 { nl 'station=5gl|ssid=up|security=sae|passphrase=password9|repeater=ap'; net 1 a sae password1 2g 5; } > "$T/ra3"
 rm -f "$T/slots"; gen "$T/ra3" -L "$T/objs"
 check "repeater=ap without vlan=: refused, named" "1 yes" "$? $(grep -q 'repeater=ap needs vlan= (the client bridge the AP extends)' "$T/err" && echo yes || echo no)"
@@ -2830,6 +2843,7 @@ mlo_refuse "$T/r" "ocv=1 refused with mld_ap=1"
 # sae_h2e_only=1: sae_pwe=1 on the SAE BSSes of a psk2sae network (2.4/5 GHz; 6 GHz is 1 anyway)
 { net 1 a psk2sae password1 "2g 5gl 6g" 1; printf 'sae_h2e_only=1\n'; net 2 b psk2sae password2 "2g" 2; } > "$T/h2e"
 rm -f "$T/slots"; gen "$T/h2e"; check "sae_h2e_only=1: accepted" 0 $?
+check "sae_h2e_only=1: sae_require_mfp=1 on every BSS of both networks" "1 1 1 1" "$(mfpl bcawl3 bcawl0 bcawl2 bcawl3-1)"
 check "sae_h2e_only=1: network 1 sae_pwe=1 on 2g/5gl/6g, network 2 keeps 2" "yes yes yes yes" \
 	"$(has bcawl3 sae_pwe=1) $(has bcawl0 sae_pwe=1) $(has bcawl2 sae_pwe=1) $(has bcawl3-1 sae_pwe=2)"
 conf_ok "sae_h2e_only"
