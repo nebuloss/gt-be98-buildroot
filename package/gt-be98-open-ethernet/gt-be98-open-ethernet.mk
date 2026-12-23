@@ -95,7 +95,9 @@
 #  RT-BE86U boot, lab twin qbrtwin2). series.rtbe86u only: a GT-BE98 kernel is unchanged. linux-dirclean needed.
 # oe-rc17.4-int-2026-12-17 510ea8c2 (int lane, RC17.4): RC17.3 7337cdef + patch-header scrub (neutral author; image unchanged)
 # oe-be86u-int-2026-12-22: RC17.4's 510ea8c2 (header scrub) + the RT-BE86U line bafbcc36 merged, no conflict
-GT_BE98_OPEN_ETHERNET_VERSION = 83f88fedbec1ed1e9ba51aaeaabcf6c11ccdb5b0
+# D-LEAF-1 fix: oe-be86u-int-dleaf1fix-2026-12-23 ffb85795 = oe-be86u-int-2026-12-22 83f88fed + ONE commit (a8b1c23f picked):
+#  the queue manager's token-fetch address and buffer base are written before the first queue enable, as the vendor does.
+GT_BE98_OPEN_ETHERNET_VERSION = ffb85795af18c41efbe407f30123c26b85040eb1
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
