@@ -240,7 +240,9 @@
 # network: as before), else its isolated SSIDs' BSS netdevs go into
 # WIFI_ISOLATE_BSS (l2.conf; gt-be98-netguard keeps both). An MLO network
 # (mld_ap=1) has its plain BSSes and its AP MLD mld<k>, ONE port for all its
-# links: all of them are isolated. A Linux bridge
+# links: isolate=1 holds for each of them (not for the hidden placeholder
+# BSSes gt-be98-mlo-<band>: isolated only with the whole bridge). The port of
+# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS. A Linux bridge
 # isolates PORT FROM PORT: an isolated BSS reaches the non-isolated members
 # of its network (the trunk VLAN, the jacks, the gateway address, a
 # non-isolated SSID's clients), never another isolated port.
@@ -509,8 +511,10 @@ vlan_prune() {
 
 # isolate the Wi-Fi ports (bcawl*, an AP MLD's mld<k>: the names of
 # gt-be98-netguard's rule 3) of the WIFI_ISOLATE bridges and the
-# WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header),
-# never the trunk VLAN
+# WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header)
+# with their 4-address clients' ports <netdev>.sta<n> (matched by the
+# netdev, never listed: the guard reads no name with a dot), never the trunk
+# VLAN
 isolate_ports() {
 	local b p f
 	for b in $1; do
@@ -519,7 +523,7 @@ isolate_ports() {
 			p=${p##*/}
 			case "$p" in bcawl*|mld[0-9]*) ;; *) continue ;; esac
 			f=off
-			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" $p "*) f=on ;; esac
+			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" ${p%%.sta[0-9]*} "*) f=on ;; esac
 			bridge link set dev "$p" isolated $f
 		done
 	done
@@ -2875,7 +2879,8 @@ status() {
 			ports=
 			for p in "/sys/class/net/$i/brif"/*; do
 				[ -e "$p" ] || continue
-				case " $isb " in *" ${p##*/} "*) ports="$ports${p##*/}(isolated) " ;; *) ports="$ports${p##*/} " ;; esac
+				p=${p##*/}
+				case " $isb " in *" ${p%%.sta[0-9]*} "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
 			done
 			einfo "bridge $i: ports $ports$(case " $iso " in *" $i "*) echo "(Wi-Fi ports isolated)" ;; esac)"
 		else
