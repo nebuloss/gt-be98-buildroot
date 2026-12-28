@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
 # Build and run hostapd-csa-end-test (test/hostapd-csa-end-test.c) on the BUILD host from a hostapd tree that
-# carries the board patches (0001-0014, 0016-0021), the way build-hostapd-dfs-bg-test.sh builds its test (the
+# carries the board patches (0001-0014, 0016-0022), the way build-hostapd-dfs-bg-test.sh builds its test (the
 # target's .config, no libnl, driver "none", the driver and beacon calls wrapped).
 #   sh test/build-hostapd-csa-end-test.sh HOSTAPD_SRC WORKDIR
 #   sh test/build-hostapd-csa-end-test.sh --selftest HOSTAPD_SRC WORKDIR
@@ -48,6 +48,8 @@ rc=0; "$w/t-given" || rc=$?
 [ $rc = 0 ] || { echo "RED (selftest: the given tree is RED)"; exit 1; }
 fail=0
 rm -rf "$w/cb"; cp -a "$src" "$w/cb"
+# 0022 sits on top of 0021's code: off first
+(cd "$w/cb" && patch -p1 -R -s < "$pd/0022-dfs-start-narrower-during-a-non-occupancy-period.patch")
 for k in 0021-dfs-background-chain-after-any-switch 0020-csa-ends-where-the-radio-is; do
 	(cd "$w/cb" && patch -p1 -R -s < "$pd/$k.patch")
 	build "$w/cb" "$w/t-cb"

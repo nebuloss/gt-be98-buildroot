@@ -1,0 +1,137 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] DFS: a start while the configured width is out of service
+ after a radar goes down in width instead of waiting for up to 30 minutes
+
+hostapd 2.12 (src/ap/dfs.c). hostapd_handle_dfs() looked for another block
+only at the configured width (dfs_set_valid_channel()). On 5 GHz-high in an
+ETSI country at 80 MHz there is one block (100/80), so a network that was made
+or changed after a radar on it stayed off until the non-occupancy period ended,
+while the radar path itself (dfs_downgrade_bandwidth()) served 132/40 (router
+run 2026-12-28: radar at 75 s, 132/40 on air from 138 s, network made again at
+1174 s: never on air).
+
+1. hostapd_handle_dfs(): no block of the configured width: go narrower with
+   dfs_downgrade_bandwidth(), as the radar path does: a block that is ready is
+   served at once, else one is cleared with its full CAC. A channel in its
+   non-occupancy period is never used. Nothing at any width: wait as before,
+   with the configured width kept.
+2. The kernel reports the end of the period per 20 MHz channel. The wait now
+   ends 1 s after the last of these events: otherwise 1. would take half of the
+   configured block after two of its four events.
+3. A wait that ends on a channel that is ready went nowhere (the return value
+   1 of hostapd_handle_dfs() was dropped): the setup now continues.
+
+The way back to the configured width is 0005's: it needs a background chain
+(enable_background_radar=1). Without one the AP keeps the narrower width until
+it is started again, as after a radar in service. Applies after 0021.
+Host test: test/hostapd-dfs-wide-test.c, mode "nop".
+---
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -664,6 +664,51 @@
+ }
+ 
+ 
++/*
++ * gt-be98 0022: a start (or the end of a wait) while every block of the
++ * configured width is out of service after a radar: go down in width as the
++ * radar path does (dfs_downgrade_bandwidth(): at each width a block that is
++ * ready, else one to clear with a full CAC). Nothing at any width: the
++ * configuration keeps its width, for the block to be used when its
++ * non-occupancy period ends.
++ */
++static int dfs_set_narrower_channel(struct hostapd_iface *iface)
++{
++	struct hostapd_channel_data *channel;
++	enum dfs_channel_type type = DFS_ANY_CHANNEL;
++	u8 old_w = hostapd_get_oper_chwidth(iface->conf);
++	int old_chan = iface->conf->channel;
++	u8 cf1 = 0, cf2 = 0, op_class, chan;
++	int sec = 0;
++
++	if (old_w == CONF_OPER_CHWIDTH_USE_HT)
++		return -1;
++	/* the block to go back to, where a background chain can clear it */
++	if (dfs_use_radar_background(iface))
++		dfs_note_cfg_chwidth(iface);
++	channel = dfs_downgrade_bandwidth(iface, &sec, &cf1, &cf2, &type);
++	if (!channel) {
++		hostapd_set_oper_chwidth(iface->conf, old_w);
++		return -1;
++	}
++
++	iface->freq = channel->freq;
++	iface->conf->channel = channel->chan;
++	iface->conf->secondary_channel = sec;
++	hostapd_set_oper_centr_freq_seg0_idx(iface->conf, cf1);
++	hostapd_set_oper_centr_freq_seg1_idx(iface->conf, cf2);
++	if (ieee80211_freq_to_channel_ext(
++		    channel->freq, sec, hostapd_get_oper_chwidth(iface->conf),
++		    &op_class, &chan) != NUM_HOSTAPD_MODES)
++		iface->conf->op_class = op_class;
++	wpa_printf(MSG_INFO,
++		   "DFS: no block of the configured %d MHz is in service (chan %d, radar): starting on chan %d width %d MHz",
++		   dfs_chwidth_mhz(old_w, 1), old_chan, channel->chan,
++		   dfs_chwidth_mhz(hostapd_get_oper_chwidth(iface->conf), sec));
++	return 0;
++}
++
++
+ static int set_dfs_state_freq(struct hostapd_iface *iface, int freq, u32 state)
+ {
+ 	struct hostapd_hw_modes *mode;
+@@ -920,7 +965,10 @@
+ 		wpa_printf(MSG_DEBUG, "DFS %d chans unavailable - choose other channel: %s",
+ 			   res, res ? "yes": "no");
+ 		if (res) {
+-			if (dfs_set_valid_channel(iface, skip_radar) < 0) {
++			if (dfs_set_valid_channel(iface, skip_radar) < 0 &&
++			    dfs_set_narrower_channel(iface) < 0) {
++				wpa_printf(MSG_INFO,
++					   "DFS: no channel in service at any width: waiting for a non-occupancy period to end");
+ 				hostapd_set_state(iface, HAPD_IFACE_DFS);
+ 				return 0;
+ 			}
+@@ -1380,8 +1428,27 @@
+  * restarted AP never got a background chain again (it is started only when
+  * channel == -1). The configured block (cfg_*) stays: it is the way back.
+  */
++/*
++ * gt-be98 0022: the kernel reports the end of a non-occupancy period per 20 MHz
++ * channel, one event after the other. A start on the first of them would find
++ * the configured block still partly out of service and go narrower (or, with
++ * two of four, take half of it): wait until the events are in.
++ */
++#define DFS_NOP_SETTLE_S 1
++
++static void hostapd_dfs_wait_over(void *eloop_ctx, void *timeout_ctx)
++{
++	struct hostapd_iface *iface = eloop_ctx;
++
++	if (iface->conf && iface->state == HAPD_IFACE_DFS &&
++	    !iface->cac_started && hostapd_handle_dfs(iface) == 1)
++		hostapd_setup_interface_complete(iface, 0);
++}
++
++
+ void hostapd_dfs_background_deinit(struct hostapd_iface *iface)
+ {
++	eloop_cancel_timeout(hostapd_dfs_wait_over, iface, ELOOP_ALL_CTX);
+ 	eloop_cancel_timeout(hostapd_dfs_background_retry, iface, ELOOP_ALL_CTX);
+ 	iface->radar_background.channel = -1;
+ 	iface->radar_background.freq = 0;
+@@ -2342,8 +2409,12 @@
+ 		      cf1, cf2, HOSTAPD_CHAN_DFS_USABLE);
+ 
+ 	if (iface->state == HAPD_IFACE_DFS && !iface->cac_started) {
+-		/* Handle cases where all channels were initially unavailable */
+-		hostapd_handle_dfs(iface);
++		/* Handle cases where all channels were initially unavailable
++		 * (gt-be98 0022: once the events of the whole block are in) */
++		eloop_cancel_timeout(hostapd_dfs_wait_over, iface,
++				     ELOOP_ALL_CTX);
++		eloop_register_timeout(DFS_NOP_SETTLE_S, 0,
++				       hostapd_dfs_wait_over, iface, NULL);
+ 	} else if (dfs_use_radar_background(iface) &&
+ 		   iface->radar_background.channel == -1) {
+ 		/* Reset radar background chain if disabled */
