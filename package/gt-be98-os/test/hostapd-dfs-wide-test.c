@@ -30,9 +30,9 @@
  *        100/160 (5500, cf1 5570); no CAC on the main chain;
  *     H2 that CAC completes: one CSA, to 100/160 (5500, cf1 5570), that passes
  *        the old-frequency check; no AP stop.
- *   hostapd-dfs-wide-test nop1..nop6 CONF   (board patch 0022) CONF = channel=100,
+ *   hostapd-dfs-wide-test nop1..nop7 CONF   (board patch 0022) CONF = channel=100,
  *                                   80 MHz (seg0 106), DE, chanlist=100-112
- *                                   132-136; nop5: enable_background_radar=1
+ *                                   132-136; nop5, nop7: enable_background_radar=1
  *     a start while 100/80 is in its non-occupancy period, 144-165 disabled.
  *     nop1 132/40 ready: served at once, no CAC;
  *     nop2 132/40 not cleared: its full CAC on the main chain;
@@ -41,6 +41,8 @@
  *     nop4 the same, but the period of 132-136 ends first: CAC of 132/40;
  *     nop5 as nop1 with a background chain: the way back to 100/80;
  *     nop6 a wait that ends on a ready channel: the setup continues.
+ *     nop7 a radar in the first CAC of 100/80, with a background chain: 132/40,
+ *          and the way back to 100/80 after the period.
  *     Without 0022 all but nop3 are RED.
  * Without 0010 every lo / hi scenario is RED: L1/H1 run the CAC on the main chain
  * (0004's fallback: the AP silent for the CAC).
@@ -267,6 +269,26 @@ static int one_main_cac(int freq, int bw, int cf1)
 	       cac[0].cf1 == cf1;
 }
 
+/* 0022: a radar in the first CAC: the way back is to the configured block */
+static void radar_in_first_cac(struct hostapd_iface *iface)
+{
+	int r = hostapd_handle_dfs(iface);
+
+	CHECK(r == 0 && one_main_cac(5500, 80, 5530), "nop7 the start clears 100/80 on the main chain (ret %d, %d CAC)", r, ncac);
+	hostapd_dfs_radar_detected(iface, 5500, 1, 1, CHAN_WIDTH_80, 5530, 0);
+	CHECK(ndone == 1 && on(iface, 132, 40), "nop7 the radar moves it to 132/40 (channel %d)", iface->conf->channel);
+	r = hostapd_handle_dfs(iface);	/* the setup goes on there: its CAC, then the start */
+	CHECK(r == 0 && ncac == 2 && !cac[1].bg && cac[1].freq == 5660, "nop7 132/40 gets its full CAC (ret %d, %d CAC)", r, ncac);
+	set_dfs(5660, 5680, HOSTAPD_CHAN_DFS_AVAILABLE);
+	iface->cac_started = 0;
+	r = hostapd_handle_dfs(iface);
+	CHECK(r == 1 && ncac == 2, "nop7 it serves on 132/40 (ret %d, %d CAC)", r, ncac);
+	iface->state = HAPD_IFACE_ENABLED;
+	nop_ends(iface, 5500, 5560);
+	CHECK(last_bg(5500, 80, 5530) && iface->radar_background.upgrade,
+	      "nop7 after the period the background chain clears 100/80, marked the way back (%d CAC)", ncac);
+}
+
 /* 0022: a start during the non-occupancy period of the configured block */
 static void nop_case(struct hostapd_iface *iface, int k)
 {
@@ -352,7 +374,10 @@ int main(int argc, char *argv[])
 		for (f = 5720; f <= 5825; f += 5)	/* 144 and 149-165 are disabled in DE */
 			if (chan_of(f))
 				chan_of(f)->flag |= HOSTAPD_CHAN_DISABLED;
-		nop_case(iface, nop);
+		if (nop == 7)
+			radar_in_first_cac(iface);
+		else
+			nop_case(iface, nop);
 	} else if (!hi) {
 		/* L1: the cold start of 36/160 */
 		r = hostapd_handle_dfs(iface);
