@@ -138,7 +138,9 @@
 #  limit after a firmware halt (43983964): the host no longer takes over a control reply unless a bench switch asks for
 #  it, and after two halts within 25 s of a client join on one channel and radio, client joins there are refused until
 #  the module is loaded again. The MLO, single-radio and bench flavours build. Not run on a router.
-GT_BE98_OPEN_WIFI_VERSION = fac8b9f1357ea912755bf2314ff64c6046c02f84
+# 2026-12-28 8f727207 (imgint22j): one-channel scan for a station's request, the router as a client starts to rejoin
+#  after 0.16 s instead of 3.26 s; on top of fac8b9f1 (imgint22i)
+GT_BE98_OPEN_WIFI_VERSION = 8f727207c874c0483fcaf1bdfa0a420ed3e37c8c
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
