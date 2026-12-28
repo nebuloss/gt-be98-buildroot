@@ -868,7 +868,7 @@
 #                                   link radio is a plain one (another network
 #                                   of the list, else a hidden placeholder
 #                                   gt-be98-mlo-<band>, the first MLO network's
-#                                   security and bridge: one per radio, whatever
+#                                   security, bridge and isolate=: one per radio, whatever
 #                                   the number of MLDs), each MLD link a later
 #                                   bss=mld<k> (mld_ap=1, mld_addr = its 6 GHz
 #                                   link's BSSID, the 6 GHz index rule of any
@@ -2632,6 +2632,8 @@ END {
 				newnet(n == 1 ? MLPH6 : n == 2 ? MLPH5 : MLPH2); mlph[ci] = 1; hid[ci] = 1; sec[ci] = (sec[mldi] == "owe" || iseap(sec[mldi])) ? sec[mldi] : "sae"; pass[ci] = pass[mldi]
 				rs[ci] = rs[mldi]; rp[ci] = rp[mldi]; rk[ci] = rk[mldi]; as[ci] = as[mldi]; ap[ci] = ap[mldi]; ak[ci] = ak[mldi]
 				ssid[ci] = "gt-be98-mlo-" b; vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; nb[ci] = 1; hasb[ci, b] = 1
+				# that network's password opens it, so it is isolated like it (the service does the port)
+				iso[ci] = iso[mldi]
 			}
 		}
 		for (k = 0; k < nml; k++) {
