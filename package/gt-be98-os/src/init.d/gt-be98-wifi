@@ -1539,11 +1539,18 @@ gen_networks() {
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
 	[ -f "$n" ] || { eerror "WIFI_NETWORKS $n: missing"; return 1; }
 	[ "${REGDB_OK:-0}" = 1 ] && cc=-c
-	# the schedules are read at the current local time, if it can be trusted
-	if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
-		now=$("$WIFI_SCHED" now 2>/dev/null) ||
-			ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
+	# the schedules are read at the current local time, if it can be trusted.
+	# "again" keeps the first run's reading (SCHED-ONE-READING): with a second
+	# one, a window that opens in between brought up a network whose isolation
+	# the first run had not seen. gt-be98-wifi-sched catches up within a minute
+	if [ "${1:-}" != again ]; then
+		GEN_NOW=
+		if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
+			GEN_NOW=$("$WIFI_SCHED" now 2>/dev/null) ||
+				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
+		fi
 	fi
+	now=${GEN_NOW:-}
 	macs=$(radio_macs)
 	wifi_max_bss
 	up=$(sta_freqs)
