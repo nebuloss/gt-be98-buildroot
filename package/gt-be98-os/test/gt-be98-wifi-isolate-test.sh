@@ -187,6 +187,21 @@ for m in 1 0; do
 	guard_w
 	check "... the guard has nothing to put back" "0" "$(grep -c 'isolated=' "$T/acts")"
 done
+# ... and the clock moves between the two runs, into the isolated network's
+# window, out of it, or becomes trusted: the second run keeps the first one's
+# reading, or the network comes up with its isolation unknown (D-ISO-SCHED-1)
+printf '#!/bin/sh\n[ "$1" = now ] && [ -s "%s/now" ] && cat "%s/now"\n' "$T" "$T" > "$T/bin/fake-sched"; chmod +x "$T/bin/fake-sched"
+WIFI_SCHED="$T/bin/fake-sched"
+for c in "6 09:00|1 09:00|off|0" "1 09:00|6 09:00|on|2" "|6 09:00|on|2" "6 09:00||off|0"; do
+	{ hdr; net 1 10 "2g 5gl" 1 0; echo 'schedule=weekdays@08:00-18:00'; net 5 10 "2g 5gl" 0 0; } > "$T/nets"; rm -f "$T/slots"
+	echo "${c%%|*}" | grep . > "$T/now"; render
+	a="$WIFI_ISOLATE_BSS|$(cat "$STATE/gen/sched")"; b=${c#*|}; echo "${b%%|*}" | grep . > "$T/now"
+	gen_networks again 2>> "$T/out"; ports; init_w
+	b=${c#*|*|}; for p in $(awk '$1 == "bss" && $8 != "-" && $5 == 1 { print $3 }' "$STATE/gen/plan"); do echo "$p $(cat "$S/$p/brport/isolated")"; done > "$T/iso"
+	check "rendered again, clock '${c%%|*}' then '$(cat "$T/now")': the first reading; the isolated network's ports, all isolated" \
+		"$a|net 1 ${b%|*}|${b#*|} isolated, 0 open" "$WIFI_ISOLATE_BSS|$(cat "$STATE/gen/sched")|$(cat "$STATE/gen/sched")|$(grep -c ' 1$' "$T/iso") isolated, $(grep -c ' 0$' "$T/iso") open"
+done
+WIFI_SCHED=/bin/false; rm -f "$T/slots"
 WIFI_ISOLATE_BSS=stale; WIFI_NETWORKS='' gen_networks; WIFI_NETWORKS="$T/nets"
 check "control: a first run without a network list empties it" "" "$WIFI_ISOLATE_BSS"
 

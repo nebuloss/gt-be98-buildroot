@@ -49,6 +49,7 @@ mutant svc "an AP MLD of any network listed" 's/^\t\t\t\td=\${mlds#\*" \$b:"}; d
 mutant svc "the first AP MLD's network for all" 's/^\t\t\t\td=\${mlds#\*" \$b:"}; d=\${d%% \*} ;;/\t\t\t\td=${mlds#*:}; d=${d%% *} ;;/'
 mutant svc "the list emptied by a second render" 's/^\t\[ "\${1:-}" = again \] || WIFI_ISOLATE_BSS=$/\tWIFI_ISOLATE_BSS=/'
 mutant svc "the list of the last apply kept" 's/^\t\[ "\${1:-}" = again \] || WIFI_ISOLATE_BSS=$/\t:/'
+mutant svc "the clock read again by a second render (D-ISO-SCHED-1)" 's/^\tif \[ "\${1:-}" != again \]; then$/\tif :; then/'
 mutant svc "whose AP MLD it is: kept from the list before" "s/ mlds='' macs/ macs/"'; s/mlds="$mlds $a/mlds="${mlds:-} $a/'
 # the calls in apply_hostapd (the independent read's survivors, 2026-12-23)
 mutant svc "apply_hostapd does not call isolate_ports" '/^\tisolate_ports "$brs"$/d'
