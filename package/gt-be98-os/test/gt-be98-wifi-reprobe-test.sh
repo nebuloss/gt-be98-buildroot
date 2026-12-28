@@ -299,7 +299,7 @@ echo 'bca_pcie_ipc 4194304 0 - Live 0x0' > "$T/modules"
 # D-MLO-REBIND-1: the firmware died ON AIR: hostapd ENABLED, no failure record; the driver's own words decide
 rm -rf "$S" "$MWD"; mkdir -p "$S/ids"; : > "$T/mlorec"; : > "$T/log"; : > "$T/kmsg"
 export GT_BE98_DEBUGFS="$T/dbg"
-node() { mkdir -p "$T/dbg/bca/dom$1"; printf 'BCA-HEALTH radio=x pci=000%s:01:00.0 netdev=%s tcm=1 fw_halted=%s(trap=%s) ap_active=1 d11_in_reset=0\nRECOVERY radio_rebind=1 rebind_n=0 ok=0 fail=0 refused=0 mlo_futile=%s given_up=0 pending=0\nX\n' "$1" "$2" "$3" "$3" "$4" > "$T/dbg/bca/dom$1/radio"; }	# node DOM DEV HALTED FUTILE
+node() { mkdir -p "$T/dbg/bca/dom$1"; printf 'RADIO state=REGISTERED transitions=6 refused=0\nradio.stop_phase 0\nradio.attempt 1\nradio.engaged 1\nradio.wq_open 1\nradio.trap_trips %s\nBCA-HEALTH radio=x pci=000%s:01:00.0 netdev=%s tcm=1 fw_halted=%s(trap=%s) ap_active=1 d11_in_reset=0\nRECOVERY radio_rebind=1 rebind_n=0 ok=0 fail=0 refused=0 mlo_futile=%s given_up=0 pending=0\nX\n' "$3" "$1" "$2" "$3" "$3" "$4" > "$T/dbg/bca/dom$1/radio"; }	# node DOM DEV HALTED FUTILE: the lines in the driver's order (read on a router 2026-12-28)
 car() { echo "$2" > "$T/net/$1/carrier"; }
 for d in bcawl0 bcawl1 bcawl2 bcawl3; do dev $d 1$d; echo phy9 > "$T/net/$d/phy80211/name"; cp "$T/net/$d/ifindex" "$S/ids/$d"; car $d 1; done
 node 0 bcawl0 0 0; node 1 bcawl2 0 0; node 2 bcawl1 0 0; node 3 bcawl3 0 0
