@@ -121,8 +121,11 @@ both "MLO network, not isolated" "bcawl0=0 bcawl1=0 bcawl2=0 bcawl3=0 mld0=0 rnr
 # 3. a bridge shared by an isolated MLO network and an open one: the isolated
 # one's plain BSSes and its AP MLD (listed once, not once per link)
 { hdr; net 1 10 "$ALL" 1 1; net 5 10 "2g 5gl" 0 0; } > "$T/nets"; render
-check "shared bridge, MLO network isolated: its netdevs listed, mld0 once" '""|"bcawl3 bcawl0 mld0"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
-both "shared bridge, MLO network isolated" "bcawl0-1=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3-1=0 bcawl3=1 mld0=1 rnr0.10=0"
+check "shared bridge, MLO network isolated: its netdevs listed, mld0 once" '""|"bcawl3 bcawl0 bcawl1 mld0 bcawl2"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
+# the MLO network's password opens the hidden placeholders, so they are isolated like it (D-MLO-ISO-3)
+check "shared bridge, MLO network isolated: ap_isolate in both placeholders, not in the open SSID" "1 1 0" \
+	"$(for p in bcawl1:gt-be98-mlo-5gh bcawl2:gt-be98-mlo-6g bcawl0-1:n5; do f=$(grep -lxF "ssid=${p#*:}" "$STATE"/gen/*.conf | head -1); awk -v s="ssid=${p#*:}" '/^(interface|bss)=/ {c = 0; p = 0} $0 == s {p = 1} $0 == "ap_isolate=1" {c = 1} p && c {f = 1} END {print f + 0}' "$f"; done | tr '\n' ' ' | sed 's/ $//')"
+both "shared bridge, MLO network isolated" "bcawl0-1=0 bcawl0=1 bcawl1=1 bcawl2=1 bcawl3-1=0 bcawl3=1 mld0=1 rnr0.10=0"
 
 # 4. the reverse: the MLO network open, the other SSID isolated
 { hdr; net 1 10 "$ALL" 0 1; net 5 10 "2g 5gl" 1 0; } > "$T/nets"; render
@@ -141,16 +144,16 @@ both "two MLO networks, two bridges, the second isolated" "bcawl1=0 bcawl2=0 mld
 # plan's mld line): still one port
 echo 3 > "$STATE/mlo.members"
 { hdr; printf 'radio=2g\nbe=1\n'; net 1 10 "$ALL" 1 1; echo mld_2g=1; net 5 10 "2g 5gl" 0 0; } > "$T/nets"; render
-check "shared bridge, a 3-link MLO network isolated: the plan's line, mld0 once" 'bcawl2 bcawl1 1 bcawl3|"mld0 bcawl0"' \
+check "shared bridge, a 3-link MLO network isolated: the plan's line, mld0 once" 'bcawl2 bcawl1 1 bcawl3|"mld0 bcawl0 bcawl1 bcawl2"' \
 	"$(awk '$1 == "mld" { print $4, $5, $6, $7 }' "$STATE/gen/plan")|$(l2 WIFI_ISOLATE_BSS)"
-both "shared bridge, a 3-link MLO network isolated" "bcawl0-1=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3=0 mld0=1 rnr0.10=0"
+both "shared bridge, a 3-link MLO network isolated" "bcawl0-1=0 bcawl0=1 bcawl1=1 bcawl2=1 bcawl3=0 mld0=1 rnr0.10=0"
 rm -f "$STATE/mlo.members" "$T/slots"
 
 # ... mld0 changes hands between two lists of one process: the open MLO network
 # goes, the isolated one becomes mld0
 { hdr; net 1 10 "5gh 6g" 0 1; net 2 10 "5gh 6g" 1 1; } > "$T/nets"; render
 { hdr; net 2 10 "5gh 6g" 1 1; net 5 10 "2g" 0 0; } > "$T/nets"; render
-check "mld0 is another network's now: listed for its new owner" '""|"mld0"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
+check "mld0 is another network's now: listed for its new owner" '""|"bcawl1 mld0 bcawl2"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
 rm -f "$T/slots"
 
 # 6. a list without MLO: whole and shared bridges as before
@@ -208,10 +211,10 @@ check "control: a first run without a network list empties it" "" "$WIFI_ISOLATE
 # 7b. 4-address clients (wds=1), whose ports hostapd names <netdev>.sta<n>:
 # each follows its BSS or AP MLD, on a shared bridge too; no other name does
 { hdr; net 1 10 "$ALL" 1 1; echo wds=1; net 5 10 "2g 5gl" 0 0; echo wds=1; } > "$T/nets"; render
-check "shared bridge with 4-address clients: only the netdevs listed" '""|"bcawl3 bcawl0 mld0"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
+check "shared bridge with 4-address clients: only the netdevs listed" '""|"bcawl3 bcawl0 bcawl1 mld0 bcawl2"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
 EXTRA="brwifi1:bcawl0.sta1 brwifi1:mld0.sta2 brwifi1:bcawl0-1.sta1 brwifi1:bcawl3-1.sta12 brwifi1:bcawl0.station brwifi1:mld0.10"
 both "shared bridge, 4-address clients of the isolated network and of the open one" \
-	"bcawl0-1.sta1=0 bcawl0-1=0 bcawl0.sta1=1 bcawl0.station=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3-1.sta12=0 bcawl3-1=0 bcawl3=1 mld0.10=0 mld0.sta2=1 mld0=1 rnr0.10=0"
+	"bcawl0-1.sta1=0 bcawl0-1=0 bcawl0.sta1=1 bcawl0.station=0 bcawl0=1 bcawl1=1 bcawl2=1 bcawl3-1.sta12=0 bcawl3-1=0 bcawl3=1 mld0.10=0 mld0.sta2=1 mld0=1 rnr0.10=0"
 { hdr; net 5 10 "2g 5gl" 1 0; echo wds=1; net 6 10 "2g 5gl" 0 0; echo wds=1; } > "$T/nets"; rm -f "$T/slots"; render
 EXTRA="brwifi5:bcawl0.sta1 brwifi5:bcawl0-1.sta1"
 both "the same without an AP MLD" "bcawl0-1.sta1=0 bcawl0-1=0 bcawl0.sta1=1 bcawl0=1 bcawl3-1=0 bcawl3=1 rnr0.10=0"
@@ -269,9 +272,9 @@ applied() {	# applied <name> <sta_prepare's rc> <l2.conf's two lists> <flags wan
 { hdr; net 1 10 "$ALL" 1 1; } > "$T/nets"
 applied "isolated MLO network" 0 '"brwifi1"|""' "bcawl0=1 bcawl1=1 bcawl2=1 bcawl3=1 mld0=1 rnr0.10=0"
 { hdr; net 1 10 "$ALL" 1 1; net 5 10 "2g 5gl" 0 0; } > "$T/nets"
-SH_F="bcawl0-1=0 bcawl0=1 bcawl1=0 bcawl2=0 bcawl3-1=0 bcawl3=1 mld0=1 rnr0.10=0"
-applied "shared bridge" 0 '""|"bcawl3 bcawl0 mld0"' "$SH_F"
-applied "shared bridge, rendered again for a station" 2 '""|"bcawl3 bcawl0 mld0"' "$SH_F"
+SH_F="bcawl0-1=0 bcawl0=1 bcawl1=1 bcawl2=1 bcawl3-1=0 bcawl3=1 mld0=1 rnr0.10=0"
+applied "shared bridge" 0 '""|"bcawl3 bcawl0 bcawl1 mld0 bcawl2"' "$SH_F"
+applied "shared bridge, rendered again for a station" 2 '""|"bcawl3 bcawl0 bcawl1 mld0 bcawl2"' "$SH_F"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED ($n checks)"; fi
 exit $fail

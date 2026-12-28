@@ -1230,7 +1230,7 @@ rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 check "MLO network isolated, alone on its bridge: the bridge whole" '0 "brwifi1" ""' \
 	"$rc $(sed -n 's/^WIFI_ISOLATE=//p' "$T/run/gt-be98-wifi/l2.conf") $(sed -n 's/^WIFI_ISOLATE_BSS=//p' "$T/run/gt-be98-wifi/l2.conf")"
 { mlo_nets; echo isolate=1; net 5 open sae password5 2g 10; } > "$T/nets"; apply
-check "MLO network isolated on a shared bridge: its plain BSSes and mld0, once" '0 "" "bcawl3 bcawl0 mld0"' \
+check "MLO network isolated on a shared bridge: its plain BSSes, the placeholders and mld0, once" '0 "" "bcawl3 bcawl0 bcawl1 mld0 bcawl2"' \
 	"$rc $(sed -n 's/^WIFI_ISOLATE=//p' "$T/run/gt-be98-wifi/l2.conf") $(sed -n 's/^WIFI_ISOLATE_BSS=//p' "$T/run/gt-be98-wifi/l2.conf")"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 # MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
