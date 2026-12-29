@@ -1184,6 +1184,19 @@ good_promote() {
 	mv "$STATE/cand/$1" "$STATE/good/$1"
 }
 
+# every radio that runs, before the process is stopped for a change of one: the
+# stop forgets what is applied, and without this the first save after a start
+# had no settings to go back to
+good_promote_all() {
+	local a d
+	for a in "$STATE"/applied/*; do
+		[ -f "$a" ] || continue
+		d=${a##*/}
+		[ -d "$STATE/cand/$d" ] && [ "$(bss_state "$(unit_first "$a" "$d")")" = ENABLED ] || continue
+		good_promote "$d"
+	done
+}
+
 # can radio $1's previous settings be put back? Sets PREV_LINK (1: an AP MLD
 # link radio, put back with its MLD: a full hostapd restart)
 prev_restorable() {
@@ -2315,6 +2328,7 @@ apply_hostapd() {
 	if [ -n "$m" ] || [ -f "$STATE/mld" ]; then
 		if [ -z "$m" ] || [ "$(mld_sum)" != "$(cat "$STATE/mld.tried" 2>/dev/null)" ] || mld_missing; then
 			hap_running && einfo "the AP MLD or one of its link radios changed: full hostapd restart (MLD-RADIO-RESTART)"
+			good_promote_all
 			hap_daemon_stop
 			MLD_FULL_DONE=1
 		fi
@@ -2324,6 +2338,7 @@ apply_hostapd() {
 	if ! hap_running || [ "$(cat "$STATE/hostapd.args" 2>/dev/null)" != "$(hap_args_sum)" ] ||
 	   [ "$(hap_cmd PING)" != PONG ]; then
 		[ -f "$HAP_PID" ] && ! hap_running && ewarn "hostapd had died"
+		good_promote_all
 		hap_daemon_stop
 		hap_daemon_start || { APPLY_HARD=1; vlan_prune "$subs"; br_prune "$brs"; net_prune "$brs"; return 1; }
 	fi
@@ -2359,6 +2374,10 @@ apply_hostapd() {
 				if ! unit_restart "$d" "$STATE/good/$d/unit"; then
 					eerror "radio $d: its previous settings could not be put back either"
 					rm -f "$STATE/previous/$d"; rm -rf "$STATE/good/$d"
+					# without a record nobody would try the radio again (gt-be98-wifi-reprobe)
+					fail_write "$d" "$(unit_line "$STATE/want/$d" radio)" ADD-FAILED "its saved and its previous settings failed" \
+						0 $(($(now_s) + $(fail_backoff 0))) 0 "$(now_s)"
+					rc=1
 				fi
 			elif mld_radio "$d"; then
 				rm -f "$STATE/applied/$d"
