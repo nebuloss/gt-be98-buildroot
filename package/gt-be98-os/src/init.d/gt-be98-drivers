@@ -24,17 +24,26 @@ set_macs() {
 
 # The web UI's choice of Wi-Fi acceleration (/etc/conf.d/gt-be98-wifi-accel).
 # Set after the load and not in RUNNER_ARGS: a driver that does not know "full"
-# would refuse to load, and the box would have no Ethernet.
+# would refuse to load, and the box would have no Ethernet. gt-be98-wifi-accel
+# has the last word: full is not run again after a start with it that crashed.
 PARAMS=${GT_BE98_RUNNER_PARAMS:-/sys/module/bcm4916_runner/parameters}
 ACCEL_CONF=${GT_BE98_ACCEL_CONF:-/etc/conf.d/gt-be98-wifi-accel}
 wifi_accel() {
-	local choice
-	choice=$(sed -n 's/^WIFI_ACCEL=//p' "$ACCEL_CONF" 2>/dev/null | tail -n1)
+	local stored choice
+	stored=$(sed -n 's/^WIFI_ACCEL=//p' "$ACCEL_CONF" 2>/dev/null | tail -n1)
+	choice=$(gt-be98-wifi-accel start "$stored")
+	[ "$stored" != full ] || [ "$choice" = full ] ||
+		ewarn "Wi-Fi acceleration: full is chosen but not used (see /run/gt-be98-wifi-accel.status)"
 	case "$choice" in
 	off) set_param fc_wlan 0 && set_param fc_wlan_up 0 ;;
 	full) set_param fc_wlan 2 && set_param fc_wlan_up 1 ;;
 	*) return 0 ;;	# standard: as RUNNER_ARGS loaded it
-	esac || { ewarn "Wi-Fi acceleration: the driver refused \"$choice\""; return 0; }
+	esac || {
+		ewarn "Wi-Fi acceleration: the driver refused \"$choice\""
+		# a driver without full: nothing is on trial
+		[ "$(cat "$PARAMS/fc_wlan" 2>/dev/null)" = 2 ] || gt-be98-wifi-accel end
+		return 0
+	}
 	einfo "Wi-Fi acceleration: $choice"
 }
 set_param() { { echo "$2" > "$PARAMS/$1"; } 2>/dev/null; }
@@ -71,7 +80,11 @@ start() {
 }
 
 stop() {
-	runner_loaded || return 0
+	local i rc
+	if ! runner_loaded; then
+		gt-be98-wifi-accel end
+		return 0
+	fi
 	ebegin "Unloading the Runner driver"
 	for i in $(ls /sys/class/net); do
 		case "$(readlink -f /sys/class/net/$i/device/driver 2>/dev/null)" in
@@ -80,4 +93,7 @@ stop() {
 	done
 	rmmod bcm4916_runner
 	eend $?
+	rc=$?
+	gt-be98-wifi-accel end	# no crash up to here: a clean end of the trial
+	return $rc
 }
