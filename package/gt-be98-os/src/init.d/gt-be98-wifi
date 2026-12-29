@@ -848,13 +848,24 @@ hap_daemon_stop() {
 			--retry "TERM/${HOSTAPD_STOP_WAIT:-30}/KILL/5"
 		eend $?
 	fi
-	rm -f "$HAP_PID" "$STATE/hostapd.args" "$(hap_global)"
+	rm -f "$HAP_PID" "$STATE/hostapd.args" "$STATE/hostapd.failed" "$(hap_global)"
 	rm -rf "$STATE/applied"
 	mld_down
 }
 
 # hostapd with only its global control socket; the radios are added to it
+# $STATE/hostapd.failed: it should run and could not be started. $STATE/applied
+# is empty then and names no radio, so gt-be98-wifi-reprobe needs it said to try
+# again (as after a death: bounded)
 hap_daemon_start() {
+	hap_daemon_try && { rm -f "$STATE/hostapd.failed"; return 0; }
+	ewarn "hostapd did not start: once more"
+	hap_daemon_stop
+	hap_daemon_try && { rm -f "$STATE/hostapd.failed"; return 0; }
+	: > "$STATE/hostapd.failed"
+	return 1
+}
+hap_daemon_try() {
 	local g n=0
 	g=$(hap_global)
 	mkdir -p "$STATE/applied" "${g%/*}" "${HOSTAPD_CTRL:-$RUNDIR/hostapd}"
@@ -914,6 +925,24 @@ id_record() {
 	i=$(radio_id "$1") || return 0
 	[ -n "$i" ] || return 0
 	mkdir -p "$STATE/ids" && echo "$i" > "$STATE/ids/$1"
+}
+
+# $STATE/missing/<dev>: a radio of this box whose netdev was not there when the
+# service looked for it (a firmware that died while it loaded and is probed
+# again, a slow probe). It is in no plan, so nothing else would ever start it:
+# gt-be98-wifi-reprobe runs a reload once it is there
+missing_record() {
+	local p d
+	rm -rf "$STATE/missing"; mkdir -p "$STATE/missing"
+	[ -n "${WIFI_NETWORKS:-}${HOSTAPD_CONFS:-}" ] || return 0
+	for p in ${WIFI_RADIO_DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
+		d=${p#*=}
+		# one this service started and that went away is the re-probe's (ids)
+		if [ -e "$SYSNET/$d" ] || [ -f "$STATE/ids/$d" ]; then continue; fi
+		echo absent > "$STATE/missing/$d"
+		ewarn "radio $d (${p%%=*}) is not there: its networks are off the air until it comes"
+		slog "radio $d (${p%%=*}) is not there: its networks are off the air until it comes"
+	done
 }
 
 # the radios the driver re-probed since this service started them (netdev
@@ -2689,7 +2718,7 @@ stop_hostapd() {
 	br_prune ""
 	net_prune ""
 	rm -f "$STATE/l2.conf"
-	rm -rf "$STATE/ids" "$STATE/reprobe" "$STATE/failed" "$STATE/previous" "$STATE/cand"
+	rm -rf "$STATE/ids" "$STATE/missing" "$STATE/reprobe" "$STATE/failed" "$STATE/previous" "$STATE/cand"
 }
 
 start() {
@@ -2747,6 +2776,7 @@ start() {
 	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
+	missing_record
 	park_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
@@ -2833,6 +2863,7 @@ reload() {
 	fi
 	apply_hostapd
 	rc=$?
+	missing_record
 	park_apply
 	sched_start
 	reprobe_start

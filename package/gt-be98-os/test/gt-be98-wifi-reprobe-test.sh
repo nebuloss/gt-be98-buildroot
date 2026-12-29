@@ -168,6 +168,32 @@ rm -f "$T/run/hostapd-wifi.pid"; rm -rf "$S/reprobe"
 check "no pid file, radios applied: one reload" "0 1" "$(at 12000)"
 rm -f "$S"/applied/*
 check "no pid file, nothing applied (the service is driver-only): nothing" "0 0" "$(at 12100)"
+# a hostapd the service could not start: no pid file, nothing applied, but it is wanted
+: > "$S/hostapd.failed"; rm -rf "$S/reprobe"
+check "the service could not start hostapd: reloads, at most 3 in 10 min, then again" "0 1|0 1|0 1|0 0|0 1" "$(at 12200)|$(at 12230)|$(at 12260)|$(at 12290)|$(at 12801)"
+rm "$S/hostapd.failed"; check "  it runs again: nothing" "0 0" "$(at 13500)"
+# the service's side: a second try at once, then the mark
+svc() { ( eval "$(sed -n '/^hap_daemon_start() {/,/^}/p' "$here/../src/init.d/gt-be98-wifi")"; STATE=$S; ewarn() { :; }; hap_daemon_stop() { rm -f "$S/hostapd.failed"; }
+	eval "hap_daemon_try() { echo x >> \"$T/tries\"; [ \$(wc -l < \"$T/tries\") -ge $1 ]; }"; : > "$T/tries"; hap_daemon_start; echo "$? $(wc -l < "$T/tries" | tr -d ' ') $([ -f "$S/hostapd.failed" ] && echo marked || echo -)" ); }
+check "service: hostapd starts / at the second try / not at all" "0 1 -|0 2 -|1 2 marked" "$(svc 1)|$(svc 2)|$(svc 9)"
+rm -f "$S/hostapd.failed"
+# a radio that was not there when the service started
+rm -rf "$S/reprobe" "$S/ids"; mkdir -p "$S/ids"; dev bcawl0 70; echo 70 > "$S/ids/bcawl0"; gone bcawl1; : > "$T/log"
+miss() { ( eval "$(sed -n '/^missing_record() {/,/^}/p' "$here/../src/init.d/gt-be98-wifi")"; STATE=$S SYSNET=$T/net WIFI_NETWORKS=${1-list} HOSTAPD_CONFS= WIFI_RADIO_DEVS="5gl=bcawl0 5gh=bcawl1"
+	ewarn() { :; }; slog() { echo "$*" >> "$T/log"; }; missing_record; ls "$S/missing" | tr '\n' ' ' ); }
+check "service: the absent radio is noted and said" "bcawl1  1" "$(miss) $(grep -c 'radio bcawl1 (5gh) is not there' "$T/log")"
+check "  no network at all: nothing to note" "" "$(miss '')"
+miss > /dev/null
+check "a radio absent since the start: no reload, for ever" "0 0|0 0" "$(at 14000)|$(at 17000)"
+dev bcawl1 71
+check "it comes: once it has settled ONE reload" "0 0|0 0|0 1" "$(at 17010)|$(at 17012)|$(at 17015)"
+check "  said so" yes "$(grep -q 'bcawl1: there now (ifindex 71)' "$T/log" && echo yes || echo no)"
+miss > /dev/null; check "  the reload noted it as there: nothing more" "0 0" "$(at 17100)"
+echo absent > "$S/missing/bcawl1"; rm -rf "$S/reprobe"
+check "a reload that does not take it: 3 in all, then left" "0 0|0 1|0 1|0 1|0 0" "$(at 18000)|$(at 18006)|$(at 18030)|$(at 18060)|$(at 18090)"
+gone bcawl1; echo 71 > "$S/ids/bcawl1"; miss > /dev/null
+check "control: a radio the service had started and that went away is not in that list" "no" "$([ -e "$S/missing/bcawl1" ] && echo yes || echo no)"
+rm -rf "$S/missing" "$S/reprobe" "$S/ids"
 
 # ---- img41: OWNERSHIP (header) ----
 # hostapd dead, its netdevs present: due (as above); the same with a netdev
