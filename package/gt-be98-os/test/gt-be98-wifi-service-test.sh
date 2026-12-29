@@ -1306,6 +1306,17 @@ echo 'release-mode no' > "$T/release"; echo 'bcawl2 hw_mode=a' > "$T/fault"; mlo
 check "MLO RLG hook: the 6 GHz link's saved settings hooked, its previous settings put back unhooked, running" "1 yes 0 yes" \
 	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(cat "$GD"/bcawl2/*.conf | grep -c gt_be98_fault_injected) $(hapd | grep -qw bcawl2 && echo yes || echo no)"
 rm -f "$T/fault" "$T/release"; unset WIFI_FAULT_FILE GT_BE98_RELEASE_FILE; mlo_nets > "$T/nets"; apply; apply
+# the FIRST save after a start (no reload in between that saw the radios run): they have settings to go back to
+hap_down_all; rm -rf "$GD" "$PV" "$T/run/gt-be98-wifi/cand" "$T/run/gt-be98-wifi/failed"; mlo_nets > "$T/nets"; apply
+echo '/gen/hostapd-bcawl2' > "$T/fail"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG: a refused first save after a start: the previous settings run" "1 yes yes" \
+	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(hapd | grep -qw bcawl2 && echo yes || echo no)"
+rm -f "$T/fail"; mlo_nets > "$T/nets"; apply; apply
+# neither the saved nor the previous settings start: a record, so that somebody tries again
+echo 'hostapd-bcawl2' > "$T/fail"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG: both refused: a failure record with a retry time, no previous record" "1 no 1 1" \
+	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(grep -c '^next=[1-9]' "$T/run/gt-be98-wifi/failed/bcawl2" 2>/dev/null) $(grep -c '^given_up=0' "$T/run/gt-be98-wifi/failed/bcawl2" 2>/dev/null)"
+rm -f "$T/fail"; mlo_nets > "$T/nets"; apply; apply
 # RC16 interaction: the last MLO network deleted (the module reloaded) and the 5 GHz-high radio's new
 # settings refused: its previous settings carried the MLD, so they are NOT put back (no MLD re-made)
 echo '/gen/hostapd-bcawl1' > "$T/fail"; mlo_nets 37 0 > "$T/nets"; RCS=started; : > "$T/modlog"; : > "$T/iwlog"; rc reload

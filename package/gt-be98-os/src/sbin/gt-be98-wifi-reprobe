@@ -25,6 +25,8 @@
 #     must not keep the others down: its rebind failed, the driver's
 #     RECOVERY line says why);
 #   - present with the recorded ifindex: nothing (any state of it cleared);
+#   - not there when the service started ($STATE/missing/<dev>: no plan names
+#     it) and present now: the same as another ifindex; absent: nothing;
 #   - present with another ifindex: re-probed; due once that ifindex has
 #     been the same for REPROBE_SETTLE s (the probe's bring-up is over).
 # When at least one radio is due and none is settling or held absent: ONE
@@ -45,7 +47,8 @@
 #     automatic retry of the saved settings is due ($STATE/previous/<dev>
 #     retry=pending, retry_at= come): due; that retry under way
 #     (retry=running) and the radio ENABLED: due (the reload clears it);
-#   - the hostapd process died (its pid file names a dead process, or no pid
+#   - the service could not start hostapd ($STATE/hostapd.failed), or
+#     the hostapd process died (its pid file names a dead process, or no pid
 #     file while radios are applied): due, at
 #     most HAP_DEATHS reloads per 600 s (then logged once and left: a hostapd
 #     that dies at every start is not hidden behind a restart loop).
@@ -218,7 +221,7 @@ health() {
 	if [ -z "$p" ]; then
 		for f in "$STATE"/applied/*; do [ -e "$f" ] && { any=1; break; }; done
 	fi
-	if { [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; } || [ "$any" = 1 ]; then
+	if { [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; } || [ "$any" = 1 ] || [ -f "$STATE/hostapd.failed" ]; then
 		# deaths in the last 600 s
 		tnow; n=0
 		if [ -r "$W/deaths" ]; then
@@ -388,14 +391,15 @@ cmd_check() {
 		WHY=$why; why=
 		for s in $WHY; do case "$LEFT " in *" ${s#*:} "*) ;; *) why="$why$s " ;; esac; done
 	fi
-	[ -d "$STATE/ids" ] || [ -n "$why" ] || return 0	# the service runs no radio
-	for f in "$STATE"/ids/*; do
+	[ -d "$STATE/ids" ] || [ -d "$STATE/missing" ] || [ -n "$why" ] || return 0	# the service runs no radio
+	for f in "$STATE"/ids/* "$STATE"/missing/*; do
 		[ -f "$f" ] || continue
 		d=${f##*/}
 		valid_dev "$d" || continue
 		case "$LEFT " in *" $d "*) continue ;; esac
 		rd rec "$f"
 		rd cur "$SYSNET/$d/ifindex"
+		if [ -z "$cur" ] && [ "$rec" = absent ]; then rmx "$W/$d.seen"; continue; fi
 		if [ -z "$cur" ]; then
 			# absent: a re-probe under way (or a rebind that failed)
 			tnow
@@ -415,7 +419,8 @@ cmd_check() {
 		rd s "$W/$d.seen"
 		if [ "${s%% *}" != "$cur" ]; then
 			echo "$cur $T" > "$W/$d.seen"
-			log "$d: re-probed by the driver (ifindex $rec -> $cur)"
+			if [ "$rec" = absent ]; then log "$d: there now (ifindex $cur), it was not when gt-be98-wifi started"
+			else log "$d: re-probed by the driver (ifindex $rec -> $cur)"; fi
 			s="$cur $T"
 		fi
 		since=${s#* }
