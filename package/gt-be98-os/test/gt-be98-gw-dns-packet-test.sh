@@ -22,6 +22,7 @@ trap 'rm -rf "$T"' EXIT
 G=$T/run/gt-be98-gw
 export FAKE="$T" GT_BE98_RUN="$T/run" GT_BE98_NETWORKS="$T/networks.conf" GT_BE98_L2="$T/bin/l2" GT_BE98_WAN="$T/bin/wan"
 export GT_BE98_FWD="$here/../src/sbin/gt-be98-fwd" GT_BE98_FWD_SYSCTL="$T/ip_forward" GT_BE98_FWD_SYSCTL6="$T/ip6_forward"
+export GT_BE98_HOSTNAME=myrouter
 export GT_BE98_LAN_CONF="$T/lan.conf" GT_BE98_LAN_APPLIED="$T/none" GT_BE98_STA_ROUTED="$T/none" GT_BE98_ROUTER_APPLIED="$T/none"
 export GT_BE98_GW_RESOLV="$T/resolv.conf" GT_BE98_DHCP_HOSTS="$T/hosts"
 mkdir -p "$T/bin" "$T/run"
@@ -58,7 +59,7 @@ IN() { eval "p=\$P_$1"; shift; nsenter -t "$p" -n "$@"; }
 
 cat > "$T/dhcp.py" <<'P'
 # dhcp.py NAME MAC [renew]: address got, "none" without an answer; renew: asks the server by unicast, as a client at half its lease
-import os, socket, struct, subprocess, sys
+import os, socket, struct, subprocess, sys, time
 # (with e0's own MAC: the server writes the client's MAC and address into its neighbour table)
 name, mac = sys.argv[1], sys.argv[2]
 if mac == "e0": mac = subprocess.run(["ip", "-o", "link", "show", "e0"], capture_output=True, text=True).stdout.split("link/ether ")[1][:17].replace(":", "")
@@ -83,6 +84,8 @@ try:
     s.sendto(pkt(3, bytes([50, 4]) + socket.inet_aton(ip) + bytes([54, 4]) + o[54]), ("255.255.255.255", 67)); ip, o = rx()
     if len(sys.argv) > 3:
         subprocess.run(["ip", "addr", "replace", ip + "/16", "dev", "e0"], check=True)
+        # the server's ping before its offer leaves a failing neighbour entry for a moment: an answer in it is lost
+        time.sleep(1.2)
         s.sendto(pkt(3, ci=socket.inet_aton(ip)), (srv, 67)); ip, o = rx()
     print(ip if o[53] == b"\x05" else "nak")
 except socket.timeout: print("none")
@@ -130,11 +133,30 @@ LP=$(dhcp lab laptop e0 renew); case "$LP" in 192.168.40.1[0-9][0-9]) x=yes ;; *
 check "a home device's renewal too" yes "$x"
 check "router advertisements in both (an address of the network's prefix)" "yes yes" "$(for n in lab guest; do
 	k=0; r=no; while [ $k -lt 60 ]; do IN $n ip -6 addr show dev e0 scope global | grep -q 'inet6 2001:db8:aa00:' && { r=yes; break; }; sleep 0.1; k=$((k + 1)); done; echo $r; done | tr '\n' ' ' | sed 's/ $//')"
-# isolate cleared and set while both run
-p=$(cat "$G/dnsmasq.pid")
+# names no client gets
+x=; i=16
+for nm in wpad WPAD wpad.home.lan wpad.x isatap myrouter MyRouter.home.lan; do i=$((i + 1)); a=$(dhcp lab $nm 0200000000$i); case "$a" in 192.168.40.*) ;; *) x="$x $nm:$a" ;; esac; done
+check "devices that call themselves wpad, isatap, as the router: they get an address" "" "$x"
+check "  but not the name" "- - - - - -" "$(for nm in wpad wpad.home.lan wpad.x isatap myrouter myrouter.home.lan; do q lab 192.168.40.1 $nm; done | tr '\n' ' ' | sed 's/ $//')"
+check "  the other names still work" "$NAS" "$(q lab 192.168.40.1 nas)"
+home=$(cat "$G/dnsmasq.pid")
 printf '%s\n' "$LAB" "$TWO" "$GUEST lease=1h" > "$T/networks.conf"; apply
-check "the guest network changed: the home network's server is the same process" "$p" "$(cat "$G/dnsmasq.pid")"
+check "the guest network changed: the home network's server is the same process" "$home" "$(cat "$G/dnsmasq.pid")"
 check "  the guest's lease and name are kept" "$GN" "$(q guest 10.41.0.1 nas)"
+# the guest portal beside the guests' own server: names first, then the portal's page, then the internet
+cat > "$T/srv.py" <<'P'
+import socket, sys
+s = socket.socket(); s.setsockopt(1, 2, 1); s.bind(("", int(sys.argv[1]))); s.listen(8)
+while True: c = s.accept()[0]; c.sendall(sys.argv[2].encode()); c.close()
+P
+printf 'import socket, sys\ntry: s = socket.create_connection((sys.argv[1], 80), 3); print(s.recv(99).decode())\nexcept Exception: print("closed")\n' > "$T/get.py"
+IN up ip addr add 10.9.0.20/24 dev e0; IN up ip addr add 203.0.113.9/32 dev lo; IN guest ip route replace default via 10.41.0.1
+IN up python3 -I "$T/srv.py" 80 internet & python3 -I "$T/srv.py" 8082 portal &
+printf '%s\n' "$LAB" "$TWO" "$GUEST lease=1h portal=captive:8082" > "$T/networks.conf"; apply; sleep 0.5
+check "portal on: the guest's names still work, a page of the internet is the portal's" "$GN portal" "$(q guest 10.41.0.1 nas) $(IN guest python3 -I "$T/get.py" 203.0.113.9)"
+check "  switching it on did not restart the home network's server" "$home" "$(cat "$G/dnsmasq.pid")"
+sh "$GWT" captive allow 6 "$(IN guest ip -o link show e0 | sed 's/.*link.ether \([^ ]*\) .*/\1/')" > /dev/null 2>&1
+check "  the guest let in: the internet, and names" "$GN internet" "$(q guest 10.41.0.1 nas) $(IN guest python3 -I "$T/get.py" 203.0.113.9)"
 echo "passed $pass, failed $fail"
-kill $(cat "$G"/dnsmasq*.pid) $P_lab $P_two $P_guest $P_up 2>/dev/null
+kill $(cat "$G"/dnsmasq*.pid) $P_lab $P_two $P_guest $P_up $(jobs -p) 2>/dev/null
 [ $fail = 0 ]

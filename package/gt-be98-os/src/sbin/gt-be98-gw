@@ -1035,6 +1035,12 @@ route_table() {
 # could take one ("nas", "wpad"). So: one dnsmasq for the networks that are not
 # isolated (group "open"), and one of its own per isolated network (group = its
 # id), each with its own lease table.
+own_name() {	# the router's host name without its domain, "" when it has none
+	local n
+	n=${GT_BE98_HOSTNAME:-$(cat /proc/sys/kernel/hostname 2>/dev/null)}; n=${n%%.*}
+	case "$n" in ''|'(none)'|localhost|*[!0-9A-Za-z-]*) return 0 ;; esac
+	echo "$n"
+}
 dns_groups() {	# the groups of the running networks
 	local f id o= i=
 	for f in "$GW/net"/*; do
@@ -1067,6 +1073,14 @@ dnsmasq_text() {
 	echo "dhcp-leasefile=$(dns_file leases "$1")"
 	echo "dhcp-hostsfile=$GW/dhcp-hosts"
 	echo "dhcp-authoritative"
+	# names no client gets, whatever it calls itself: every computer of a
+	# network asks for wpad (its web proxy) and isatap (an IPv6 tunnel) by
+	# itself, and the router's own name leads to its admin page
+	for s in wpad isatap $(own_name); do
+		echo "dhcp-name-match=set:noname,$s"
+		echo "dhcp-name-match=set:noname,$s.*"
+	done
+	echo "dhcp-ignore-names=tag:noname"
 	for f in "$GW/net"/*; do
 		[ -f "$f" ] || continue
 		id=${f##*/}; case "$id" in *.new) continue ;; esac

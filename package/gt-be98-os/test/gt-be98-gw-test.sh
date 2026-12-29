@@ -19,6 +19,7 @@ GWT="$here/../src/sbin/gt-be98-gw"
 FWDT="$here/../src/sbin/gt-be98-fwd"
 T=$(mktemp -d)
 trap 'for f in $(find "$T" -name "*.pid" 2>/dev/null); do kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$T"' EXIT
+export GT_BE98_HOSTNAME=myrouter.home.lan
 export FAKE="$T" GT_BE98_RUN="$T/run" GT_BE98_NETWORKS="$T/networks.conf" GT_BE98_L2="$T/bin/l2" \
 	GT_BE98_WAN="$T/bin/wan" GT_BE98_FWD="$FWDT" GT_BE98_FWD_SYSCTL="$T/ip_forward" \
 	GT_BE98_LAN_CONF="$T/lan.conf" GT_BE98_LAN_APPLIED="$T/run/gt-be98-lan.applied" \
@@ -136,6 +137,9 @@ check "dnsmasq: one instance, the bridge, range .100-.199, router and DNS .1, 12
 check "dnsmasq: never on rnr0, leases in /run (D-GW7), static leases file, authoritative" "yes yes yes yes" \
 	"$(yn grep -qx except-interface=rnr0 "$D") $(yn grep -qx "dhcp-leasefile=$G/leases" "$D") $(yn grep -qx "dhcp-hostsfile=$G/dhcp-hosts" "$D") $(yn grep -qx dhcp-authoritative "$D")"
 check "status line" "net 4 routed brwifi100004 192.168.40.1/24 isolate=0 mgmt=1 starts=1 refusals=0 why=" "$(sh "$GWT" status | grep '^net 4')"
+check "names no client gets: wpad, isatap, the router's own (with any domain)" "wpad wpad.* isatap isatap.* myrouter myrouter.* dhcp-ignore-names=tag:noname" \
+	"$(sed -n 's/^dhcp-name-match=set:noname,//p; /^dhcp-ignore-names/p' "$D" | tr '\n' ' ' | sed 's/ $//')"
+check "control: a router without a name: the two only" 4 "$(GT_BE98_HOSTNAME='(none)' sh "$GWT" dnsmasq-text | grep -c '^dhcp-name-match')"
 # the kernel's parser (unshare -rn nft -c): the rule set, and a bad one
 nftcheck "$N"; r=$?
 if [ $r = 2 ]; then echo "SKIP nft -c: no unshare/nft here"
