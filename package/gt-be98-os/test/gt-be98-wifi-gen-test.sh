@@ -260,6 +260,15 @@ check "iot still slot 2" "bcawl3-2 2 20 2" "$(plan_bss | grep ' 20 ' | cut -d' '
 awk '/^network=30$/ { skip = 1; next } /^network=/ { skip = 0 } !skip' "$T/n3" > "$T/n4"
 gen "$T/n4" -K 1 -N
 check "-K 1: the promoted anchor keeps its index" "bcawl3 0 40 1 b2:00:5e:00:53:a1" "$(plan_bss | grep '^bcawl3 ' | cut -d' ' -f1-5)"
+# the slot file of a real run: every later run of the same list gives the same plan
+cp "$T/slots" "$T/slots.k"
+gen "$T/n4" -K 1; plan_bss > "$T/k1"; gen "$T/n4" -K 1
+check "-K 1: the next run changes nothing (no BSSID change, no radio restart)" "$(cat "$T/k1")" "$(plan_bss)"
+check "  and it is the index it was promoted with" "bcawl3 0 40 1 b2:00:5e:00:53:a1" "$(plan_bss | grep '^bcawl3 ' | cut -d' ' -f1-5)"
+sed 's/^ssid=cam$/&\nbssid.2g=02:00:5e:10:20:31/' "$T/n4" > "$T/n4b"
+cp "$T/slots.k" "$T/slots"; gen "$T/n4b" -K 1
+check "-K 1: a promoted network with its own address has that address" "bcawl3 0 40 0 02:00:5e:10:20:31" "$(plan_bss | grep '^bcawl3 ' | cut -d' ' -f1-5)"
+cp "$T/slots.k" "$T/slots"
 gen "$T/n4"; check "delete guest (anchor everywhere): accepted" 0 $?
 check "2g: cam promoted to slot 0 = radio address; iot unchanged" "bcawl3 0 40 0 00:00:5e:00:53:a0 brwifi40
 bcawl3-2 2 20 2 b2:00:5e:00:53:a2 brwifi20" "$(plan_bss | grep '^bcawl3')"
