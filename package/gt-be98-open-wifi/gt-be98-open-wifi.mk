@@ -140,7 +140,10 @@
 #  the module is loaded again. The MLO, single-radio and bench flavours build. Not run on a router.
 # 2026-12-28 8f727207 (imgint22j): one-channel scan for a station's request, the router as a client starts to rejoin
 #  after 0.16 s instead of 3.26 s; on top of fac8b9f1 (imgint22i)
-GT_BE98_OPEN_WIFI_VERSION = 8f727207c874c0483fcaf1bdfa0a420ed3e37c8c
+# 2026-12-29 0dbc8afd (imgint22n) = 8f727207 + what the static checkers found: update_ft_ies had no guard on the shared
+#  wiphy (9034e7c1), LED, airtime and thermal code took a lock before its init when stopped early (48e5116f), 2.5 KB of
+#  stack in one frame of the post-up probe (d3126a61); the rest is tools and tests. Not run on a router.
+GT_BE98_OPEN_WIFI_VERSION = 0dbc8afdc3905c4bf7be66a59e42b0859c8a8afe
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
