@@ -2916,6 +2916,23 @@ END {
 	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (rsch[b] != "") sch = sch "radio " b " " (roff[b] ? "off" : "on") "\n" }
 	if (query) { printf "%s", sch; exit 0 }
 
+	# [MLO] an AP MLD needs both its link radios: with one absent, off or a
+	# monitor its links made hostapd refuse the whole config of the other
+	# (mld_addr= is the 6 GHz link BSSID, mld<k> is never created). Its network
+	# is plain on the radios that are there until a run finds both
+	mlodown = ""
+	for (n = 1; nml && n <= 2; n++) {
+		b = (n == 1) ? "6g" : "5gh"
+		if (renab[b] == "0" || !(b in bmac) || roff[b] || rmon[b]) mlodown = mlodown (mlodown != "" ? ", " : "") b
+	}
+	if (mlodown != "") {
+		for (i = 1; i <= nnet; i++) if (mlk[i] || mlph[i]) for (bi = 1; bi <= nbands; bi++) delete hasb[i, BANDS[bi]]
+		for (k = 0; k < nml; k++) {
+			hasb[mldn[k], "6g"] = 1; hasb[mldn[k], "5gh"] = 1; if (mlk3[k]) hasb[mldn[k], "2g"] = 1
+			warn("network " net[mldn[k]] ": no multi-link (mld_ap=1) now: radio " mlodown " is not there; plain on the others")
+		}
+	}
+
 	# ---- slots, per radio: sticky, slot 0 = anchor ----
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]

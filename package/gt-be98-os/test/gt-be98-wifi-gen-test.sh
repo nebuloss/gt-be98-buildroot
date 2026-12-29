@@ -2408,6 +2408,19 @@ gen "$T/m1" -c -M 1; check "MLO: a second run keeps both link BSSIDs (sticky)" "
 disc6() { awk '$1 == "bss" && $2 == "bcawl2" { print ($3 == "mld0" ? "bcawl2-mld0" : $3) }' "$T/o/plan" | while read -r x; do cat "$T/o/sec-$x"; done | grep -c -E '^(unsol_bcast_probe_resp_interval|fils_discovery_max_interval)='; }
 check "MLO build, MLO network, 6g 37: no unsol_bcast_probe_resp_interval / fils_discovery_max_interval on the 6 GHz radio" "0" "$(disc6)"
 check "MLO build, MLO network, 6g 37: rnr=1 kept on the 2.4/5 GHz plain BSSes (bcawl0, bcawl1, bcawl3)" "yes yes yes" "$(has bcawl0 rnr=1) $(has bcawl1 rnr=1) $(has bcawl3 rnr=1)"
+# a link radio that is not there (its netdev did not come at the start), off, or a monitor: no MLD, the
+# network plain on the others, the other radio's config without a trace of it; both there again: the same MLD
+rm -f "$T/slots"; gen "$T/m1" -c -M 1; plan_bss > "$T/mfull"
+for gone in 6g 5gh; do
+	gen "$T/m1" -c -M 1 -m "$(echo "$M" | tr ' ' '\n' | grep -v "^$gone=" | tr '\n' ' ')"; r=$?
+	o=bcawl1; [ $gone = 6g ] || o=bcawl2
+	check "MLO, radio $gone absent: accepted, no mld line, no MLD section, no empty address, said" "0 0 0 0 1" \
+		"$r $(grep -c '^mld ' "$T/o/plan") $(cat "$T/o"/hostapd-*.conf "$T/o"/bss-*.conf | grep -c 'mld_ap\|mld_addr\|=mld0') $(grep -c '=$' "$T/o/hostapd-$o.conf") $(grep -c "no multi-link (mld_ap=1) now: radio $gone is not there" "$T/err")"
+	check "MLO, radio $gone absent: the network is plain on the other link radio, no placeholder" "yes no" \
+		"$(grep -q "^ssid=$(sed -n 's/^ssid=//p' "$T/m1" | head -n1)$\|^ssid2=" "$T/o/hostapd-$o.conf" && echo yes || echo no) $(cat "$T/o"/sec-* | grep -q 'gt-be98-mlo-' && echo yes || echo no)"
+	conf_ok "MLO, radio $gone absent"
+	gen "$T/m1" -c -M 1; check "MLO, radio $gone back: the MLD again, the same plan" "1 $(sort "$T/mfull" | cksum)" "$(grep -c '^mld ' "$T/o/plan") $(plan_bss | sort | cksum)"
+done
 sed 's/^mld_ap=1$/mld_ap=0/' "$T/m1" > "$T/m1n"; rm -f "$T/slots"; gen "$T/m1n" -c -M 1
 check "MLO build, NO MLO network, 6g 37: accepted, unsol_bcast_probe_resp_interval=20 on 6 GHz" "0 yes" "$? $(has bcawl2 unsol_bcast_probe_resp_interval=20)"
 check "MLO build, NO MLO network, 6g 37: rnr=1 on the 2.4/5 GHz BSSes (bcawl0, bcawl1, bcawl3)" "yes yes yes" "$(has bcawl0 rnr=1) $(has bcawl1 rnr=1) $(has bcawl3 rnr=1)"
