@@ -154,8 +154,14 @@ run apply; check "network 6 (isolate=1, mgmt absent): routed, mgmt 0" "0 routed 
 check "nft: iso = brwifi7, mgmt = brwifi100004 only, gw both" "yes yes yes" \
 	"$(sed -n '/set iso {/,/}/p' "$N" | grep -q 'elements = { brwifi7 }' && echo yes || echo no) $(sed -n '/set mgmt {/,/}/p' "$N" | grep -q 'elements = { brwifi100004 }' && echo yes || echo no) $(sed -n '/set gw {/,/}/p' "$N" | grep -q 'elements = { brwifi100004, brwifi7 }' && echo yes || echo no)"
 check "nft: isolated drops before the inter-network accept" "yes" "$(awk '/iifname @iso counter drop/ { i = NR } /iifname @gw oifname @gw accept/ { a = NR } END { print (i && a && i < a) ? "yes" : "no" }' "$N")"
-check "dnsmasq restarted with both networks, the /16 range .0.100-.0.199" "yes yes" \
-	"$(yn grep -qx 'dhcp-range=set:n6,10.41.0.100,10.41.0.199,255.255.0.0,12h' "$D") $([ "$(cat "$G/dnsmasq.pid")" != "$pid" ] && echo yes || echo no)"
+# names: an isolated network has a dnsmasq of its own (its clients' names stay in it)
+D6=$G/dnsmasq.6.conf
+check "a dnsmasq of its own for the isolated network, the /16 range .0.100-.0.199" "yes yes yes" \
+	"$(yn grep -qx 'dhcp-range=set:n6,10.41.0.100,10.41.0.199,255.255.0.0,12h' "$D6") $(yn grep -qx "dhcp-leasefile=$G/leases.6" "$D6") $(yn grep -qx "pid-file=$G/dnsmasq.6.pid" "$D6")"
+check "... network 4 is not in it, network 6 is not in the other one, which was not restarted" "no no $pid" \
+	"$(yn grep -q brwifi100004 "$D6") $(yn grep -q brwifi7 "$D") $(cat "$G/dnsmasq.pid")"
+check "status: one pid while both run, - when the isolated one's is dead" "$pid -" \
+	"$(sh "$GWT" status | sed -n 's/^dnsmasq pid=\([^ ]*\) .*/\1/p') $(mv "$G/dnsmasq.6.pid" "$T/p6"; sh "$GWT" status | sed -n 's/^dnsmasq pid=\([^ ]*\) .*/\1/p'; mv "$T/p6" "$G/dnsmasq.6.pid")"
 nftcheck "$N"; r=$?; [ $r = 2 ] || check "nft -c (kernel parser): two networks, an isolated one" 0 $r
 # 5. narrowing: network 4 becomes isolated -> its flows to/from 6 deleted
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=1 mgmt=1" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"
@@ -446,6 +452,26 @@ check "P3: the cap: 256 static leases served, the 257th refused" "256 1" "$(grep
 printf '1700000000 02:00:00:00:00:99 10.41.0.99 * *\n' > "$G/leases"
 run stop; check "P3: stop: the hosts file removed, the lease table kept" "no yes" "$(ex "$H") $(ex "$G/leases")"
 rm -f "$GT_BE98_DHCP_HOSTS" "$G/leases"
+# 16b. isolate set and cleared: the network's leases go with it to the other dnsmasq, the home network's stay
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway"
+printf 'brwifi100004 - 40 lan\nbrwifi7 - 41 wifi\n' > "$T/l2list"; run apply
+L4='1700000000 02:00:00:00:00:99 192.168.40.123 laptop *'; L6='1700000000 02:00:00:00:00:66 10.41.0.66 phone *'; L6o='1600000000 02:00:00:00:00:67 10.41.0.66 old *'
+V6='1700000000 7 2001:db8::5 laptop 00:01'
+printf '%s\nduid 00:01:02\n%s\n%s\n' "$L4" "$L6" "$V6" > "$G/leases"; printf '%s\n' "$L6o" > "$G/leases.6"
+check "both open: one dnsmasq with both" "yes no" "$(yn grep -q brwifi7 "$D") $(ex "$G/dnsmasq.6.conf")"
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"; run apply
+check "6 isolated: its lease in its own table, the rest untouched" "$L6|/duid 00:01:02|$V6|$L4|" "$(tr '\n' '|' < "$G/leases.6")/$(tr '\n' '|' < "$G/leases")"
+check "leases: both tables" "4 6" "$(sh "$GWT" leases | awk '{ print $2 }' | sort | tr '\n' ' ' | sed 's/ $//')"
+p4=$(cat "$G/dnsmasq.pid"); p6=$(cat "$G/dnsmasq.6.pid")
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1 lease=1h"; run apply
+check "the guest network changed: only its dnsmasq is restarted" "$p4 no" "$(cat "$G/dnsmasq.pid") $([ "$(cat "$G/dnsmasq.6.pid")" = "$p6" ] && echo yes || echo no)"
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway lease=1h"; run apply
+check "6 open again: back in the common table, its own server, config and table gone" "yes no no no" \
+	"$(yn grep -qxF "$L6" "$G/leases") $(ex "$G/leases.6") $(ex "$G/dnsmasq.6.conf") $(ex "$G/dnsmasq.6.pid")"
+NETS "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"; run apply
+check "only an isolated network: no common dnsmasq" "no yes" "$(ex "$D") $(ex "$G/dnsmasq.6.conf")"
+run stop; check "stop: no dnsmasq and no config left, the lease table kept" "no no yes" "$(ex "$G/dnsmasq.6.pid") $(ex "$G/dnsmasq.6.conf") $(ex "$G/leases.6")"
+rm -f "$G/leases" "$G/leases.6"
 # 17. IPv6 (phase 5): a /64 of the WAN's delegated prefix per network, RA from the one dnsmasq
 v6on() { mkdir -p "$T/procnet/ipv6/conf/$1"; for k in disable_ipv6 accept_ra autoconf; do echo 1 > "$T/procnet/ipv6/conf/$1/$k"; done; }
 sc() { cat "$T/procnet/ipv6/conf/$1/$2" 2>/dev/null; }
@@ -466,7 +492,7 @@ printf 'WAN_IPV6=1\nWAN_PD_LANS=""\n' > "$T/wancheck"
 run reroute; check "IPv6: WAN_IPV6=1, no delegated prefix yet: waiting (no DHCPv6-PD yet)" "waiting yes " \
 	"$(s6 4 v6) $(yn grep -q 'no delegated prefix' "$G/net/4") $(log '^ip -6 addr')"
 check "IPv6: dnsmasq: enable-ra, slaac = ra-stateless on 4, dhcpv6 = a stateful range on 6, DNS = the gateway" \
-	"enable-ra|dhcp-range=set:n4,::,constructor:brwifi100004,ra-stateless,64,12h|dhcp-option=tag:n4,option6:dns-server,[::],[fd00::]|dhcp-range=set:n6,::1000,::1fff,constructor:brwifi7,64,12h|dhcp-option=tag:n6,option6:dns-server,[::],[fd00::]" \
+	"dhcp-range=set:n4,::,constructor:brwifi100004,ra-stateless,64,12h|dhcp-option=tag:n4,option6:dns-server,[::],[fd00::]|dhcp-range=set:n6,::1000,::1fff,constructor:brwifi7,64,12h|dhcp-option=tag:n6,option6:dns-server,[::],[fd00::]|enable-ra" \
 	"$(grep -E '^(enable-ra|dhcp-range=set:n[0-9]+,:|dhcp-option=tag:n[0-9]+,option6)' "$D" | tr '\n' '|' | sed 's/|$//')"
 pid6=$(cat "$G/dnsmasq.pid")
 # b. the prefix arrives (gt-be98-wan's dhcpcd hook -> reroute)
