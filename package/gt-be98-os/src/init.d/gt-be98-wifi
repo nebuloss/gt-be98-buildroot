@@ -1570,6 +1570,11 @@ gen_networks() {
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
 		-L "$NETWORKS_FILE" $cc -S -G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" ${mz:+-Z "$mz"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
+	# the options the list was judged with, one per line: gt-be98-wifi-sched
+	# asks with the same ones whether a schedule has changed
+	# shellcheck disable=SC2086 # as above
+	printf '%s\n' -C "$MAX_BSS" ${up:+-U "$up"} ${st:+-6 "$st"} ${sb:+-Y "$sb"} -L "$NETWORKS_FILE" $cc \
+		-G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" $sm > "$STATE/gen.new/query"
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run
 	t=$(awk '$1 == "skipped" { printf "%s%s", s, $2; s = " " }' "$STATE/gen.new/plan")

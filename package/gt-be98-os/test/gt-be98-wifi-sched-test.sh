@@ -74,6 +74,22 @@ echo '1 23:30' > "$T/date"
 check "check: a radio schedule off: one reload" "0 1" "$(tick)"
 check "check: the generator's state for it" "net 2 off
 radio 2g off" "$($SH "$G" -n "$L" -Q -T '1 23:30')"
+# ---- a client Wi-Fi bound to a network (station= vlan=): judged as the service judges it ----
+export GT_BE98_NETWORKS="$T/objs" GT_BE98_LOG="$T/log"
+printf 'network=10 vlan=10 mode=bridge\n' > "$GT_BE98_NETWORKS"
+{ cat "$L.keep"; printf 'station=5gl\nssid=up\nsecurity=sae\npassphrase=password9\nrepeater=4addr\nvlan=10\n'; } > "$L"
+echo 'net 2 on' > "$T/run/gt-be98-wifi/gen/sched"
+echo '1 18:00' > "$T/date"; check "station vlan=: the window ended: one reload" "0 1" "$(tick)"
+echo '1 09:00' > "$T/date"; check "station vlan=: inside the window: none" "0 0" "$(tick)"
+echo '1 18:00' > "$T/date"
+printf '%s\n' -C 4 -U '2g=2412 5gl=5180' -L "$GT_BE98_NETWORKS" -G 2 > "$T/run/gt-be98-wifi/gen/query"
+check "the service's own options are used (a value with a space is one)" "0 1" "$(tick)"
+printf '%s\n' -L "$T/none" > "$T/run/gt-be98-wifi/gen/query"
+: > "$T/log"; check "refused with the service's options: no reload" "0 0" "$(tick)"
+tick > /dev/null
+check "  said once, with the reason" "1 1" "$(grep -c 'schedules stand still' "$T/log") $(grep -c 'vlan=10 is no network' "$T/log")"
+rm "$T/run/gt-be98-wifi/gen/query"; tick > /dev/null
+check "  accepted again: the mark is gone" no "$([ -e "$T/run/gt-be98-wifi/sched.refused" ] && echo yes || echo no)"
 check "usage: exit 2" 2 "$($SH "$S" bogus > /dev/null 2>&1; echo $?)"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
