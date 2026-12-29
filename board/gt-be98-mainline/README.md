@@ -222,7 +222,8 @@ the committed (stock) slot. `gt-be98-wdtd` opens `/dev/watchdog`
 
 - unconditionally until uptime `PROBATION` (180 s);
 - then only while `gt-be98-health` passes: an IPv4 global address on some
-  interface **and** sshd (or the telnet lifeline) running;
+  interface (on a trial start, a bridge without a port that has a link does not
+  count) **and** sshd (or the telnet lifeline) running;
 - after `GRACE` (300 s) of failed checks it stops petting (code fd) and the
   box resets ~30 s later. So a box nobody can reach goes back to stock by
   itself, at most ~8.5 min after boot, and a healthy box is never reset.
