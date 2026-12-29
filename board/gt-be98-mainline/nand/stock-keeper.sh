@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/busybox sh
 # SPDX-License-Identifier: GPL-2.0
 # stock-keeper.sh: runs ON THE STOCK FIRMWARE, in RAM, for the length of ONE
 # stock visit of a slot-1 flash. It is the only writer of slot 1 and of the
@@ -31,15 +31,24 @@
 #                                                  commit, reboot
 #   that failed three times                     -> stay on stock (slot 2
 #                                                  committed), state STUCK
-# An image is committed only right after both volumes were read and matched.
+#   a write that cannot be ended                -> STUCK, nothing committed:
+#                                                  power cycle, it lands on stock
+#   slot 2 cannot be made the committed slot    -> write only when slot 1 is
+#                                                  torn, else STUCK
+# An image is committed only when nobody writes any more and both volumes were
+# just read and matched; they are read once more before the reboot. One keeper
+# at a time (flock). Tools: only those of stock's busybox (it has no devmem and
+# its /usr/sbin/sh is no shell, so never a plain "sh").
 set -u
 export LC_ALL=C
 K=${SSK_DIR:-/tmp/ssk}
 DEV=${SSK_DEV:-/dev}
+SH=${SSK_SH:-/bin/busybox sh}
+KP=$(cd "$K" 2>/dev/null && pwd -P)
 SIL=180 CAP=1200 WMAX=900
 MODE= OLD_R= OLD_I= OLD_S= NEW_R= NEW_I= NEW_S= HEALTHY= WROTE=
 up() { if [ -n "${SSK_NOW:-}" ]; then $SSK_NOW; else local a; read -r a _ < /proc/uptime; echo "${a%%.*}"; fi; }
-nap() { ${SSK_SLEEP:-sleep} "$1"; }
+nap() { ${SSK_SLEEP:-sleep} "$1" 9>&-; }
 say() { echo "$(up) $*" >> "$K/log"; }
 put() { echo "$2" > "$K/$1.t" && mv "$K/$1.t" "$K/$1"; }
 state() { put state "$*"; say "STATE $*"; }
@@ -74,20 +83,32 @@ have() {	# have old|new: all six files are here and right
 	done < "$K/$1.sums"
 	[ $c = 6 ]
 }
-writers() {	# a write started by a keeper that died goes on: 0 = one runs
-	local p; for p in $(pidof ubiupdatevol ubirsvol 2>/dev/null) $(get writer); do kill -0 "$p" 2>/dev/null && return 0; done; return 1
+cwds() { if [ -n "${SSK_PROCS:-}" ]; then $SSK_PROCS; else ls -l /proc/[0-9]*/cwd; fi; }
+writers() {	# who writes slot 1 or may still do it: all that works in the directory of a kit (the kit, its children, also those of a dead keeper), and the UBI tools
+	echo $(cwds 2>/dev/null | sed -n "s#.*/proc/\([0-9]*\)/cwd -> $KP/[on][le][dw]\$#\1#p"; pidof ubiupdatevol ubirsvol 2>/dev/null)
+}
+seen() { mkdir -p "$K/old" && ( cd "$K/old" && [ -n "$(writers)" ] ); }	# the control: writers() sees a process that works there
+quiet() {	# quiet <n>: wait until nobody writes; after n looks (2 s each) kill who still does. Not to be ended: STUCK, nothing committed
+	local n=0 w
+	while w=$(writers); [ -n "$w" ]; do
+		tick; [ $n -ne "$1" ] || say "a write does not end by itself, killed: $w"
+		[ $n -lt "$1" ] || kill -9 $w 2>/dev/null
+		[ $n -lt $(($1 + 15)) ] || { state "STUCK a write of slot 1 cannot be ended ($w), nothing is committed: power cycle, then again"; stay; }
+		n=$((n + 1)); nap 2
+	done
 }
 write() {	# write old|new with the kit, then read both volumes back
 	local t0
 	sums_of "$1"; have "$1" || { say "the files of the $1 image are not here, or not right"; return 1; }
-	put wrote "$1"; rm -f "$K/rc"; t0=$(up); tick
-	( cd "$K/$1" && sh ./stock-slot1-flash.sh rootfs.squashfs "$want_r" ml-bootfs.itb "$want_i" > "$K/flash-$1.log" 2>&1 < /dev/null; put rc $? ) &
-	put writer $!
+	put wrote "$1" || [ -n "$(get wrote)" ] || [ "$WROTE" = yes ] || { say "no write: that a write begins could not be noted (is $K full?)"; return 1; }
+	quiet 10; rm -f "$K/rc"; t0=$(up); tick
+	( cd "$K/$1" && $SH ./stock-slot1-flash.sh rootfs.squashfs "$want_r" ml-bootfs.itb "$want_i" > "$K/flash-$1.log" 2>&1 < /dev/null; put rc $? ) 9>&- &
 	while [ ! -s "$K/rc" ]; do
 		nap 2; tick
-		[ $(($(up) - t0)) -lt $WMAX ] || { say "the write did not end in $WMAX s"; kill "$(get writer)" $(pidof ubiupdatevol ubirsvol 2>/dev/null) 2>/dev/null; break; }
+		[ $(($(up) - t0)) -lt $WMAX ] || { say "the write did not end in $WMAX s"; break; }
 	done
-	rm -f "$K/writer"; say "write of $1 ended with $(get rc): $(tail -n 1 "$K/flash-$1.log" 2>/dev/null)"
+	if [ -s "$K/rc" ]; then quiet 10; else quiet 0; fi
+	say "write of $1 ended with $(get rc): $(tail -n 1 "$K/flash-$1.log" 2>/dev/null)"
 	holds "$1"
 }
 leave() {	# the reboot; it must come
@@ -97,30 +118,34 @@ leave() {	# the reboot; it must come
 }
 once() {	# boot slot 1 once; it stays uncommitted
 	slot2_committed || say "slot 2 is not committed: a plain reboot boots slot 1"
-	local v
+	local v a b
 	if [ "$(committed)" != 1 ]; then
-		v=$(devmem 0xff802628 32 2>/dev/null) && devmem 0xff802628 32 "0x00$(printf %06X $((v & 0xFFFFFF)))" 2>/dev/null
-		bcm_bootstate 3 > /dev/null 2>&1
+		# 3 = once the slot with the higher sequence number, 6 = once slot 1; "seq a,b" = slot 1, slot 2
+		v=$(bcm_bootstate 2>/dev/null | sed -n 's/.* seq \([0-9][0-9]*\),\([0-9][0-9]*\).*/\1 \2/p' | head -n 1); a=${v% *} b=${v#* }
+		if [ -n "$v" ] && [ "$a" -le "$b" ]; then v=6; else v=3; fi
+		say "boot state ${a:-?},${b:-?}: slot 1 once with $v"; bcm_bootstate $v > /dev/null 2>&1
 	fi
 	state "LEAVING once $1"; leave
 }
 commit() {	# commit old|new. Stock's init rewrites the boot state just after start_service_ready=1: not before
 	local n=0
-	holds "$1" || return 1
+	quiet 10; holds "$1" || return 1
 	state "COMMITTING $1"
 	while [ "$(nvram get start_service_ready 2>/dev/null)" != 1 ]; do
 		n=$((n + 1)); [ $n -le 30 ] || { say "stock never said start_service_ready=1: not committed"; once "$1"; }
 		nap 10; tick
 	done
-	nap 10; tick; bcm_bootstate +1 > /dev/null 2>&1
+	nap 10; tick; quiet 10; holds "$1" || { say "slot 1 changed since it was read: not committed"; return 1; }
+	bcm_bootstate +1 > /dev/null 2>&1
 	[ "$(committed)" = 1 ] || { say "committed 1 was not taken: '$(committed)'"; once "$1"; }
 	nap 30; tick
 	[ "$(committed)" = 1 ] || { say "committed 1 did not hold: '$(committed)'"; once "$1"; }
+	[ -z "$(writers)" ] && holds "$1" || { slot2_committed; say "slot 1 changed after the commit: slot 2 is the committed slot again"; return 1; }
 	state "LEAVING committed $1"; leave
 }
 stay() {	# on stock, answering; the host or a person may order "undo" to try again
 	while :; do
-		tick; mv "$K/order" "$K/order.now" 2>/dev/null && [ "$(get order.now)" = undo ] && restore
+		tick; mv "$K/order" "$K/order.now" 2>/dev/null && [ "$(get order.now)" = undo ] && { state RESTORING; restore; }
 		nap 5
 	done
 }
@@ -130,7 +155,10 @@ restore() {	# end on the old image; does not return
 	if [ -z "$(get wrote)" ] && [ "$WROTE" != yes ]; then
 		say "nothing was written, and slot 1 is not the old image that was named: booted once, not committed"; once old
 	fi
-	slot2_committed || say "slot 2 is not the committed slot: going on, slot 1 must become whole"
+	if ! slot2_committed; then	# a write that is cut now leaves a committed slot 1 that is torn: only when it is torn already
+		! holds new || { state "STUCK slot 2 cannot be committed, slot 1 is whole: nothing written"; stay; }
+		say "slot 2 is not the committed slot, and slot 1 is torn: going on, it must become whole"
+	fi
 	state "RESTORING"; t0=$(up)
 	until have old; do
 		[ $(($(up) - t0)) -lt $CAP ] || { state "STUCK the old image never came"; stay; }
@@ -155,6 +183,7 @@ flash() {
 		write/ARMED)
 			[ "$(committed)" = 2 ] || lead "slot 2 is not the committed slot: nothing written"
 			holds old || lead "slot 1 is not the old image that was named: nothing written"
+			seen || lead "a running kit could not be seen here: nothing written"
 			have old && have new || lead "an image is not here, or not right: nothing written"
 			state "WRITING new"; write new || lead "the write of the new image failed"
 			state WRITTEN; to=$(up);;
@@ -167,13 +196,17 @@ flash() {
 	done
 }
 run() {
-	local p n=0; p=$(get pid)
-	[ "$p" != $$ ] && alive "$p" && { say "a keeper runs already: $p"; exit 0; }
+	local p n=0
+	exec 9>> "$K/lock"
+	until flock -n 9; do	# one keeper at a time, also when two are started in the same moment
+		p=$(get pid); [ "$p" != $$ ] && alive "$p" && { say "a keeper runs already: $p"; exit 0; }
+		n=$((n + 1)); [ $n -le 30 ] || { say "the lock is held and no keeper lives"; exit 1; }; nap 2
+	done
 	put pid $$; tick; echo -1000 > /proc/self/oom_score_adj 2>/dev/null
 	. "$K/plan" || exit 1
 	say "keeper $$ mode=$MODE taken='$(get taken)' wrote='$(get wrote)' free=$(df -k "$K" 2>/dev/null | tail -n 1 | awk '{print $4}') KB"
-	while writers; do n=$((n + 1)); [ $n -le 450 ] || break; tick; nap 2; done
-	rm -f "$K/writer"
+	say "control: a process in the directory of a kit is $(seen && echo seen || echo 'NOT seen: no write of a new image')"
+	quiet 450	# a write that a dead keeper began goes on: its end is waited for
 	case "$(get state)" in LEAVING*) say "the reboot was ordered already: no write into it"; leave;; esac
 	case $MODE in
 	flash)	[ ! -e "$K/taken" ] || lead "again after a restart"
@@ -190,15 +223,16 @@ guard() {	# starts the keeper again when something kills it
 	local n=0
 	put guard $$; echo -1000 > /proc/self/oom_score_adj 2>/dev/null
 	while [ $n -lt 5 ]; do
-		sh "$K/stock-keeper.sh" run && exit 0
+		$SH "$K/stock-keeper.sh" run && exit 0
 		n=$((n + 1)); say "the keeper died, start $n"; nap 2
 	done
 	say "the keeper died five times"
 }
 case "${1:-}" in
 start)	cd "$K" || exit 1
-	nohup sh "$K/stock-keeper.sh" guard < /dev/null >> "$K/out" 2>&1 &
-	echo KEEPER-STARTED;;
+	nohup $SH "$K/stock-keeper.sh" guard < /dev/null >> "$K/out" 2>&1 &
+	n=0; until alive "$(get pid)" || [ $n -ge 10 ]; do n=$((n + 1)); nap 1; done
+	alive "$(get pid)" && echo KEEPER-STARTED || echo KEEPER-NOT-SEEN;;
 guard) guard;;
 run) run;;
 status)	[ -r "$K/plan" ] || { echo "KEEPER none"; exit 0; }
@@ -206,6 +240,6 @@ status)	[ -r "$K/plan" ] || { echo "KEEPER none"; exit 0; }
 	echo "KEEPER $a age=$(($(up) - $(get tick | grep . || echo 0))) leads=$([ -e "$K/taken" ] && echo yes || echo no) wrote=$(get wrote) state=$(get state)";;
 order)	[ ! -e "$K/taken" ] || case "$2$(get state)" in undoSTUCK*) true;; *) false;; esac || { echo "ORDER-REFUSED the keeper leads: $(get taken)"; exit 3; }
 	alive "$(get pid)" || { echo "ORDER-REFUSED no keeper runs"; exit 4; }
-	put order "$2"; echo "ORDER-LEFT $2";;
+	put order "$2" && echo "ORDER-LEFT $2" || { echo "ORDER-REFUSED it could not be stored"; exit 5; };;
 *) sed -n '4,14p' "$0"; exit 2;;
 esac
