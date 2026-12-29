@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# Settings over a restart: sbin/gt-be98-save, sbin/gt-be98-autosave and the
+# restore of init.d/gt-be98-jffs on a scratch tree: a save, a restart (a fresh
+# image tree + apply_state), power cuts in the middle of a save, a file that
+# changes meanwhile, a full /jffs.   sh test/gt-be98-save-test.sh   (no root)
+set -u
+SRC=$(cd "$(dirname "$0")/../src" && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fail=0
+ok() { echo "ok   $1"; }
+ko() { echo "FAIL $1"; fail=$((fail + 1)); }
+is() { [ "$2" = "$3" ] && ok "$1" || ko "$1: got [$2], want [$3]"; }
+
+export GT_BE98_ROOT="$T/root" GT_BE98_JFFS="$T/jffs" GT_BE98_MOUNTS="$T/mounts" GT_BE98_RUN="$T" \
+	GT_BE98_JFFS_CONF="$T/conf" GT_BE98_JFFS_ST="$T/status"
+{ cat "$SRC/conf.d/gt-be98-jffs"; echo 'AUTOSAVE_INTERVAL=0.2'; } > "$T/conf"
+echo 'ubi0:jffs2 /jffs ubifs rw,relatime 0 0' > "$T/mounts"
+mkdir -p "$T/bin" "$T/jffs"
+printf '#!/bin/sh\necho "$*" >> "%s/log"\n' "$T" > "$T/bin/logger"
+printf '#!/bin/sh\nexec sh "%s/sbin/gt-be98-save" "$@"\n' "$SRC" > "$T/bin/gt-be98-save"
+chmod +x "$T/bin"/*
+PATH="$T/bin:$PATH"; export PATH
+J=$T/jffs/mainline-os R=$T/root
+save() { gt-be98-save --local "$@" 2>/dev/null; }
+put() { mkdir -p "$(dirname "$R/$1")"; echo "$2" > "$R/$1"; }
+# a restart: the root is the image's again, then the service's restore
+restart() {
+	rm -rf "$R" "$T/status"
+	put etc/conf.d/gt-be98-lan "image default"
+	put etc/hostname image
+	( einfo() { :; }; ewarn() { echo "warn $*"; }; eerror() { echo "err $*"; }
+	. "$T/conf"; . "$SRC/init.d/gt-be98-jffs"; apply_state; status_set rw test ) > "$T/said"
+	STATE=$(sed -n 's/^state=//p' "$T/status")
+}
+
+# 1. every file the web UI (or a tool it runs) writes as a setting
+WEBUI_FILES="etc/webui/webui.db etc/webui/ssh/authorized_keys root/.ssh/authorized_keys
+etc/hostapd/networks.conf etc/hostapd/wifi-slots etc/conf.d/gt-be98-wifi-ap etc/conf.d/gt-be98-wifi-accel
+etc/conf.d/gt-be98-macaddr etc/conf.d/gt-be98-lan etc/gt-be98-wan/wan.conf etc/gt-be98-router/router.conf
+etc/gt-be98-networks.conf"
+restart
+for f in $WEBUI_FILES; do put "$f" "set $f"; done
+mkdir -p "$R/etc/runlevels/default" "$R/etc/init.d"
+put etc/init.d/gt-be98-wifi service
+ln -s /etc/init.d/gt-be98-wifi "$R/etc/runlevels/default/gt-be98-wifi"
+put etc/hostname changed
+save; is "a save" $? 0
+restart
+for f in $WEBUI_FILES; do is "kept: $f" "$(cat "$R/$f" 2>/dev/null)" "set $f"; done
+[ -L "$R/etc/runlevels/default/gt-be98-wifi" ] && ok "kept: Wi-Fi on (its runlevel link)" || ko "runlevel link lost"
+is "not a setting: the image's" "$(cat "$R/etc/hostname")" image
+is "status: the state was read" "$STATE" ok
+
+# 2. each of them alone is a change that is saved; what was removed stays removed
+for f in $WEBUI_FILES; do
+	a=$(gt-be98-save --digest); put "$f" "new $f"
+	[ "$(gt-be98-save --digest)" != "$a" ] || ko "a change of $f alone is not seen"
+done
+a=$(gt-be98-save --digest); rm "$R/etc/runlevels/default/gt-be98-wifi"
+[ "$(gt-be98-save --digest)" != "$a" ] && ok "Wi-Fi switched off alone is seen" || ko "a removed runlevel link is not seen"
+rm "$R/etc/gt-be98-networks.conf"
+a=$(gt-be98-save --digest); put var/lib/chrony/drift 1
+is "chrony's drift alone saves nothing" "$(gt-be98-save --digest)" "$a"
+save --if-changed; restart
+[ ! -e "$R/etc/gt-be98-networks.conf" ] && [ ! -L "$R/etc/runlevels/default/gt-be98-wifi" ] && ok "removed stays removed" || ko "a removed setting came back"
+is "nothing changed: nothing written" "$(ls -i "$J/state.tgz"; save --if-changed)" "$(ls -i "$J/state.tgz")"
+
+# 3. power cuts: the last save is damaged, or its sum is the old one's
+put etc/hostapd/networks.conf first; save
+put etc/hostapd/networks.conf second; save
+cp -a "$J" "$T/good"
+again() { rm -rf "$J"; cp -a "$T/good" "$J"; }
+echo "0000  state.tgz" > "$J/state.tgz.sha256"; restart
+is "whole archive, old sum: applied" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "second ok"
+for cut in 0 1 200; do
+	again; head -c $cut "$T/good/state.tgz" > "$J/state.tgz"; restart
+	is "archive cut at $cut bytes: the save before it" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "first prev"
+done
+grep -q 'daemon.crit.*damaged' "$T/log" && ok "said in the log" || ko "not said"
+put etc/hostapd/networks.conf third; save; restart
+is "the next save works" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "third ok"
+tar -xzOf "$J/state.tgz.prev" etc/hostapd/networks.conf 2>/dev/null | grep -qx first && ok "a damaged archive never replaces the good previous one" || ko "previous overwritten"
+again; rm "$J/state.tgz"; restart
+is "cut between the two names: the save before it" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "first prev"
+again; echo x > "$J/state.tgz"; echo x > "$J/state.tgz.prev"; restart
+is "both damaged: the image's, and said" "$(cat "$R/etc/conf.d/gt-be98-lan") $STATE" "image default lost"
+rm -rf "$J"; restart
+is "never saved: no word of damage" "$STATE $(cat "$T/said")" "none "
+
+# 4. a file that changes while the archive is written; a full /jffs
+again; restart
+REALTAR=$(command -v tar)
+cat > "$T/bin/tar" <<EOF2
+#!/bin/sh
+case "\$1:\$2" in
+-czf:*.new) [ ! -e "$T/full" ] || { echo part > "\$2"; exit 1; }
+	"$REALTAR" "\$@"; rc=\$?
+	[ -e "$T/written" ] || { echo "after the archive" > "$R/etc/webui/webui.db"; touch "$T/written"; }
+	exit \$rc ;;
+esac
+exec "$REALTAR" "\$@"
+EOF2
+chmod +x "$T/bin/tar"
+put etc/webui/webui.db "before"; save; restart
+is "the database written meanwhile is in the save" "$(cat "$R/etc/webui/webui.db")" "after the archive"
+touch "$T/full"; a=$(sha256sum < "$J/state.tgz"); put etc/webui/webui.db more
+save; is "/jffs full: an error" $? 1
+is "/jffs full: the last save untouched" "$(sha256sum < "$J/state.tgz") $(ls "$J" | grep -c new)" "$a 0"
+rm "$T/full" "$T/bin/tar"
+
+echo 'ubi0:jffs2 /jffs ubifs ro,relatime 0 0' > "$T/mounts"
+save; is "/jffs read-only: an error" $? 1
+[ $fail = 0 ] && echo "all passed" || { echo "$fail FAILED"; exit 1; }

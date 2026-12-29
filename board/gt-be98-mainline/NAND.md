@@ -78,8 +78,8 @@ web UI):
 1. finds the `image` MTD, refuses if it is writable;
 2. `ubiattach` (read-only mode, verified), mounts `ubi0:jffs2` read-only on
    `/jffs`;
-3. applies `/jffs/mainline-os/`: `state.tgz` (checked against
-   `state.tgz.sha256` when present), then an `overlay/` tree; only the paths
+3. applies `/jffs/mainline-os/`: `state.tgz` (when it does not
+   unpack to its end: `state.tgz.prev`), then an `overlay/` tree; only the paths
    in `ALLOW_PATHS` (`/etc/conf.d/gt-be98-jffs`): `/etc/webui` (webui.db,
    platform.conf, auth.conf, ssh/), the SSH host keys, `/etc/ssh/authorized_keys`,
    `/root/.ssh`, `/var/lib/dhcpcd`, `/var/lib/chrony`. Missing = the image

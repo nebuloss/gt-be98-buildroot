@@ -43,12 +43,10 @@ ACCEL_CONF="$T/absent"
 
 # the shipped file is the default, and the OS saves, watches and restores it
 [ "$(sed -n 's/^WIFI_ACCEL=//p' "$SRC/conf.d/gt-be98-wifi-accel")" = standard ] && ok "shipped: standard" || ko "shipped file"
-for key in ALLOW_PATHS AUTOSAVE_WATCH; do
-	case " $(. "$SRC/conf.d/gt-be98-jffs"; eval echo "\$$key") " in
-	*" etc/conf.d/gt-be98-wifi-accel "*) ok "$key has the file" ;;
-	*) ko "$key lacks the file" ;;
-	esac
-done
+case " $(. "$SRC/conf.d/gt-be98-jffs"; echo "$ALLOW_PATHS") " in
+*" etc/conf.d/gt-be98-wifi-accel "*) ok "ALLOW_PATHS has the file" ;;
+*) ko "ALLOW_PATHS lacks the file" ;;
+esac
 # after the load, and only when it worked
 awk '/^start\(\)/ { s = 1 } s && /set_macs$/ { m = NR } s && /wifi_accel$/ { exit !(m && NR == m + 1) } END { if (!m) exit 1 }' \
 	"$SRC/init.d/gt-be98-drivers" && ok "start applies it after a good load" || ko "start does not call it after the load"
