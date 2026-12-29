@@ -110,6 +110,13 @@ save; is "/jffs full: an error" $? 1
 is "/jffs full: the last save untouched" "$(sha256sum < "$J/state.tgz") $(ls "$J" | grep -c new)" "$a 0"
 rm "$T/full" "$T/bin/tar"
 
+# 5. the autosave: also when the database never rests; nothing on a read-only /jffs
+save; put etc/hostapd/networks.conf by-autosave
+( while sleep 0.05; do date +%N > "$R/etc/webui/webui.db"; done ) & W=$!
+sh "$SRC/sbin/gt-be98-autosave" & A=$!
+n=0; while [ $n -lt 100 ] && ! tar -xzOf "$J/state.tgz" etc/hostapd/networks.conf 2>/dev/null | grep -qx by-autosave; do sleep 0.2; n=$((n + 1)); done
+[ $n -lt 100 ] && ok "autosave: saved although the database keeps changing" || ko "autosave never saved"
+kill $W $A; wait 2>/dev/null
 echo 'ubi0:jffs2 /jffs ubifs ro,relatime 0 0' > "$T/mounts"
 save; is "/jffs read-only: an error" $? 1
 [ $fail = 0 ] && echo "all passed" || { echo "$fail FAILED"; exit 1; }
