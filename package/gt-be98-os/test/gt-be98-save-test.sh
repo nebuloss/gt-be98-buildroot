@@ -39,7 +39,7 @@ restart() {
 WEBUI_FILES="etc/webui/webui.db etc/webui/ssh/authorized_keys root/.ssh/authorized_keys
 etc/hostapd/networks.conf etc/hostapd/wifi-slots etc/conf.d/gt-be98-wifi-ap etc/conf.d/gt-be98-wifi-accel
 etc/conf.d/gt-be98-macaddr etc/conf.d/gt-be98-lan etc/gt-be98-wan/wan.conf etc/gt-be98-router/router.conf
-etc/gt-be98-networks.conf"
+etc/gt-be98-networks.conf etc/gt-be98-dhcp-hosts.conf etc/gt-be98-addresses.conf etc/gt-be98-services.conf"
 restart
 for f in $WEBUI_FILES; do put "$f" "set $f"; done
 mkdir -p "$R/etc/runlevels/default" "$R/etc/init.d"
@@ -60,11 +60,11 @@ for f in $WEBUI_FILES; do
 done
 a=$(gt-be98-save --digest); rm "$R/etc/runlevels/default/gt-be98-wifi"
 [ "$(gt-be98-save --digest)" != "$a" ] && ok "Wi-Fi switched off alone is seen" || ko "a removed runlevel link is not seen"
-rm "$R/etc/gt-be98-networks.conf"
+rm "$R/etc/gt-be98-addresses.conf"
 a=$(gt-be98-save --digest); put var/lib/chrony/drift 1
 is "chrony's drift alone saves nothing" "$(gt-be98-save --digest)" "$a"
 save --if-changed; restart
-[ ! -e "$R/etc/gt-be98-networks.conf" ] && [ ! -L "$R/etc/runlevels/default/gt-be98-wifi" ] && ok "removed stays removed" || ko "a removed setting came back"
+[ ! -e "$R/etc/gt-be98-addresses.conf" ] && [ ! -L "$R/etc/runlevels/default/gt-be98-wifi" ] && ok "removed stays removed" || ko "a removed setting came back"
 is "nothing changed: nothing written" "$(ls -i "$J/state.tgz"; save --if-changed)" "$(ls -i "$J/state.tgz")"
 
 # 3. power cuts: the last save is damaged, or its sum is the old one's
