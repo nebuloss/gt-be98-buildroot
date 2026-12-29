@@ -2727,7 +2727,7 @@ stop_hostapd() {
 	# the stations after the APs, then their routing and interfaces
 	# shellcheck disable=SC2013 # one validated name per line
 	for d in $(cat "$STATE/stations" 2>/dev/null); do "$WIFI_STA" down "$d"; done
-	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band"
+	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band" "$STATE/sta-band.tries"
 	sta_mon_apply
 	"$WIFI_STA" unroute
 	vif_prune ""
