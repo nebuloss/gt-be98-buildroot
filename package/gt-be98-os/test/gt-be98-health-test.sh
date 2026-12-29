@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
-# Offline test of sbin/gt-be98-health (which addresses make a box
-# reachable):  sh test/gt-be98-health-test.sh
+# Offline test of sbin/gt-be98-health (which addresses make a box reachable)
+# and of the system logger's options:  sh test/gt-be98-health-test.sh
 set -u
 S=$(cd "$(dirname "$0")/../src" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -35,5 +35,7 @@ dev bcawl0 0; dev rnr0.40 1; check "trial, the VLAN port has a link: healthy" 0 
 dev rnr0.40 0; echo 'rnr0 10.0.0.5/24' >> "$T/addrs"
 check "trial, a dead bridge beside the trunk's lease: healthy" 0 "$(h)"
 
+# the system logger takes nothing from the network
+check "syslogd: -s, and the build's options after it" "-F -l -s -r 1M:4" "$(SYSLOGD_OPTS='-r 1M:4'; . "$S/init.d/syslogd"; echo "$command_args")"
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo FAILED; fi
 exit $fail

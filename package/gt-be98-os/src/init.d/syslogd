@@ -10,7 +10,10 @@ command="/sbin/syslogd"
 # (klogctl CONSOLE_OFF: console loglevel 1) after opening /dev/kmsg, and the
 # "<2>BE98PC xx" post-codes no longer reach the be98pc earlycon. The level
 # stays the one of loglevel=4 / kernel.printk / conf.d/dmesg.
-command_args="-F -l ${SYSLOGD_OPTS}"
+# -s: log nothing that comes from the network. Without it syslogd takes
+# messages from anybody on UDP 514 of every interface; sending to a remote
+# target (SYSLOG_REMOTE) still works.
+command_args="-F -l -s ${SYSLOGD_OPTS}"
 supervisor="supervise-daemon"
 respawn_delay=2
 
