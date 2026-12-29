@@ -152,7 +152,17 @@
 # network, each network to the WAN (routed ones; an isolated one to the
 # internet only), networks to each other unless isolated, nothing else in or out; input: DHCP, DNS, ICMP, the
 # management ports on mgmt networks, nothing else); table ip gt_be98_gw_nat
-# (masquerade of the routed subnets out of the WAN). A drop in any table is
+# (masquerade of the routed subnets out of the WAN). THE BOX'S OWN INPUT FROM
+# THE WAN, while a gateway network runs and the WAN is the bare port (DHCP or
+# static on rnr0; a VLAN or PPPoE WAN has gt-be98-wan's filter): the box
+# answers its private side only. New connections to it are accepted from the
+# private and link-local ranges (a home LAN on that port: the web UI and SSH
+# as before) and the IPv6 prefixes of the WAN's own link, replies, ICMP, IGMP
+# and DHCP client replies always, the rest is dropped and counted. Managing
+# the box from a public address over that port ends there (the browser and SSH
+# time out). The ways in that stay: a device of the private network on the WAN
+# port, a gateway network with management on, the USB lifeline; no gateway
+# network, no filter. A drop in any table is
 # final, so it composes with gt_be98_wan, webui and gt_be98_lan. Every apply
 # that NARROWS access (a network isolated, its management turned off, its
 # NAT refused, the network stopped) deletes the affected conntrack entries:
@@ -244,6 +254,8 @@ MGMT_PORTS="22, 80, 443"
 # not the internet: an isolated network opens no connection there (header)
 ISO_PRIV4="10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
 ISO_PRIV6="fc00::/7 fe80::/10"
+# the private side of the bare WAN port (POLICY; not 100.64.0.0/10: a provider's)
+WAN_PRIV4="10.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
 PD_METRIC=4184		# the unreachable route of the delegated prefix (main)
 
 log() { logger -t gt-be98-gw -- "$*" 2>/dev/null; echo "gt-be98-gw: $*" >&2; }
@@ -939,6 +951,19 @@ iso_rules() {
 	for x in $(wan_near6 "$w"); do echo "		$r ip6 daddr $x counter drop"; done
 }
 
+# the box's own input from the bare WAN port $1 (header)
+wan_input_rules() {
+	local r="iifname \"$1\"" x
+	case "$1" in rnr[0-9]) ;; *) return 0 ;; esac
+	echo "		$r ct state established,related accept"
+	echo "		$r meta l4proto { icmp, ipv6-icmp, igmp } accept"
+	echo "		$r udp dport { 68, 546 } accept"
+	echo "		$r ip saddr { $(echo $WAN_PRIV4 | sed 's/ /, /g') } accept"
+	echo "		$r ip6 saddr { $(echo $ISO_PRIV6 | sed 's/ /, /g') } accept"
+	for x in $(wan_near6 "$1"); do echo "		$r ip6 saddr $x accept"; done
+	echo "		$r counter drop"
+}
+
 # the rule set (stdout) for WAN netdev $1; nothing but the deletes when no
 # network is active
 nft_text() {
@@ -987,8 +1012,9 @@ nft_text() {
 	portal_rules input
 	cat <<-EOF
 			iifname @gw counter drop
-		}
 	EOF
+	wan_input_rules "$w"
+	echo "	}"
 	portal_rules nat
 	echo "}"
 	[ -n "$A_NAT" ] || return 0
