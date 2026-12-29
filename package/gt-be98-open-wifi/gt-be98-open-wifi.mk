@@ -143,7 +143,13 @@
 # 2026-12-29 0dbc8afd (imgint22n) = 8f727207 + what the static checkers found: update_ft_ies had no guard on the shared
 #  wiphy (9034e7c1), LED, airtime and thermal code took a lock before its init when stopped early (48e5116f), 2.5 KB of
 #  stack in one frame of the post-up probe (d3126a61); the rest is tools and tests. Not run on a router.
-GT_BE98_OPEN_WIFI_VERSION = 0dbc8afdc3905c4bf7be66a59e42b0859c8a8afe
+# 2026-12-29 80f4c105 (ow-rvfix-2026-12-29, imgint22n) = 0dbc8afd + the review fixes: a client reaches no network of the
+#  radio but its own (a0493e08), the broadcast ring of a link waits for the link's BSS (8072eed5), a secured network whose
+#  security the firmware refused does not start (8814cf60), a station dump of a multi-link network loses no memory
+#  (56dc209b), the station table is keyed by network and MAC (3fc7dbf4), no WLC_DOWN to a radio whose group the firmware
+#  holds active (3213d02b), an MLO member that leaves a ring delete unanswered is taken down as a dead one (6ed9d6a1), a
+#  link that leaves is not counted among the links the MLD waits for (80f4c105); their tests.
+GT_BE98_OPEN_WIFI_VERSION = 80f4c1055cb8809294aab72097e50fd75277a8ef
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
