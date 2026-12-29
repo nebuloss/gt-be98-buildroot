@@ -222,7 +222,8 @@ the committed (stock) slot. `gt-be98-wdtd` opens `/dev/watchdog`
 
 - unconditionally until uptime `PROBATION` (180 s);
 - then only while `gt-be98-health` passes: an IPv4 global address on some
-  interface **and** sshd (or the telnet lifeline) running;
+  interface (on a trial start, a bridge without a port that has a link does not
+  count) **and** sshd (or the telnet lifeline) running;
 - after `GRACE` (300 s) of failed checks it stops petting (code fd) and the
   box resets ~30 s later. So a box nobody can reach goes back to stock by
   itself, at most ~8.5 min after boot, and a healthy box is never reset.
@@ -843,7 +844,7 @@ committed slot) is in `PERSISTENCE.md`.
 Since 2026-10-08 (G7 and G8 passed on the box, NAND-PHASE2.md) the dev OS
 mounts the stock `/jffs` read-write and keeps its state in
 `/jffs/mainline-os/`: `state.tgz` (the web UI settings, SSH host keys,
-authorized_keys, dhcpcd/chrony state) is applied at boot, saved at every
+the SSH keys of the user, dhcpcd/chrony state) is applied at boot, saved at every
 clean shutdown/reboot, by the web UI a few seconds after a change made there,
 and by `gt-be98-autosave` within ~10 minutes of any other change;
 `gt-be98-save --local` saves at once. A power cut during a save leaves the new

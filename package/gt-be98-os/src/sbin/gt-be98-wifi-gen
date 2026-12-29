@@ -3069,7 +3069,11 @@ END {
 		for (k = 0; k < cap; k++) {
 			i = used[b, k]; if (i == "") continue
 			id = net[i]; want = -1
-			if (k == 0 && !(keep && promoted[b, id])) want = 0
+			# the anchor: the radio address, or its own (bssid=). One that was
+			# promoted (-K) keeps its index, now and in every later run: back to
+			# 0 would change its BSSID and restart the radio at the next reload
+			if (k == 0 && (((i, b) in cmac) || !(keep && (promoted[b, id] || \
+			    (((b, id) in st_slot) && st_slot[b, id] == 0 && st_mac[b, id] >= 1 && st_mac[b, id] <= 7))))) want = 0
 			else if ((b, id) in cidx) want = cidx[b, id]
 			else if ((b, id) in ex_mac) want = ex_mac[b, id]
 			else if ((b, id) in st_mac) {
