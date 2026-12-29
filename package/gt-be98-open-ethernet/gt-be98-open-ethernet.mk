@@ -98,9 +98,11 @@
 # oe-phyfix-2026-12-23 4c83a08f (imgint22h) = 847bc041 + two commits: a station flush finds routed download flows too
 #  (0701e555, flow cache), and kernel patch 0705: an optional EEE query must not fail the open of the 10G port (hardening;
 #  the suspected loss of that port was not reproduced on a router). Compiled by their author; not run on a router.
-# 2026-12-29 780edcac (imgint22n) = 4c83a08f + 56ba0ad: a bound on the segments of a TSO frame, one skb could stop every
-#  port for good; and its test. The kernel patches are the same. Not run on a router.
-GT_BE98_OPEN_ETHERNET_VERSION = 780edcac754b7667cde5b78b972cf54c9d819f88
+# 2026-12-29 b2254d5 (imgint22n) = 4c83a08f + a bound on the segments of a TSO frame, one skb could stop every port for good
+#  (56ba0ad); a dropped frame's buffer could be posted twice (cad8fe9); a flow with the hardware key of another took it over
+#  (8a1bbc8); of several networks on one radio only the first one's uploads use the chip (774073a); no routed flow from a port
+#  with several tagged networks (5f53469); their tests. The kernel patches are the same. Not run on a router.
+GT_BE98_OPEN_ETHERNET_VERSION = b2254d5d782412938438d6f968944667c9e68f37
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
