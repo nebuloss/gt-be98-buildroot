@@ -65,6 +65,10 @@ a=$(gt-be98-save --digest); put var/lib/chrony/drift 1
 is "chrony's drift alone saves nothing" "$(gt-be98-save --digest)" "$a"
 save --if-changed; restart
 [ ! -e "$R/etc/gt-be98-addresses.conf" ] && [ ! -L "$R/etc/runlevels/default/gt-be98-wifi" ] && ok "removed stays removed" || ko "a removed setting came back"
+put etc/hostapd/networks.conf once; save; a=$(ls -i "$J/state.tgz" | cut -d' ' -f1)
+put etc/hostapd/networks.conf twice; save
+is "one save writes one archive: the previous one is only renamed" "$(ls -i "$J/state.tgz.prev" | cut -d' ' -f1) $(tar -xzOf "$J/state.tgz.prev" etc/hostapd/networks.conf)" "$a once"
+is "and nothing else is left" "$(ls "$J" | tr '\n' ' ')" "state.digest state.tgz state.tgz.prev state.tgz.sha256 "
 is "nothing changed: nothing written" "$(ls -i "$J/state.tgz"; save --if-changed)" "$(ls -i "$J/state.tgz")"
 
 # 3. power cuts: the last save is damaged, or its sum is the old one's
@@ -84,6 +88,12 @@ is "the next save works" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "third o
 tar -xzOf "$J/state.tgz.prev" etc/hostapd/networks.conf 2>/dev/null | grep -qx first && ok "a damaged archive never replaces the good previous one" || ko "previous overwritten"
 again; rm "$J/state.tgz"; restart
 is "cut between the two names: the save before it" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "first prev"
+again; rm "$J/state.tgz.prev"; restart
+is "cut before the previous one has its name again: the last save" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "second ok"
+again; rm "$J/state.tgz.prev"; ln "$J/state.tgz" "$J/state.tgz.prev"; cp "$J/state.tgz" "$J/state.tgz.new"; restart
+is "cut with both names on one archive: the last save" "$(cat "$R/etc/hostapd/networks.conf") $STATE" "second ok"
+put etc/hostapd/networks.conf third; save; restart
+is "and the next save works" "$(cat "$R/etc/hostapd/networks.conf") $STATE $(tar -xzOf "$J/state.tgz.prev" etc/hostapd/networks.conf)" "third ok second"
 again; echo x > "$J/state.tgz"; echo x > "$J/state.tgz.prev"; restart
 is "both damaged: the image's, and said" "$(cat "$R/etc/conf.d/gt-be98-lan") $STATE" "image default lost"
 rm -rf "$J"; restart
@@ -116,7 +126,14 @@ save; put etc/hostapd/networks.conf by-autosave
 sh "$SRC/sbin/gt-be98-autosave" & A=$!
 n=0; while [ $n -lt 100 ] && ! tar -xzOf "$J/state.tgz" etc/hostapd/networks.conf 2>/dev/null | grep -qx by-autosave; do sleep 0.2; n=$((n + 1)); done
 [ $n -lt 100 ] && ok "autosave: saved although the database keeps changing" || ko "autosave never saved"
-kill $W $A; wait 2>/dev/null
+kill $A $W; wait 2>/dev/null
+# the web UI saves the stream itself: the autosave adds nothing
+printf '#!/bin/sh\n[ "$1" = --digest ] || echo . >> "%s/autosaves"\nexec sh "%s/sbin/gt-be98-save" "$@"\n' "$T" "$SRC" > "$T/bin/gt-be98-save"
+sed 's/^AUTOSAVE_INTERVAL=0.2/AUTOSAVE_INTERVAL=1.5/' "$T/conf" > "$T/conf1"	# on the box: 300 s, the web UI's 60 s
+( while :; do sh "$SRC/sbin/gt-be98-save" --local --if-changed 2>/dev/null; date +%N > "$R/etc/webui/webui.db"; sleep 0.5; done ) & W=$!
+GT_BE98_JFFS_CONF="$T/conf1" sh "$SRC/sbin/gt-be98-autosave" & A=$!
+sleep 6.5; kill $A $W; wait 2>/dev/null
+[ ! -e "$T/autosaves" ] && ok "autosave: nothing twice while the web UI saves" || ko "autosave wrote $(wc -l < "$T/autosaves") times beside the web UI"
 echo 'ubi0:jffs2 /jffs ubifs ro,relatime 0 0' > "$T/mounts"
 save; is "/jffs read-only: an error" $? 1
 [ $fail = 0 ] && echo "all passed" || { echo "$fail FAILED"; exit 1; }

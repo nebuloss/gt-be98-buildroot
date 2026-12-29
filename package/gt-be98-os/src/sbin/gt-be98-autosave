@@ -7,16 +7,19 @@
 # It waits one interval more after it first saw a difference, so a change
 # still on trial (confirm or revert) is over by then; not until the files stop
 # changing: the web UI's database may never (a counter), and nothing was ever
-# saved then. The web UI saves its own changes at once; nothing is written
-# while nothing changes.
+# saved then. The web UI saves its own changes at once, at most one a minute:
+# a save since the last look means that one interval more is waited, so a steady
+# stream of changes is not written twice. Nothing is written while nothing
+# changes.
 . "${GT_BE98_JFFS_CONF:-/etc/conf.d/gt-be98-jffs}"
 seen=
 while sleep "${AUTOSAVE_INTERVAL:-300}"; do
 	grep -q ' /jffs ubifs rw' "${GT_BE98_MOUNTS:-/proc/mounts}" || { seen=; continue; }
-	if [ "$(gt-be98-save --digest)" = "$(cat "${GT_BE98_JFFS:-/jffs}/mainline-os/state.digest" 2>/dev/null)" ]; then
+	saved=$(cat "${GT_BE98_JFFS:-/jffs}/mainline-os/state.digest" 2>/dev/null) || saved=none
+	if [ "$(gt-be98-save --digest)" = "$saved" ]; then
 		seen=
-	elif [ -z "$seen" ]; then
-		seen=1
+	elif [ "$seen" != "$saved" ]; then
+		seen=$saved
 	else
 		gt-be98-save --local --if-changed >/dev/null 2>&1
 		seen=

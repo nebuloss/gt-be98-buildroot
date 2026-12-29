@@ -90,7 +90,10 @@ if [ $loc = 1 ]; then
 	sum=$(sha256sum "$out" | cut -d' ' -f1)
 	sync
 	if [ -f "$D/state.tgz" ] && whole "$D/state.tgz"; then
-		cp "$D/state.tgz" "$D/state.tgz.prev.new" && sync && mv -f "$D/state.tgz.prev.new" "$D/state.tgz.prev"
+		# a second name, not a second copy (the flash wears); a cut before
+		# the next line leaves state.tgz itself, whole
+		rm -f "$D/state.tgz.prev"
+		ln "$D/state.tgz" "$D/state.tgz.prev"
 	fi
 	mv -f "$out" "$D/state.tgz"
 	echo "$sum  state.tgz" > "$D/state.tgz.sha256"

@@ -721,8 +721,12 @@ dhcpcd, exactly as before; every other mode is opt-in.
 
 The webui-go delivery (`WEBUI_DIR`) is installed with `/etc/webui/platform.conf`
 set to `WAN_IF=rnr0` (the LAN port: a plain DHCP client, never bridged),
-`MGMT_IF="eth0 rnr0"` (the UI on the USB lifeline and on the LAN port), `DNSMASQ_DNS=0`, and no
-`ALLOW_MULTI_PORT_BRIDGE`. The service is **enabled only when a password is
+`MGMT_IF="eth0 rnr0 bhm0"` (the UI on the USB lifeline, on the LAN port and on a
+mesh leaf's management address), `DNSMASQ_DNS=0`, and no
+`ALLOW_MULTI_PORT_BRIDGE`. These are the image's lines, also in
+`/usr/share/webui/platform.conf`; your own go into
+`/etc/webui/platform.local.conf`, which wins over them and is kept over an
+update. The web UI makes `/etc/webui/platform.conf` from both at every start. The service is **enabled only when a password is
 provisioned** in the local configuration (`WEBUI_PASSWORD`, or
 `WEBUI_PASSWORD_HASH`): the build writes `/etc/webui/auth.conf` (`SALT=`,
 `HASH=sha256(SALT || password)`, the webui's own format, imported into its

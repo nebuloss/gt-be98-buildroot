@@ -9,7 +9,8 @@ config BR2_PACKAGE_GT_BE98_WEBUI
 	    www/                  -> /usr/share/webui/www/
 	    openrc/webui          -> /etc/init.d/webui
 	    openrc/webui.confd    -> /etc/conf.d/webui
-	    platform.conf.example -> /etc/webui/platform.conf (if absent)
+	    platform.conf.example -> /etc/webui/platform.conf and
+	      /usr/share/webui/platform.conf (with platform-defaults.sh)
 	  The service is installed but NOT enabled (rc-update add webui
 	  default). Empty directory: only /etc/webui and a placeholder
 	  service are installed.
