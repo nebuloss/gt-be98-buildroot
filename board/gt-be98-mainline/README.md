@@ -843,7 +843,7 @@ committed slot) is in `PERSISTENCE.md`.
 Since 2026-10-08 (G7 and G8 passed on the box, NAND-PHASE2.md) the dev OS
 mounts the stock `/jffs` read-write and keeps its state in
 `/jffs/mainline-os/`: `state.tgz` (the web UI settings, SSH host keys,
-authorized_keys, dhcpcd/chrony state) is applied at boot, saved at every
+the SSH keys of the user, dhcpcd/chrony state) is applied at boot, saved at every
 clean shutdown/reboot, by the web UI a few seconds after a change made there,
 and by `gt-be98-autosave` within ~10 minutes of any other change;
 `gt-be98-save --local` saves at once. A power cut during a save leaves the new

@@ -81,8 +81,9 @@ web UI):
 3. applies `/jffs/mainline-os/`: `state.tgz` (when it does not
    unpack to its end: `state.tgz.prev`), then an `overlay/` tree; only the paths
    in `ALLOW_PATHS` (`/etc/conf.d/gt-be98-jffs`): `/etc/webui` (webui.db,
-   platform.conf, auth.conf, ssh/), the SSH host keys, `/etc/ssh/authorized_keys`,
-   `/root/.ssh`, `/var/lib/dhcpcd`, `/var/lib/chrony`. Missing = the image
+   platform.conf, auth.conf, ssh/), the SSH host keys, the user's keys in
+   `/root/.ssh` (the image's own keys, `/etc/ssh/authorized_keys`, are not kept: one
+   that an older image left there is put aside, `authorized_keys.withdrawn`), `/var/lib/dhcpcd`, `/var/lib/chrony`. Missing = the image
    defaults (kept as the fallback).
 
 So SSH host keys and the web UI password can live in `/jffs` instead of the

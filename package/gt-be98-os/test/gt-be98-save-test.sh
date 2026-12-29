@@ -53,6 +53,47 @@ for f in $WEBUI_FILES; do is "kept: $f" "$(cat "$R/$f" 2>/dev/null)" "set $f"; d
 is "not a setting: the image's" "$(cat "$R/etc/hostname")" image
 is "status: the state was read" "$STATE" ok
 
+# 1b. SSH keys: the image's are never saved; those an older image left in the save
+KT='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA'
+key() { echo "${KT}$(printf '%s' "$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1" | cut -c1-42) $1"; }
+IK=etc/ssh/authorized_keys/root UK=root/.ssh/authorized_keys WK=root/.ssh/authorized_keys.withdrawn
+keys() { sed 's/.* //' "$R/$1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }	# their comments
+# oldsave IMAGE-KEYS USER-KEYS: the save an older image made (it kept the image's file)
+oldsave() {
+	rm -rf "$R" "$J" "$T/log"; : > "$T/log"; put etc/webui/webui.db x
+	mkdir -p "$R/root/.ssh" "$R/etc/ssh/authorized_keys"
+	for k in $1; do key "$k"; done > "$R/$IK"; for k in $2; do key "$k"; done > "$R/$UK"
+	{ sed 's/^ALLOW_PATHS="/&etc\/ssh\/authorized_keys /' "$T/conf"; } > "$T/oldconf"
+	GT_BE98_JFFS_CONF="$T/oldconf" gt-be98-save --local 2>/dev/null
+	tar -tzf "$J/state.tgz" | grep -q "^$IK" || ko "the test's old save has no image key"
+}
+# a start of an image with keys $1: its file is there before the restore
+bootwith() {
+	rm -rf "$R" "$T/status"; mkdir -p "$R/etc/ssh/authorized_keys"
+	[ -z "$1" ] || for k in $1; do key "$k"; done > "$R/$IK"
+	( einfo() { :; }; ewarn() { echo "warn $*"; }; eerror() { echo "err $*"; }
+	. "$T/conf"; . "$SRC/init.d/gt-be98-jffs"; apply_state ) > "$T/said"
+}
+oldsave "lab old" "mine"; bootwith "lab new"
+is "SSH: the new image's keys are used, not the saved ones of the old image" "$(keys $IK)" "lab new"
+is "  the user's stay, the key the image no longer has is put aside" "$(keys $UK)/$(keys $WK)" "mine/old"
+is "  named in the log and on the console, once" "$(grep -c 'no longer accepted, kept in' "$T/log") $(grep -c 'no longer accepted' "$T/said")" "1 1"
+grep -q "SSH key .*SHA256:.*old .*no longer accepted" "$T/log" && ok "  with its fingerprint" || { command -v ssh-keygen > /dev/null && ko "  no fingerprint: $(cat "$T/log")" || ok "  (no ssh-keygen here)"; }
+is "  private" "$(stat -c %a "$R/$WK" "$R/root/.ssh" | tr '\n' ' ')" "600 700 "
+bootwith "lab new"; is "  the same save at the next start: the same" "$(keys $IK)/$(keys $UK)/$(keys $WK)" "lab new/mine/old"
+save; bootwith "lab new"
+is "  after a save by this image: kept aside, the image's file is not in the save" "$(keys $WK) $(tar -tzf "$J/state.tgz" | grep -c "$IK") $(cat "$T/said")" "old 0 "
+oldsave "lab" "mine"; bootwith "lab"
+is "SSH: the same key in both images: nothing to put aside" "$(keys $IK)/$(keys $UK)/$(keys $WK)" "lab/mine/"
+oldsave "lab old" ""; bootwith ""
+is "SSH: an image without keys and no key of the user: the old ones stay valid, as the user's" "$(keys $IK)/$(keys $UK)/$(keys $WK)" "/lab old/"
+is "  said" "$(grep -c 'kept as one of yours' "$T/log")" 2
+oldsave "lab" "mine"; bootwith ""
+is "SSH: an image without keys, the user has one: the image's old one is put aside" "$(keys $UK)/$(keys $WK)" "mine/lab"
+oldsave "lab" ""; put etc/webui/ssh/authorized_keys "$(key web)"; GT_BE98_JFFS_CONF="$T/oldconf" gt-be98-save --local 2>/dev/null; bootwith ""
+is "  the web UI's list counts as the user's" "$(keys $UK)/$(keys $WK)" "/lab"
+rm -rf "$R" "$J"; restart; for f in $WEBUI_FILES; do put "$f" "set $f"; done; ln -s /etc/init.d/gt-be98-wifi "$R/etc/runlevels/default/gt-be98-wifi" 2>/dev/null || { mkdir -p "$R/etc/runlevels/default"; ln -s /etc/init.d/gt-be98-wifi "$R/etc/runlevels/default/gt-be98-wifi"; }; save
+
 # 2. each of them alone is a change that is saved; what was removed stays removed
 for f in $WEBUI_FILES; do
 	a=$(gt-be98-save --digest); put "$f" "new $f"

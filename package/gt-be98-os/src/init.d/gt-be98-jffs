@@ -181,6 +181,42 @@ allowed() {	# copy the allowed paths of tree $1 over /
 	done
 }
 
+# The SSH keys in /etc/ssh/authorized_keys belong to the image, the user's are in
+# /root/.ssh. Older images kept the image's file too, and its copy replaced the
+# next image's at every start: a key taken out of an image let its owner in for
+# ever, a new one did not work. Such a copy ($1: the saved tree) is no longer
+# applied. A key in it that neither this image nor the user has goes to
+# /root/.ssh/authorized_keys.withdrawn, which sshd does not read and the web UI
+# shows; if the router would be left without any key, to the user's own list.
+# Said in the log with its fingerprint either way.
+key_blobs() { sed 's/^[[:space:]]*#.*//' "$@" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/ && $(i + 1) ~ /^AAAA/) { print $(i + 1); break } }'; }
+image_keys() {
+	local old=$1/etc/ssh/authorized_keys/root dir=$ROOT/root/.ssh have f l k to=authorized_keys.withdrawn
+	[ -f "$old" ] || return 0
+	have=$(key_blobs "$ROOT/etc/ssh/authorized_keys/root" "$ROOT/etc/webui/ssh/authorized_keys" "$dir/authorized_keys")
+	[ -n "$have" ] || to=authorized_keys
+	while IFS= read -r l || [ -n "$l" ]; do
+		k=$(echo "$l" | key_blobs -)
+		[ -n "$k" ] || continue
+		{ echo "$have"; key_blobs "$dir/authorized_keys.withdrawn"; } | grep -qxF "$k" && continue
+		mkdir -p "$dir"
+		# a file without a last newline: the key must not join its last line
+		[ ! -s "$dir/$to" ] || [ -z "$(tail -c1 "$dir/$to")" ] || echo >> "$dir/$to"
+		printf '%s\n' "$l" >> "$dir/$to"
+		chmod 0600 "$dir/$to"
+		have="$have
+$k"
+		f=$(printf '%s\n' "$l" | ssh-keygen -lf - 2>/dev/null) || f="$(echo "$l" | sed 's/AAAA[^ ]*\(.\{12\}\)/...\1/')"
+		if [ $to = authorized_keys ]; then
+			ewarn "SSH key $f: of an older image, kept as yours: this image has none"
+			logger -p daemon.warn -t gt-be98-jffs "SSH key $f came with an older image and is in none of this image's: the router would have no key at all, so it is kept as one of yours (/root/.ssh/authorized_keys)"
+		else
+			ewarn "SSH key $f: of an older image, no longer accepted"
+			logger -p daemon.warn -t gt-be98-jffs "SSH key $f came with an older image, this image does not have it: no longer accepted, kept in /root/.ssh/authorized_keys.withdrawn"
+		fi
+	done < "$old"
+}
+
 # STATE_READ (the status file's state=, the web UI tells): ok, none (nothing
 # was saved yet), prev (the last save was damaged: the one before it), lost
 STATE_READ=none
@@ -191,6 +227,7 @@ apply_archive() {	# $1: only an archive that unpacks to its end is applied
 	if tar -xzf "$1" -C "$t" 2>/dev/null; then
 		einfo "Applying $1"
 		allowed "$t"
+		image_keys "$t"
 		rc=0
 	fi
 	rm -rf "$t"
@@ -222,6 +259,7 @@ apply_state() {
 	if [ -d "$d/overlay" ]; then
 		einfo "Applying $d/overlay"
 		allowed "$d/overlay"
+		image_keys "$d/overlay"
 	fi
 	# keep secrets private whatever the source
 	chmod 0600 "$ROOT"/etc/ssh/ssh_host_*_key "$ROOT/etc/webui/auth.conf" "$ROOT/etc/webui/webui.db" 2>/dev/null

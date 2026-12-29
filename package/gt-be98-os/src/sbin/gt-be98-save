@@ -23,7 +23,8 @@
 # (/etc/conf.d/gt-be98-macaddr), the Wi-Fi acceleration choice
 # (/etc/conf.d/gt-be98-wifi-accel), the Wi-Fi AP + router mode files
 # (/etc/hostapd, /etc/conf.d/gt-be98-wifi-ap, /etc/gt-be98-router, and whether
-# gt-be98-wifi / gt-be98-router are in the default runlevel), the SSH host keys, authorized_keys,
+# gt-be98-wifi / gt-be98-router are in the default runlevel), the SSH host keys, the user's
+# SSH keys (/root/.ssh; the image's own in /etc/ssh/authorized_keys are not kept),
 # dhcpcd and chrony state. Without --local nothing is written to the NAND:
 # the archive is stored in /jffs/mainline-os/ on the next STOCK boot
 # (board/gt-be98-mainline/NAND.md, stock-apply-state.sh).
