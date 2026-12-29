@@ -54,11 +54,11 @@ ip link add rnr0 type veth peer name l0 netns $R
 ip link add rnr0.30 type veth peer name v30 netns $R
 ip link add w0 type veth peer name e0 netns $G
 printf 'VLAN Dev name | VLAN ID\nName-Type: VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD\nrnr0.30 | 30 | rnr0\n' > "$T/vlancfg"
-ip addr add 10.0.0.95/24 dev rnr0; ip link set rnr0 up; ip link set w0 up
+ip addr add 192.0.2.95/24 dev rnr0; ip link set rnr0 up; ip link set w0 up
 ip -6 addr add 2001:db8:a::95/64 dev rnr0 nodad; ip -6 addr add fd00:a::95/64 dev rnr0 nodad
-ip route add default via 10.0.0.1; ip -6 route add default via 2001:db8:a::1
-# the upstream router: the LAN (10.0.0.0/24, 2001:db8:a::/64) with a device on it, VLAN 30
-r sh -c 'ip link set lo up; ip addr add 10.0.0.1/24 dev l0; ip addr add 10.0.0.20/24 dev l0; ip link set l0 up
+ip route add default via 192.0.2.1; ip -6 route add default via 2001:db8:a::1
+# the upstream router: the LAN (192.0.2.0/24, 2001:db8:a::/64) with a device on it, VLAN 30
+r sh -c 'ip link set lo up; ip addr add 192.0.2.1/24 dev l0; ip addr add 192.0.2.20/24 dev l0; ip link set l0 up
 	ip -6 addr add 2001:db8:a::1/64 dev l0 nodad; ip -6 addr add 2001:db8:a::20/64 dev l0 nodad
 	ip addr add 192.168.30.1/24 dev v30; ip -6 addr add 2001:db8:30::1/64 dev v30 nodad; ip link set v30 up
 	echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding'
@@ -70,7 +70,7 @@ table inet f {
 	}
 	chain in {
 		type filter hook input priority 0; policy accept;
-		iifname "v30" ip daddr 10.0.0.0/24 ct state new counter drop
+		iifname "v30" ip daddr 192.0.2.0/24 ct state new counter drop
 		iifname "v30" ip6 daddr 2001:db8:a::/64 ct state new counter drop
 	}
 }
@@ -104,20 +104,20 @@ rp() { cat /proc/sys/net/ipv4/conf/brwifi3/rp_filter; }
 sh "$S/gt-be98-l2" up wifi brwifi3 rnr0 30 > "$T/out" 2>&1 || { cat "$T/out"; echo "gt-be98-l2 up failed"; exit 1; }
 ip link set w0 master brwifi3
 check "the guest's network works: its router through the bridge" "open open" "$(try 192.168.30.1) $(try 2001:db8:30::1)"
-check "the upstream router's own rule holds: guest to the box, to the LAN" "closed closed" "$(try 10.0.0.95) $(try 10.0.0.20)"
+check "the upstream router's own rule holds: guest to the box, to the LAN" "closed closed" "$(try 192.0.2.95) $(try 192.0.2.20)"
 LL=$(ip -6 -o addr show dev brwifi3 | sed -n 's/.*inet6 \(fe80[^/]*\).*/\1/p')
 check "no address of the box on the bridge, no link-local one either" "0 " "$(ip -4 -o addr show dev brwifi3 | wc -l) $LL"
-for a in 10.0.0.95 2001:db8:a::95 fd00:a::95; do straight $a; done
-check "guest straight to the box: IPv4, global IPv6, ULA" "closed closed closed" "$(try 10.0.0.95) $(try 2001:db8:a::95) $(try fd00:a::95)"
+for a in 192.0.2.95 2001:db8:a::95 fd00:a::95; do straight $a; done
+check "guest straight to the box: IPv4, global IPv6, ULA" "closed closed closed" "$(try 192.0.2.95) $(try 2001:db8:a::95) $(try fd00:a::95)"
 echo 0 > /proc/sys/net/ipv4/conf/brwifi3/rp_filter; echo 0 > /proc/sys/net/ipv6/conf/brwifi3/disable_ipv6; sleep 0.2
-check "control: the same tries without the two settings of gt-be98-l2" "open open open" "$(try 10.0.0.95) $(try 2001:db8:a::95) $(try fd00:a::95)"
+check "control: the same tries without the two settings of gt-be98-l2" "open open open" "$(try 192.0.2.95) $(try 2001:db8:a::95) $(try fd00:a::95)"
 sh "$S/gt-be98-l2" up wifi brwifi3 rnr0 30 > /dev/null 2>&1
-g ip neigh flush dev e0; g ip neigh del 10.0.0.95 dev e0 2>/dev/null; try 10.0.0.95 > /dev/null
-check "the box does not answer ARP for its other addresses there" 0 "$(g ip neigh show 10.0.0.95 | grep -c lladdr)"
+g ip neigh flush dev e0; g ip neigh del 192.0.2.95 dev e0 2>/dev/null; try 192.0.2.95 > /dev/null
+check "the box does not answer ARP for its other addresses there" 0 "$(g ip neigh show 192.0.2.95 | grep -c lladdr)"
 echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
 sh "$S/gt-be98-l2" up wifi brwifi3 rnr0 30 > /dev/null 2>&1
-for a in 10.0.0.20 2001:db8:a::20; do straight $a; done
-check "forwarding on (another network is a gateway): guest through the box to the LAN" "closed closed" "$(try 10.0.0.20) $(try 2001:db8:a::20)"
+for a in 192.0.2.20 2001:db8:a::20; do straight $a; done
+check "forwarding on (another network is a gateway): guest through the box to the LAN" "closed closed" "$(try 192.0.2.20) $(try 2001:db8:a::20)"
 
 # the network gets an address of the box (gt-be98-addr), without a restart
 echo "network=3 name=G vlan=30" > "$T/networks.conf"
@@ -127,19 +127,19 @@ check "an address of the box on it: up" "192.168.30.2/24 2" \
 	"$(ip -4 -o addr show dev brwifi3 | sed -n 's/.*inet \([0-9./]*\).*/\1/p') $(rp)"
 check "... reached from the network" open "$(try 192.168.30.2)"
 # from the LAN through the upstream router (a source the box reaches over rnr0)
-r ip route add 192.168.30.2/32 dev v30 src 10.0.0.20
+r ip route add 192.168.30.2/32 dev v30 src 192.0.2.20
 check "... and from behind its router" open "$(r python3 "$T/try.py" 192.168.30.2)"
 sh "$S/gt-be98-l2" up wifi brwifi3 rnr0 30 > /dev/null 2>&1
 check "... also after the next Wi-Fi reload (gt-be98-l2 up)" "2 open" "$(rp) $(r python3 "$T/try.py" 192.168.30.2)"
 : > "$T/addresses.conf"; sh "$S/gt-be98-addr" apply > /dev/null 2>&1
-straight 10.0.0.95
-check "the address gone: closed again, at once" "0 2 closed" "$(ip -4 -o addr show dev brwifi3 | wc -l) $(rp) $(try 10.0.0.95)"
+straight 192.0.2.95
+check "the address gone: closed again, at once" "0 2 closed" "$(ip -4 -o addr show dev brwifi3 | wc -l) $(rp) $(try 192.0.2.95)"
 
 # the network becomes a gateway network (gt-be98-gw's step: its address), and back
 ip addr replace 192.168.30.254/24 dev brwifi3
 check "gateway switched on: the box answers its devices at once, its other addresses too (gt-be98-gw's rules decide)" "2 open open" \
-	"$(rp) $(try 192.168.30.254) $(try 10.0.0.95)"
+	"$(rp) $(try 192.168.30.254) $(try 192.0.2.95)"
 ip addr del 192.168.30.254/24 dev brwifi3
-check "gateway switched off: closed again, at once" "closed" "$(try 10.0.0.95)"
+check "gateway switched off: closed again, at once" "closed" "$(try 192.0.2.95)"
 echo "passed $pass, failed $fail"
 [ $fail = 0 ]

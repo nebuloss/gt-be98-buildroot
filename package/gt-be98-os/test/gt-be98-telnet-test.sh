@@ -28,9 +28,9 @@ for p in $U $L; do while [ "$(readlink /proc/$p/ns/net)" = "$(readlink /proc/sel
 ip link add eth0 type veth peer name e0 netns $U
 ip link add rnr0 type veth peer name e0 netns $L
 ip addr add 172.31.0.5/24 dev eth0; ip link set eth0 up
-ip addr add 10.0.0.95/24 dev rnr0; ip link set rnr0 up
+ip addr add 192.0.2.95/24 dev rnr0; ip link set rnr0 up
 nsenter -t $U -n sh -c 'ip addr add 172.31.0.1/24 dev e0; ip link set e0 up'
-nsenter -t $L -n sh -c 'ip addr add 10.0.0.20/24 dev e0; ip link set e0 up; ip route add 172.31.0.0/24 via 10.0.0.95'
+nsenter -t $L -n sh -c 'ip addr add 192.0.2.20/24 dev e0; ip link set e0 up; ip route add 172.31.0.0/24 via 192.0.2.95'
 cat > "$T/srv.py" <<'P'
 import socket, sys
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((sys.argv[1], 23)); s.listen(16)
