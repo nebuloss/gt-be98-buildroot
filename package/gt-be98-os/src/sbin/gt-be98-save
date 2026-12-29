@@ -79,11 +79,17 @@ if [ $loc = 1 ]; then
 	# database) means once more
 	n=0
 	while :; do
-		tar -czf "$out" -C "$ROOT/" $list || { rm -f "$out"; fail "writing $out failed (is /jffs full?)"; }
+		rc=0
+		tar -czf "$out" -C "$ROOT/" $list 2>/dev/null || rc=$?
+		[ $rc -le 1 ] || { rm -f "$out"; fail "writing $out failed (is /jffs full?)"; }
 		after=$(digest)
-		[ "$after" = "$now" ] && break
+		# tar's 1: a file changed while it was read, the archive may hold half of it
+		[ $rc = 0 ] && [ "$after" = "$now" ] && break
 		now=$after n=$((n + 1))
-		[ $n -lt 5 ] || { now=changing; break; }	# saved as it is, and again at the next check
+		if [ $n -ge 5 ]; then
+			[ $rc = 0 ] || { rm -f "$out"; fail "the settings kept changing while they were saved"; }
+			now=changing; break	# saved as it is, and again at the next check
+		fi
 		sleep 1
 	done
 	whole "$out" || { rm -f "$out"; fail "$out does not read back (is /jffs full?)"; }
@@ -94,6 +100,8 @@ if [ $loc = 1 ]; then
 		# the next line leaves state.tgz itself, whole
 		rm -f "$D/state.tgz.prev"
 		ln "$D/state.tgz" "$D/state.tgz.prev"
+	elif [ -s "$D/state.tgz" ] && [ ! -e "$D/state.tgz.damaged" ]; then
+		ln "$D/state.tgz" "$D/state.tgz.damaged"	# once, for whoever wants to look into it
 	fi
 	mv -f "$out" "$D/state.tgz"
 	echo "$sum  state.tgz" > "$D/state.tgz.sha256"

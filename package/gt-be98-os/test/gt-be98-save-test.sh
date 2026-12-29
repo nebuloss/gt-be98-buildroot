@@ -96,6 +96,8 @@ put etc/hostapd/networks.conf third; save; restart
 is "and the next save works" "$(cat "$R/etc/hostapd/networks.conf") $STATE $(tar -xzOf "$J/state.tgz.prev" etc/hostapd/networks.conf)" "third ok second"
 again; echo x > "$J/state.tgz"; echo x > "$J/state.tgz.prev"; restart
 is "both damaged: the image's, and said" "$(cat "$R/etc/conf.d/gt-be98-lan") $STATE" "image default lost"
+save; save; is "the damaged one is kept beside the new save" "$(cat "$J/state.tgz.damaged")" x
+echo y > "$J/state.tgz"; save; is "the first one, not each" "$(cat "$J/state.tgz.damaged")" x
 rm -rf "$J"; restart
 is "never saved: no word of damage" "$STATE $(cat "$T/said")" "none "
 
@@ -105,7 +107,7 @@ REALTAR=$(command -v tar)
 cat > "$T/bin/tar" <<EOF2
 #!/bin/sh
 case "\$1:\$2" in
--czf:*.new) [ ! -e "$T/full" ] || { echo part > "\$2"; exit 1; }
+-czf:*.new) [ ! -e "$T/full" ] || { echo part > "\$2"; exit 2; }	# GNU tar's code for a write error
 	"$REALTAR" "\$@"; rc=\$?
 	[ -e "$T/written" ] || { echo "after the archive" > "$R/etc/webui/webui.db"; touch "$T/written"; }
 	exit \$rc ;;
@@ -119,6 +121,34 @@ touch "$T/full"; a=$(sha256sum < "$J/state.tgz"); put etc/webui/webui.db more
 save; is "/jffs full: an error" $? 1
 is "/jffs full: the last save untouched" "$(sha256sum < "$J/state.tgz") $(ls "$J" | grep -c new)" "$a 0"
 rm "$T/full" "$T/bin/tar"
+tar -czf /dev/full "$SRC" 2>/dev/null; is "tar's code for a full disk" $? 2
+# written WHILE tar reads it: tar ends with 1 and the archive may hold half a file
+cat > "$T/bin/tar" <<EOF2
+#!/bin/sh
+case "\$1:\$2" in
+-czf:*.new) if [ -s "$T/during" ]; then
+		sed -i 1d "$T/during"
+		echo half > "$R/etc/webui/webui.db"; "$REALTAR" "\$@"; echo "whole" > "$R/etc/webui/webui.db"; exit 1
+	fi ;;
+esac
+exec "$REALTAR" "\$@"
+EOF2
+chmod +x "$T/bin/tar"
+put etc/webui/webui.db more; echo 1 > "$T/during"
+save; is "a file changed while it was read: once more, no error" $? 0
+restart; is "and never the half of it" "$(cat "$R/etc/webui/webui.db")" whole
+a=$(sha256sum < "$J/state.tgz"); seq 9 > "$T/during"; put etc/webui/webui.db more
+gt-be98-save --local 2> "$T/err"; is "it changes at every try: an error" $? 1
+grep -q 'kept changing' "$T/err" && ! grep -q full "$T/err" && ok "with the right reason" || ko "reason: $(cat "$T/err")"
+is "the last save untouched" "$(sha256sum < "$J/state.tgz") $(ls "$J" | grep -c new)" "$a 0"
+rm "$T/bin/tar" "$T/during"
+# the same with the real tar: a file that grows without a pause
+head -c 3000000 /dev/urandom > "$R/etc/webui/webui.db"
+( while :; do echo x; done >> "$R/etc/webui/webui.db" ) & W=$!
+gt-be98-save --local 2> "$T/err"; rc=$?; kill $W; wait $W 2>/dev/null
+is "real tar, a file that grows without a pause: refused" "$rc $(grep -c 'kept changing' "$T/err")" "1 1"
+put etc/webui/webui.db quiet; save; restart
+is "and saved once it rests" "$(cat "$R/etc/webui/webui.db") $STATE" "quiet ok"
 
 # 5. the autosave: also when the database never rests; nothing on a read-only /jffs
 save; put etc/hostapd/networks.conf by-autosave
