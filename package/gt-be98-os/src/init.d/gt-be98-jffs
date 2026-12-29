@@ -36,11 +36,11 @@ nand_mtd() {	# the mtd number of the partition labelled $1
 AW=/sys/module/brcmnand/parameters/allow_write
 UF=/sys/module/ubi/parameters/fence
 FD=/sys/kernel/debug/ubi/ubi0/fence
-ST=/run/gt-be98-jffs.status
+ST=${GT_BE98_JFFS_ST:-/run/gt-be98-jffs.status}	# mode= since= info= state= (STATE_READ below)
 NC_PID=/run/gt-be98-jffs.nandcheck.pid
 
 status_set() {	# mode, text
-	printf 'mode=%s\nsince=%s\ninfo=%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" > $ST
+	printf 'mode=%s\nsince=%s\ninfo=%s\nstate=%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "${STATE_READ:-none}" > $ST
 }
 
 # a read-write setup that was asked for and failed: as loud as possible
@@ -170,45 +170,64 @@ remount_rw() {
 	eend $? || { lock_down; return 1; }
 }
 
+ROOT=${GT_BE98_ROOT:-}	# the tests' tree; empty on the box
+
 allowed() {	# copy the allowed paths of tree $1 over /
 	local src=$1 p
 	for p in $ALLOW_PATHS; do
-		[ -e "$src/$p" ] || continue
-		mkdir -p "/$(dirname "$p")"
-		cp -a "$src/$p" "/$(dirname "$p")/" && einfo "  restored /$p"
+		[ -e "$src/$p" ] || [ -L "$src/$p" ] || continue
+		mkdir -p "$ROOT/$(dirname "$p")"
+		cp -a "$src/$p" "$ROOT/$(dirname "$p")/" && einfo "  restored /$p"
 	done
 }
 
+# STATE_READ (the status file's state=, the web UI tells): ok, none (nothing
+# was saved yet), prev (the last save was damaged: the one before it), lost
+STATE_READ=none
+
+apply_archive() {	# $1: only an archive that unpacks to its end is applied
+	local t rc=1
+	t=$(mktemp -d)
+	if tar -xzf "$1" -C "$t" 2>/dev/null; then
+		einfo "Applying $1"
+		allowed "$t"
+		rc=0
+	fi
+	rm -rf "$t"
+	return $rc
+}
+
 apply_state() {
-	local d=/jffs/$STATE_DIR t want got
-	[ -d "$d" ] || { einfo "no /jffs/$STATE_DIR: image defaults"; return 0; }
-	if [ -f "$d/state.tgz" ]; then
-		if [ -f "$d/state.tgz.sha256" ]; then
-			want=$(cut -d' ' -f1 "$d/state.tgz.sha256")
-			got=$(sha256sum "$d/state.tgz" | cut -d' ' -f1)
-			[ "$want" = "$got" ] || { eerror "state.tgz sha256 mismatch: not applied"; want=; }
+	local d=${GT_BE98_JFFS:-/jffs}/$STATE_DIR
+	[ -d "$d" ] || { einfo "no $d: image defaults"; return 0; }
+	if [ -f "$d/state.tgz" ] || [ -f "$d/state.tgz.prev" ]; then
+		# a sum that differs is no reason to drop the archive: it is written
+		# after it, so a power cut in between leaves the old sum (an archive
+		# that is damaged does not unpack: gzip has its own checksum)
+		if apply_archive "$d/state.tgz"; then
+			STATE_READ=ok
+			[ ! -f "$d/state.tgz.sha256" ] ||
+				[ "$(cut -d' ' -f1 "$d/state.tgz.sha256")" = "$(sha256sum "$d/state.tgz" | cut -d' ' -f1)" ] ||
+				ewarn "state.tgz is whole but its sha256 is another one's (a power cut during the save?): applied"
+		elif apply_archive "$d/state.tgz.prev"; then
+			STATE_READ=prev
+			eerror "state.tgz unreadable: the save before it applied (state.tgz.prev)"
+			logger -p daemon.crit -t gt-be98-jffs "the last saved settings are damaged: the ones of the save before it are used"
 		else
-			want=nocheck
-		fi
-		if [ -n "$want" ]; then
-			t=$(mktemp -d)
-			if tar -xzf "$d/state.tgz" -C "$t" 2>/dev/null; then
-				einfo "Applying /jffs/$STATE_DIR/state.tgz"
-				allowed "$t"
-			else
-				eerror "state.tgz unreadable: not applied"
-			fi
-			rm -rf "$t"
+			STATE_READ=lost
+			eerror "state.tgz unreadable, no readable state.tgz.prev: image defaults"
+			logger -p daemon.crit -t gt-be98-jffs "the saved settings are damaged: image defaults"
 		fi
 	fi
 	if [ -d "$d/overlay" ]; then
-		einfo "Applying /jffs/$STATE_DIR/overlay"
+		einfo "Applying $d/overlay"
 		allowed "$d/overlay"
 	fi
 	# keep secrets private whatever the source
-	chmod 0600 /etc/ssh/ssh_host_*_key /etc/webui/auth.conf /etc/webui/webui.db 2>/dev/null
-	chmod 0700 /etc/webui /root/.ssh 2>/dev/null
-	logger -t gt-be98-jffs "state from /jffs/$STATE_DIR applied"
+	chmod 0600 "$ROOT"/etc/ssh/ssh_host_*_key "$ROOT/etc/webui/auth.conf" "$ROOT/etc/webui/webui.db" 2>/dev/null
+	chmod 0700 "$ROOT/etc/webui" "$ROOT/root/.ssh" 2>/dev/null
+	logger -t gt-be98-jffs "state from $d applied ($STATE_READ)"
+	[ ! -f "$ST" ] || sed -i "s/^state=.*/state=$STATE_READ/" "$ST"
 }
 
 cleanup() {	# CLEANUP_PATHS (relative to /jffs), once read-write

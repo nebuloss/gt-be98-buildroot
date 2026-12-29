@@ -314,6 +314,20 @@ node 1 bcawl2 0 7
 check "driver-dead: alive again (the driver's repair): the time starts anew" "0 0" "$(mlo_at 20110 > /dev/null; node 1 bcawl2 1 8; mlo_at 20112 > /dev/null; mlo_at 20121)"
 check "driver-dead: 10 s without a break: ONE module reload, said why" "0 1 yes" "$(mlo_at 20122) $(grep -q 'MLO member(s) bcawl2 dead (MLO-REBIND-FUTILE' "$T/log" && echo yes || echo no)"
 check "driver-dead: still dead 300 s later: no second reload, said once" "0 1 1" "$(mlo_at 20300 > /dev/null; mlo_at 20422) $(grep -c 'dead again' "$T/log")"
+# the bound leaves the dead member alone, not the others (review 2026-12-29)
+rl() { wc -l < "$T/reloads" | tr -d ' '; }
+rm -f "$T/run/hostapd-wifi.pid" "$S/reprobe/deaths"	# hostapd: not a reason here
+echo 77 > "$T/net/bcawl0/ifindex"
+check "driver-dead, inside the bound: 5gl re-probed: restarted once settled, no module reload" "0 1 0 0 1 1" "$(mlo_at 20430) $(rl) $(mlo_at 20436) $(rl)"
+echo 78 > "$T/net/bcawl2/ifindex"
+check "driver-dead, inside the bound: the dead member's own new netdev starts no reload" "0 1 0 0 1 0" "$(mlo_at 20470) $(rl) $(mlo_at 20480) $(rl)"
+cp "$S/ids/bcawl2" "$T/net/bcawl2/ifindex"; mkdir -p "$S/failed" "$S/want"; : > "$S/want/bcawl2"; printf 'given_up=0\nnext=20500\n' > "$S/failed/bcawl2"
+check "driver-dead, inside the bound: the dead member's retry time has come: no reload" "0 1 0" "$(mlo_at 20510) $(rl)"
+: > "$S/want/bcawl0"; printf 'given_up=0\nnext=20500\n' > "$S/failed/bcawl0"
+check "  another radio's retry time: that reload, and the log names it alone" "0 1 1 retry:bcawl0:" "$(mlo_at 20520) $(rl) $(sed -n 's/^supervision: \(.*\) reloading.*/\1/p' "$T/log" | tail -1)"
+rm -f "$S/failed/bcawl0"; echo 999999999 > "$T/run/hostapd-wifi.pid"
+check "  hostapd dead: that reload" "0 1 1 hostapd-died:" "$(mlo_at 20545) $(rl) $(sed -n 's/^supervision: \(.*\) reloading.*/\1/p' "$T/log" | tail -1)"
+rm -rf "$T/run/hostapd-wifi.pid" "$S/failed" "$S/want"
 check "driver-dead: past 600 s: the next module reload" "0 2" "$(mlo_at 20723)"
 node 1 bcawl2 0 0; car bcawl2 1
 check "driver-dead: alive after the reload: nothing more, the time is gone" "0 2 no" "$(mlo_at 21400) $([ -e "$S/reprobe/bcawl2.drv" ] && echo yes || echo no)"

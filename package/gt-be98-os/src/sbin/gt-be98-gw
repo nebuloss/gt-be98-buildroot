@@ -51,6 +51,9 @@
 #                         or the portal turned off forgets it; the web UI
 #                         re-allows the devices its own settings keep
 #   gt-be98-gw captive list <id>   the allowed devices, one MAC per line
+#   gt-be98-gw near-changed       rc 0: the WAN link's IPv6 prefixes or its
+#                         router are not those the rule set was made with (the
+#                         dhcpcd hook, on a router advertisement: reroute then)
 #   gt-be98-gw nft-text <wan>     the rule set of the current state (tests)
 #   gt-be98-gw dnsmasq-text       dnsmasq's config of the current state (tests)
 #   gt-be98-gw hosts-text         its static leases of the current state (tests)
@@ -70,8 +73,13 @@
 # is not allowed (gt-be98-gw captive allow) is forwarded nothing (DHCP, DNS and
 # the portal reach the box itself) and its tcp/80 is DNATed to the portal; the
 # admin ports stay closed (mgmt=0) whatever the portal.
-# isolate (default 0): no forwarding to or from any other gateway network
-# (internet kept). mgmt (default 1, 0 when isolate=1 and mgmt= is absent):
+# isolate (default 0): no forwarding to or from any other gateway network, and
+# none to the private network the WAN port may be plugged into (this box
+# behind another router): new connections out of the WAN go to the internet
+# only, never to a private, shared (100.64.0.0/10) or link-local address
+# (ISO_PRIV4, ISO_PRIV6), the upstream router's address or an IPv6 prefix of
+# the WAN's own link. Kept: the internet, the replies of a
+# forwarded port, DNS to the servers of the network's own dns=. mgmt (default 1, 0 when isolate=1 and mgmt= is absent):
 # the box's SSH (22) and web UI (80, 443) reachable from that network. DHCP
 # (67), DNS (53) and ICMP are always accepted from a gateway network. dhcp
 # defaults to 1 with the range .100-.199 of a /24 or larger (the first and
@@ -141,8 +149,8 @@
 # route, such as the USB lifeline's). By input interface, never by source
 # (that would capture dnsmasq's own replies).
 # POLICY: table inet gt_be98_gw (forward: replies and DNATed flows into a
-# network, each network to the WAN (routed ones), networks to each other
-# unless isolated, nothing else in or out; input: DHCP, DNS, ICMP, the
+# network, each network to the WAN (routed ones; an isolated one to the
+# internet only), networks to each other unless isolated, nothing else in or out; input: DHCP, DNS, ICMP, the
 # management ports on mgmt networks, nothing else); table ip gt_be98_gw_nat
 # (masquerade of the routed subnets out of the WAN). A drop in any table is
 # final, so it composes with gt_be98_wan, webui and gt_be98_lan. Every apply
@@ -233,6 +241,9 @@ STATIC_MAX=256		# static leases per network
 NFT_TABLE=gt_be98_gw
 NAT_TABLE=gt_be98_gw_nat
 MGMT_PORTS="22, 80, 443"
+# not the internet: an isolated network opens no connection there (header)
+ISO_PRIV4="10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
+ISO_PRIV6="fc00::/7 fe80::/10"
 PD_METRIC=4184		# the unreachable route of the delegated prefix (main)
 
 log() { logger -t gt-be98-gw -- "$*" 2>/dev/null; echo "gt-be98-gw: $*" >&2; }
@@ -907,6 +918,30 @@ portal_rules() {
 	rm -f "$GW/portal.tmp"
 }
 
+# what WAN netdev $1 itself has outside those ranges, one per line: the
+# upstream router's IPv4 address, the global IPv6 prefixes of the link
+wan_near4() { ip -4 route show default dev "$1" 2>/dev/null | sed -n 's/^default via \([0-9.]*\).*/\1/p' | sort -u; }
+wan_near6() { ip -6 route show dev "$1" 2>/dev/null | grep -v ' via ' | sed -n 's/^\([23][0-9a-f]*:[0-9a-f:]*\/[0-9]*\) .*/\1/p' | grep -v '/128$' | sort -u; }
+wan_near() { wan_near4 "$1"; wan_near6 "$1"; }
+# the forward rules that keep the isolated networks inside "internet only"
+# (header, isolate) for WAN netdev $1
+iso_rules() {
+	local w=$1 f id d x r="iifname @iso oifname \"$1\" ct state != { established, related }"
+	[ -n "$A_ISO" ] || return 0
+	for f in "$GW/net"/*; do
+		[ -f "$f" ] || continue
+		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
+		[ "$(st_get "$id" state)" = routed ] && [ "$(st_get "$id" isolate)" = 1 ] || continue
+		d=$(st_get "$id" dns); x=$(st_get "$id" cidr)
+		case "$d" in ''|-|"${x%/*}") continue ;; esac
+		echo "		iifname \"$(st_get "$id" bridge)\" oifname \"$w\" ip daddr { $(echo "$d" | sed 's/,/, /g') } meta l4proto { tcp, udp } th dport 53 accept"
+	done
+	echo "		$r ip daddr { $(echo $ISO_PRIV4 | sed 's/ /, /g') } counter drop"
+	echo "		$r ip6 daddr { $(echo $ISO_PRIV6 | sed 's/ /, /g') } counter drop"
+	for x in $(wan_near4 "$w"); do echo "		$r ip daddr $x counter drop"; done
+	for x in $(wan_near6 "$w"); do echo "		$r ip6 daddr $x counter drop"; done
+}
+
 # the rule set (stdout) for WAN netdev $1; nothing but the deletes when no
 # network is active
 nft_text() {
@@ -932,6 +967,7 @@ nft_text() {
 			oifname @gw ct status dnat accept
 	EOF
 	portal_rules forward
+	iso_rules "$w"
 	cat <<-EOF
 			iifname @nat oifname "$w" meta nfproto ipv4 accept
 			iifname @v6 oifname "$w" meta nfproto ipv6 accept
@@ -973,6 +1009,7 @@ nft_apply() {
 	nft_text "$1" > "$f.new" || return 1
 	if nft -c -f "$f.new" && nft -f "$f.new"; then
 		mv -f "$f.new" "$f"
+		wan_near "$1" > "$GW/near"	# what the rules know of the WAN's link (near-changed)
 		[ -n "$A_GW" ] || rm -f "$f"	# nothing loaded: nothing to undo
 		return 0
 	fi
@@ -1424,6 +1461,11 @@ narrow() {
 			b=$(st_get "$x" prefix6)
 			[ -n "$a6" ] && [ "$a6" != - ] && [ -n "$b" ] && [ "$b" != - ] && ct_del "$a6" "$b"
 		done
+		# and to the private network on the WAN port (isolate, header)
+		for x in $ISO_PRIV4 $(wan_near4 "$WAN_IF"); do ct_del "$a" "$x"; done
+		if [ -n "$a6" ] && [ "$a6" != - ]; then
+			for x in $ISO_PRIV6 $(wan_near6 "$WAN_IF"); do ct_del "$a6" "$x"; done
+		fi
 		log "network $id: isolated (its flows to and from the other networks deleted)"
 	done
 	for id in ${MGMT_NARROW:-}; do
@@ -1668,6 +1710,7 @@ captive) [ $# -ge 2 ] || exit 2; lock || exit 1; cmd_captive "$@"; r=$?; unlock;
 mgmt-addrs) cmd_mgmt_addrs ;;
 nft-text) [ $# = 1 ] || exit 2; nft_text "$1" ;;
 dnsmasq-text) wan_ctx; dnsmasq_text ;;
+near-changed) [ -f "$GW/gw.nft" ] || exit 1; wan_ctx; [ "$(wan_near "$WAN_IF")" != "$(cat "$GW/near" 2>/dev/null)" ] ;;
 hosts-text) hosts_text ;;
 v6calc)	v6calc "$@" ;;
 *)	sed -n '/^#   gt-be98-gw apply/,/^#   gt-be98-gw hosts-text/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

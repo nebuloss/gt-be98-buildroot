@@ -890,11 +890,7 @@ case "$r" in *"gateway networks are applied"*rc=1) ok "router mode refused while
 r=$( ( eerror() { echo "E $*"; }; ROUTER_DIR="$T/router"; GT_BE98_LAN_APPLIED="$T/none"; GT_BE98_GW_APPLIED="$T/gw.applied"; . "$SRC/init.d/gt-be98-router"; load_conf ) 2>&1; echo "rc=$?")
 [ "$r" = "rc=0" ] && ok "control: no gateway network applied: router load_conf rc 0" || ko "router control: [$r]"
 # persistence: the networks file is saved and restored (a cold boot does not wait for the web UI)
-for k in AUTOSAVE_WATCH ALLOW_PATHS; do
-	sed -n "s/^$k=\"\(.*\)\"$/ \1 /p" "$SRC/conf.d/gt-be98-jffs" | grep -q ' etc/gt-be98-networks.conf ' && ok "conf.d/gt-be98-jffs $k lists etc/gt-be98-networks.conf" || ko "$k lacks the networks file"
-done
-grep -q '^AUTOSAVE_WATCH=${AUTOSAVE_WATCH:-"[^"]* etc/gt-be98-networks.conf ' "$SRC/sbin/gt-be98-save" || grep -q 'AUTOSAVE_WATCH:-"etc/webui etc/gt-be98-networks.conf ' "$SRC/sbin/gt-be98-save" &&
-	ok "gt-be98-save's default watch list too" || ko "gt-be98-save default watch"
+sed -n 's/^ALLOW_PATHS="\(.*\)"$/ \1 /p' "$SRC/conf.d/gt-be98-jffs" | grep -q ' etc/gt-be98-networks.conf ' && ok "conf.d/gt-be98-jffs ALLOW_PATHS lists etc/gt-be98-networks.conf" || ko "ALLOW_PATHS lacks the networks file"
 
 # 4h. a disabled jack (enabled=0) is switched off: its PHY powered down (the
 # driver's jack_disabled), not only out of every VLAN; no jack enabled after a

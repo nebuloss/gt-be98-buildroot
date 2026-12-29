@@ -316,11 +316,17 @@ warning (the next source applies).
 The keys are read (never sourced) from `/etc/conf.d/gt-be98-drivers`, then
 `/etc/conf.d/gt-be98-macaddr`, which wins (an empty key there clears one
 from the first file). `gt-be98-macaddr` is the file the web UI writes; it
-is in `ALLOW_PATHS`/`AUTOSAVE_WATCH` of `/etc/conf.d/gt-be98-jffs`, so it is
+is in `ALLOW_PATHS` of `/etc/conf.d/gt-be98-jffs`, so it is
 saved to `/jffs` (`gt-be98-save`, `gt-be98-autosave`) and restored before
 the driver loads. `/etc/conf.d/gt-be98-drivers` itself is image-owned and
 NOT persisted (a new image's driver defaults must not be masked by a saved
 copy).
+
+The web UI's choice of Wi-Fi acceleration has its own file for the same reason,
+`/etc/conf.d/gt-be98-wifi-accel` (`WIFI_ACCEL=off|standard|full`), saved and
+restored the same way. `gt-be98-drivers` applies it right after the load, never
+as a load argument: a driver that does not know `full` stays at `standard`
+instead of not loading.
 
 ```sh
 gt-be98-macaddr --status          # iface current wanted source factory
@@ -462,8 +468,8 @@ nftables, dnsmasq): no driver internals or module parameters.
 - Station (Wi-Fi uplink, client mode; design below).
 - Persistence: `etc/hostapd`, `etc/conf.d/gt-be98-wifi-ap`,
   `etc/gt-be98-router` and the two runlevel links
-  (`etc/runlevels/default/gt-be98-{wifi,router}`) are in `ALLOW_PATHS` and
-  `AUTOSAVE_WATCH` (`/etc/conf.d/gt-be98-jffs`): restored by `gt-be98-jffs`
+  (`etc/runlevels/default/gt-be98-{wifi,router}`) are in `ALLOW_PATHS`
+  (`/etc/conf.d/gt-be98-jffs`): restored by `gt-be98-jffs`
   in the boot runlevel, before the default runlevel starts the services.
 
 ### Wi-Fi station (uplink / client / repeater uplink)
@@ -715,8 +721,12 @@ dhcpcd, exactly as before; every other mode is opt-in.
 
 The webui-go delivery (`WEBUI_DIR`) is installed with `/etc/webui/platform.conf`
 set to `WAN_IF=rnr0` (the LAN port: a plain DHCP client, never bridged),
-`MGMT_IF="eth0 rnr0"` (the UI on the USB lifeline and on the LAN port), `DNSMASQ_DNS=0`, and no
-`ALLOW_MULTI_PORT_BRIDGE`. The service is **enabled only when a password is
+`MGMT_IF="eth0 rnr0 bhm0"` (the UI on the USB lifeline, on the LAN port and on a
+mesh leaf's management address), `DNSMASQ_DNS=0`, and no
+`ALLOW_MULTI_PORT_BRIDGE`. These are the image's lines, also in
+`/usr/share/webui/platform.conf`; your own go into
+`/etc/webui/platform.local.conf`, which wins over them and is kept over an
+update. The web UI makes `/etc/webui/platform.conf` from both at every start. The service is **enabled only when a password is
 provisioned** in the local configuration (`WEBUI_PASSWORD`, or
 `WEBUI_PASSWORD_HASH`): the build writes `/etc/webui/auth.conf` (`SALT=`,
 `HASH=sha256(SALT || password)`, the webui's own format, imported into its
@@ -834,8 +844,10 @@ Since 2026-10-08 (G7 and G8 passed on the box, NAND-PHASE2.md) the dev OS
 mounts the stock `/jffs` read-write and keeps its state in
 `/jffs/mainline-os/`: `state.tgz` (the web UI settings, SSH host keys,
 authorized_keys, dhcpcd/chrony state) is applied at boot, saved at every
-clean shutdown/reboot and by `gt-be98-autosave` within ~10 minutes of a
-change (web UI settings, SSH keys); `gt-be98-save --local` saves at once.
+clean shutdown/reboot, by the web UI a few seconds after a change made there,
+and by `gt-be98-autosave` within ~10 minutes of any other change;
+`gt-be98-save --local` saves at once. A power cut during a save leaves the new
+archive or the one before it (`state.tgz.prev`), never neither.
 Writes are possible ONLY through the UBI write fence on `jffs2`; four
 independent layers stay in place (DT: only `image` writable, never `loader`;
 `brcmnand.allow_write`; the MTD write gate; the UBI fence). Any failed

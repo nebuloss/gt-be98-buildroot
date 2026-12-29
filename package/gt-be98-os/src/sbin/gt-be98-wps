@@ -134,7 +134,10 @@ cred_of() {
 # the station= block of list $1 rewritten: ssid/security/passphrase/bssid replaced
 # (repeater=multiap too with $5 = backhaul), every other line kept; to stdout
 station_rewrite() {
-	awk -v ssid="$2" -v sec="$3" -v pass="$4" -v bh="$5" '
+	# by the environment, not -v: awk reads a backslash in a -v value as an
+	# escape, and the name and the passphrase are the other side's
+	J_SSID=$2 J_SEC=$3 J_PASS=$4 J_BH=$5 awk '
+	BEGIN { ssid = ENVIRON["J_SSID"]; sec = ENVIRON["J_SEC"]; pass = ENVIRON["J_PASS"]; bh = ENVIRON["J_BH"] }
 	function head(l) { return l ~ /^[ \t]*(network|radio|station|backhaul)=/ }
 	{
 		if (head($0)) { st = ($0 ~ /^[ \t]*station=/) }
