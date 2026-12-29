@@ -121,6 +121,17 @@ sed -i '/^network=6 /s/$/ dns=10.9.0.20/' "$T/networks.conf"
 rules
 check "guest network with dns= of the private network: its DNS port, nothing else" "open closed closed" \
 	"$(from guest 10.9.0.20 53) $(from guest 10.9.0.20 80) $(from guest 10.9.0.1 53)"
-[ -z "${SHOW_WAN:-}" ] || echo "info: from the internet to the box: web UI $(from up 10.9.0.50 80 203.0.113.9), SSH $(from up 10.9.0.50 22 203.0.113.9)"
+# the box's own web UI (80) and SSH (22) from the bare WAN port
+check "the box from the private network on the WAN port: web UI, SSH" "open open" "$(from up 10.9.0.50 80) $(from up 10.9.0.50 22)"
+check "the box from the internet: web UI, SSH, DNS" "closed closed closed" \
+	"$(from up 10.9.0.50 80 203.0.113.9) $(from up 10.9.0.50 22 203.0.113.9) $(from up 10.9.0.50 53 203.0.113.9)"
+check "the box from a provider's shared range" closed "$(from up 10.9.0.50 80 100.64.0.9)"
+check "the box, IPv6: from the WAN's link, from the internet" "open closed" \
+	"$(from up 2001:db8:bb::50 80 2001:db8:bb::20) $(from up 2001:db8:bb::50 80 2001:db8:ffff::9)"
+check "the box's own connections out of the WAN" "open open" "$(python3 "$T/try.py" 203.0.113.9 80) $(python3 "$T/try.py" 2001:db8:ffff::9 80)"
+check "a gateway network with management: the web UI stays" open "$(from lab 192.168.40.1 80)"
+# no gateway network left: no filter of this tool
+sed -i 's/mode=gateway/mode=vlan/' "$T/networks.conf"; sh "$GWT" apply > /dev/null 2>&1
+check "no gateway network: no filter on the WAN port" open "$(from up 10.9.0.50 22 203.0.113.9)"
 echo "passed $pass, failed $fail"
 [ $fail = 0 ]
