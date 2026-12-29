@@ -64,7 +64,8 @@
 # (stop with the module unloaded, start: the MLD-RADIO-RESTART rules),
 # detached (the service stops this daemon), at most one per MLO_RELOAD_MIN s
 # (600). A member dead again inside that bound: logged once, the radio left
-# dead, no reload of any kind for it (a restart of gt-be98-wifi retries).
+# dead, no reload of any kind for it (a restart of gt-be98-wifi retries); the
+# rest of the pass runs without it, for the other radios and for hostapd.
 # The same reload, same bound, when a member netdev the service started
 # ($STATE/ids) has VANISHED for REPROBE_GONE s on the MLO build (q478: a
 # psm-watchdog death, the driver's rebind refused by its own probe gate, the
@@ -281,8 +282,9 @@ health() {
 	return 0
 }
 
-# [MLO-REBIND-FUTILE] (header): 0 = handled (a module reload started, or
-# refused by the bound), 1 = nothing for it (the rest of the pass runs)
+# [MLO-REBIND-FUTILE] (header): 0 = a module reload started, 1 = none (the
+# rest of the pass runs). LEFT: the dead members the bound leaves alone, which
+# the rest of the pass leaves out
 futile_count() {
 	if [ -n "${GT_BE98_KMSG:-}" ]; then grep -c 'MLO-REBIND-FUTILE' "$GT_BE98_KMSG" 2>/dev/null
 	else dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE'; fi
@@ -321,6 +323,7 @@ drv_dead() {
 }
 mlo_check() {
 	local d dead='' gone='' drv='' n base last since
+	LEFT=
 	drv_dead
 	for d in bcawl2 bcawl1 bcawl3; do
 		case "$DRV " in *" $d "*) ;; *) rmx "$W/$d.drv"; continue ;; esac
@@ -354,7 +357,8 @@ mlo_check() {
 	case "$last" in *[!0-9]*) last= ;; esac
 	if [ -n "$last" ] && [ $((T - last)) -lt "$MLO_MIN" ] && [ "$T" -ge "$last" ]; then
 		[ -f "$MW/said" ] || { log "MLO member(s)${dead} dead again ($([ -n "$gone" ] && echo "netdev vanished" || echo MLO-REBIND-FUTILE)) $((T - last)) s after the module reload: no further reload within ${MLO_MIN} s, the radio(s) left dead (a restart of gt-be98-wifi retries)"; : > "$MW/said"; }
-		return 0
+		LEFT=$dead
+		return 1
 	fi
 	[ -n "$n" ] || n=$(futile_count); case "$n" in ''|*[!0-9]*) n=0 ;; esac
 	echo "$T" > "$MW/last"; echo "$n" > "$MW/futile.base"; rmx "$MW/said"
@@ -377,13 +381,19 @@ cmd_check() {
 	local f d rec cur due='' hold=0 s since n tr why
 	T=
 	[ -d "$W" ] || mkdir -p "$W" 2>/dev/null || return 0
-	WHY=; health; why=$WHY
+	WHY=; health; why=$WHY; LEFT=
 	drv_loaded && mlo_check && return 0
+	if [ -n "$LEFT" ]; then
+		# a reason of a radio reads "<reason>:<dev>", hostapd's has no radio
+		WHY=$why; why=
+		for s in $WHY; do case "$LEFT " in *" ${s#*:} "*) ;; *) why="$why$s " ;; esac; done
+	fi
 	[ -d "$STATE/ids" ] || [ -n "$why" ] || return 0	# the service runs no radio
 	for f in "$STATE"/ids/*; do
 		[ -f "$f" ] || continue
 		d=${f##*/}
 		valid_dev "$d" || continue
+		case "$LEFT " in *" $d "*) continue ;; esac
 		rd rec "$f"
 		rd cur "$SYSNET/$d/ifindex"
 		if [ -z "$cur" ]; then
