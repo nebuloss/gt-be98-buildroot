@@ -10,6 +10,7 @@
 #   stock-keeper.sh start     cut loose from the caller (guard + keeper)
 #   stock-keeper.sh status    one line for the host
 #   stock-keeper.sh order W   write | trial | undo; refused once it leads
+#                             (but undo in the state STUCK: try again)
 #
 # $K/plan (written before "start"):
 #   MODE    flash    wait for orders: write (new image), trial (boot it once)
@@ -42,7 +43,11 @@ nap() { ${SSK_SLEEP:-sleep} "$1"; }
 say() { echo "$(up) $*" >> "$K/log"; }
 put() { echo "$2" > "$K/$1.t" && mv "$K/$1.t" "$K/$1"; }
 state() { put state "$*"; say "STATE $*"; }
-tick() { put tick "$(up)"; }
+beat0= beat_t=
+tick() {	# a sign of life, and a look at the host's: also while a write runs
+	local t b; t=$(up); put tick "$t"
+	b=$(get beat); [ -n "$beat_t" ] && [ "$b" = "$beat0" ] || { beat0=$b; beat_t=$t; }
+}
 get() { local v=; [ -r "$K/$1" ] && read -r v < "$K/$1"; echo "$v"; }
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && grep -q stock-keeper "/proc/$1/cmdline" 2>/dev/null; }
 
@@ -92,13 +97,12 @@ leave() {	# the reboot; it must come
 }
 once() {	# boot slot 1 once; it stays uncommitted
 	slot2_committed || say "slot 2 is not committed: a plain reboot boots slot 1"
-	state "LEAVING once $1"
 	local v
 	if [ "$(committed)" != 1 ]; then
 		v=$(devmem 0xff802628 32 2>/dev/null) && devmem 0xff802628 32 "0x00$(printf %06X $((v & 0xFFFFFF)))" 2>/dev/null
 		bcm_bootstate 3 > /dev/null 2>&1
 	fi
-	leave
+	state "LEAVING once $1"; leave
 }
 commit() {	# commit old|new. Stock's init rewrites the boot state just after start_service_ready=1: not before
 	local n=0
@@ -137,12 +141,12 @@ restore() {	# end on the old image; does not return
 }
 lead() { [ -e "$K/taken" ] || put taken "$(up) $*"; say "LEADS: $*"; restore; }
 flash() {
-	local b0= b t tb to o
+	local t to o
 	slot2_committed || lead "slot 2 cannot be made the committed slot"
-	state ARMED; tb=$(up); to=$tb
+	state ARMED; to=$(up)
 	while :; do
-		tick; t=$(up); b=$(get beat); [ "$b" = "$b0" ] || { b0=$b; tb=$t; }
-		[ $((t - tb)) -lt "$SIL" ] || lead "no beat of the host for $((t - tb)) s"
+		tick; t=$(up)
+		[ $((t - beat_t)) -lt "$SIL" ] || lead "no beat of the host for $((t - beat_t)) s"
 		[ $((t - to)) -lt "$CAP" ] || lead "no next order for $((t - to)) s"
 		o=; mv "$K/order" "$K/order.now" 2>/dev/null && o=$(get order.now)
 		case "$o/$(get state)" in
@@ -170,6 +174,7 @@ run() {
 	say "keeper $$ mode=$MODE taken='$(get taken)' wrote='$(get wrote)' free=$(df -k "$K" 2>/dev/null | tail -n 1 | awk '{print $4}') KB"
 	while writers; do n=$((n + 1)); [ $n -le 450 ] || break; tick; nap 2; done
 	rm -f "$K/writer"
+	case "$(get state)" in LEAVING*) say "the reboot was ordered already: no write into it"; leave;; esac
 	case $MODE in
 	flash)	[ ! -e "$K/taken" ] || lead "again after a restart"
 		[ -z "$(get wrote)" ] || lead "the keeper died after a write began"
@@ -199,7 +204,7 @@ run) run;;
 status)	[ -r "$K/plan" ] || { echo "KEEPER none"; exit 0; }
 	a=dead; alive "$(get pid)" && a=alive
 	echo "KEEPER $a age=$(($(up) - $(get tick | grep . || echo 0))) leads=$([ -e "$K/taken" ] && echo yes || echo no) wrote=$(get wrote) state=$(get state)";;
-order)	[ ! -e "$K/taken" ] || [ "$2" = undo ] || { echo "ORDER-REFUSED the keeper leads: $(get taken)"; exit 3; }
+order)	[ ! -e "$K/taken" ] || case "$2$(get state)" in undoSTUCK*) true;; *) false;; esac || { echo "ORDER-REFUSED the keeper leads: $(get taken)"; exit 3; }
 	alive "$(get pid)" || { echo "ORDER-REFUSED no keeper runs"; exit 4; }
 	put order "$2"; echo "ORDER-LEFT $2";;
 *) sed -n '4,14p' "$0"; exit 2;;
