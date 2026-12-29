@@ -205,7 +205,9 @@ mkdir -p "$T/procnet/ipv6/conf/brwifi30"; echo 0 > "$T/procnet/ipv6/conf/brwifi3
 L up lan brwifi30 rnr0 30 rnr1; check "up while held: still no rnr0.30" "0 no" "$? $(ex rnr0.30)"
 check "up while held: the bridge's IPv6 left to gt-be98-gw (disable_ipv6 not rewritten)" 0 "$(cat "$T/procnet/ipv6/conf/brwifi30/disable_ipv6")"
 rm -f "$T/run/gt-be98-gw/hold/brwifi30"
+mkdir -p "$T/procnet/ipv4/conf/brwifi30"; echo 0 > "$T/procnet/ipv4/conf/brwifi30/rp_filter"
 L up lan brwifi30 rnr0 30 rnr1; check "control: up when not held: IPv6 off on the bridge (disable_ipv6=1)" 1 "$(cat "$T/procnet/ipv6/conf/brwifi30/disable_ipv6")"
+check "up: the loose source check on the bridge (rp_filter=2)" 2 "$(cat "$T/procnet/ipv4/conf/brwifi30/rp_filter")"
 L sync; check "released, then sync: rnr0.30 carried again, rnr1.30 kept" "0 brwifi30 brwifi30" "$? $(master rnr0.30) $(master rnr1.30)"
 # the last down of a gateway bridge: nothing of a trunk to delete, bridge gone
 L down wifi brwifi9; ip link set dev rnr3 nomaster; L down lan brwifi9
