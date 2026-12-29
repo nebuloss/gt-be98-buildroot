@@ -160,7 +160,11 @@ nftcheck "$N"; r=$?; [ $r = 2 ] || check "nft -c (kernel parser): two networks, 
 # 5. narrowing: network 4 becomes isolated -> its flows to/from 6 deleted
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=1 mgmt=1" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"
 run apply; check "isolate 0 -> 1 on 4: conntrack 4<->6 deleted after the rule set" \
-	"nft -f $G/gw.nft.new|conntrack -D -s 192.168.40.0/24 -d 10.41.0.0/16|conntrack -D -s 10.41.0.0/16 -d 192.168.40.0/24" "$(log '^(nft -f|conntrack)')"
+	"nft -f $G/gw.nft.new|conntrack -D -s 192.168.40.0/24 -d 10.41.0.0/16|conntrack -D -s 10.41.0.0/16 -d 192.168.40.0/24" "$(log '^(nft -f|conntrack)' | cut -d'|' -f1-3)"
+check "... and its flows to the private ranges and the upstream router" "10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 10.9.0.1" \
+	"$(sed -n 's/^conntrack -D -s 192.168.40.0\/24 -d //p' "$T/log" | tail -n +2 | tr '\n' ' ' | sed 's/ $//')"
+check "nft: isolated: no new connection to a private address out of the WAN, before the internet accept" "yes" \
+	"$(awk '/iifname @iso oifname "rnr0" ct state != .* ip daddr { 10.0.0.0\/8, 100.64.0.0\/10, .*drop/ { d = NR } /iifname @nat oifname "rnr0" meta nfproto ipv4 accept/ { a = NR } END { print (d && a && d < a) ? "yes" : "no" }' "$N")"
 run apply; check "control: the same isolate again deletes nothing" "" "$(log '^conntrack')"
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=1 mgmt=0" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"
 run apply; check "mgmt 1 -> 0 on 4: its management sessions deleted" \
@@ -168,6 +172,7 @@ run apply; check "mgmt 1 -> 0 on 4: its management sessions deleted" \
 # 6. the WAN gets a lease inside network 4's subnet: local (NAT refused), restored after
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=0 mgmt=1"
 printf 'brwifi100004 - 40 lan\n' > "$T/l2list"
+run apply; check "nft: control: no isolated network, no such rule" "0" "$(grep -c 'ct state != { established, related }' "$N")"
 run apply
 sed -i 's|^rnr0 .*|rnr0 192.168.40.77/24|' "$T/addrs"
 run reroute; check "WAN inside 192.168.40.0/24: local, logged, NAT and @nat empty, flows deleted" "0 local yes no no yes" \
