@@ -31,8 +31,9 @@
 #                                                  commit, reboot
 #   that failed three times                     -> stay on stock (slot 2
 #                                                  committed), state STUCK
-#   a write that cannot be ended                -> STUCK, nothing committed:
-#                                                  power cycle, it lands on stock
+#   a write that cannot be ended                -> STUCK, nothing committed;
+#                                                  the state says whether a power
+#                                                  cycle lands on stock
 #   slot 2 cannot be made the committed slot    -> write only when slot 1 is
 #                                                  torn, else STUCK
 # An image is committed only when nobody writes any more and both volumes were
@@ -93,7 +94,7 @@ quiet() {	# quiet <n>: wait until nobody writes; after n looks (2 s each) kill w
 	while w=$(writers); [ -n "$w" ]; do
 		tick; [ $n -ne "$1" ] || say "a write does not end by itself, killed: $w"
 		[ $n -lt "$1" ] || kill -9 $w 2>/dev/null
-		[ $n -lt $(($1 + 15)) ] || { state "STUCK a write of slot 1 cannot be ended ($w), nothing is committed: power cycle, then again"; stay; }
+		[ $n -lt $(($1 + 15)) ] || { state "STUCK a write of slot 1 cannot be ended ($w), nothing was committed, the committed slot is $(committed): 2 = a power cycle lands on stock, then again; 1 = keep the power on, a person looks first"; stay; }
 		n=$((n + 1)); nap 2
 	done
 }
