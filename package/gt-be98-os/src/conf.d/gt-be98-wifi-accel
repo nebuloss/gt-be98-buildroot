@@ -1,0 +1,10 @@
+# /etc/conf.d/gt-be98-wifi-accel - how much of the Wi-Fi traffic the network
+# chip (Runner) carries. Written by the web UI; saved to /jffs. The service
+# gt-be98-drivers applies it after each load of the Runner driver.
+#   off       the processor carries it all
+#   standard  the driver as RUNNER_ARGS loads it (the default)
+#   full      the chip also feeds the Wi-Fi stations' rings itself; a driver
+#             that does not know it stays at standard
+# While running: the web UI, or fc_wlan (0, 1, 2) and fc_wlan_up (0, 1, 1) in
+# /sys/module/bcm4916_runner/parameters.
+WIFI_ACCEL=standard

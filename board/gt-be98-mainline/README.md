@@ -322,6 +322,12 @@ the driver loads. `/etc/conf.d/gt-be98-drivers` itself is image-owned and
 NOT persisted (a new image's driver defaults must not be masked by a saved
 copy).
 
+The web UI's choice of Wi-Fi acceleration has its own file for the same reason,
+`/etc/conf.d/gt-be98-wifi-accel` (`WIFI_ACCEL=off|standard|full`), saved and
+restored the same way. `gt-be98-drivers` applies it right after the load, never
+as a load argument: a driver that does not know `full` stays at `standard`
+instead of not loading.
+
 ```sh
 gt-be98-macaddr --status          # iface current wanted source factory
 gt-be98-macaddr --apply [rnrN]    # apply now: link down, address, up, dhcpcd rebind
