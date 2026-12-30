@@ -152,7 +152,7 @@
 # 2026-12-30 c27e5885 (ow-img22o-2026-12-30, imgint22o) = 80f4c105 + the Wi-Fi half of "full" (fc_wlan=2: the Runner writes
 #  the TX flow rings, driver/bca_dor.c, built in by BCA_DOR=y, see below) + e2e448d2 (a time limit for every TX ring, the
 #  association link of a two-link client, the module root says whether the module exits). Speaks interface number 9 with
-#  the Runner driver (80f4c105: 5): only together with open-ethernet bf11f1c.
+#  the Runner driver (80f4c105: 5): only together with open-ethernet ae89e21.
 GT_BE98_OPEN_WIFI_VERSION = c27e5885e7d010cd1bb318271f80bcd7092cba97
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
