@@ -149,11 +149,14 @@
 #  (56dc209b), the station table is keyed by network and MAC (3fc7dbf4), no WLC_DOWN to a radio whose group the firmware
 #  holds active (3213d02b), an MLO member that leaves a ring delete unanswered is taken down as a dead one (6ed9d6a1), a
 #  link that leaves is not counted among the links the MLD waits for (80f4c105); their tests.
-# 2026-12-30 c27e5885 (ow-img22o-2026-12-30, imgint22o) = 80f4c105 + the Wi-Fi half of "full" (fc_wlan=2: the Runner writes
+# 2026-12-30 6bbfac44 (ow-img22o-2026-12-30, imgint22o) = 80f4c105 + the Wi-Fi half of "full" (fc_wlan=2: the Runner writes
 #  the TX flow rings, driver/bca_dor.c, built in by BCA_DOR=y, see below) + e2e448d2 (a time limit for every TX ring, the
 #  association link of a two-link client, the module root says whether the module exits). Speaks interface number 9 with
 #  the Runner driver (80f4c105: 5): only together with open-ethernet ae89e21.
-GT_BE98_OPEN_WIFI_VERSION = c27e5885e7d010cd1bb318271f80bcd7092cba97
+#  On top of c27e5885: a multi-link link that stops (switched off, radar) with a client without multi-link on a member
+#  radio no longer kills the 6 GHz firmware (87a23cfb: the group cycle at once, no countdown); a two-link client that
+#  leaves within 1 s of its join is taken out (f3e549d9).
+GT_BE98_OPEN_WIFI_VERSION = 6bbfac44047dc5b161c1cf4b7cf044623999f06a
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
