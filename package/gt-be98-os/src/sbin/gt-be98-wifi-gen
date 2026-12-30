@@ -2647,7 +2647,7 @@ END {
 			# the settings of the network, on its links too: they were lost here, so a multi-link network had
 			# none of them on 5 GHz-high and 6 GHz and nobody was told (its BSS-transition answers were ignored by
 			# hostapd, 2026-12-30). ⚠A new key of a network that mld_ap=1 does not refuse belongs here as well
-			kv[ci] = kv[mx]; dtim[ci] = dtim[mx]; tdis[ci] = tdis[mx]; bprot[ci] = bprot[mx]
+			kv[ci] = kv[mx]; steer[ci] = steer[mx]; dtim[ci] = dtim[mx]; tdis[ci] = tdis[mx]; bprot[ci] = bprot[mx]
 			if (mx in qmap) qmap[ci] = qmap[mx]
 			mscs[ci] = mscs[mx] + 0; scs[ci] = scs[mx] + 0
 			aw[ci] = aw[mx]; alim[ci] = alim[mx]; nasw[ci] = nasw[mx]
@@ -3647,8 +3647,9 @@ END {
 		else print "net " net[i] " " nbr[i] " " vlan[i] " " iso[i] > plan
 	}
 	# 802.11k/v networks: gt-be98-wifi-steer syncs their neighbor lists (and steers with steer=1)
-	# (not the links of an MLD: the daemon knows a BSS by its interface, and all links of an MLD share one)
-	for (i = 1; i <= nnet; i++) if ((net[i] in onradio) && kv[i] && !mlk[i]) print "kv " net[i] " " steer[i] > plan
+	# (one line per network, also for one that is on air only through its MLD; the daemon finds the links of
+	# the MLD through the "mld" line)
+	for (i = 1; i <= nnet; i++) if (((net[i] in onradio) || (net[i] in mlon)) && kv[i] && !mlk[i]) print "kv " net[i] " " steer[i] > plan
 	# the station: its wpa_supplicant config (0600, umask) and plan line
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
