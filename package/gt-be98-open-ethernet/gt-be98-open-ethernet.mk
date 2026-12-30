@@ -105,7 +105,9 @@
 # 2026-12-30 ae89e21 (oe-img22o-2026-12-30, imgint22o) = b2254d5 + "full" (fc_wlan=2, built in by RUNNER_DOR=y, see below), the
 #  split of the buffer pool, the queue limit per ring; interface number 9 (b2254d5: 5): only together with open-wifi c27e5885.
 #  The kernel is the one of b2254d5: the patches 0908 and 0909 lie in the repository, for the bench series only.
-GT_BE98_OPEN_ETHERNET_VERSION = ae89e21f43a412d51d331e0efbb456e8db7dbc2f
+# 2026-12-30 de75067 (oe-ringturn-2026-12-30, imgint22p) = ae89e21 + with "full" a ring beside a slow station keeps its rate
+#  (24 ms of its own completions may be out, 12 before). Interface number 9 and the kernel as before.
+GT_BE98_OPEN_ETHERNET_VERSION = de7506764a032b0b2d3050043ea2e0360029eb97
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

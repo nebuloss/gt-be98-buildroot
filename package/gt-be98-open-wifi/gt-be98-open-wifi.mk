@@ -156,7 +156,12 @@
 #  On top of c27e5885: a multi-link link that stops (switched off, radar) with a client without multi-link on a member
 #  radio no longer kills the 6 GHz firmware (87a23cfb: the group cycle at once, no countdown); a two-link client that
 #  leaves within 1 s of its join is taken out (f3e549d9).
-GT_BE98_OPEN_WIFI_VERSION = 6bbfac44047dc5b161c1cf4b7cf044623999f06a
+# 2026-12-30 fd0c63a2 (ow-next22p2-2026-12-30, imgint22p) = 6bbfac44 + with "full" the frames of a slow station go through our
+#  own queue (faceee82, 40747091); a two-link login on the second link is announced with both its links (c224833e, 8320d942),
+#  a management frame goes to the link the client is awake on (c901b9fd), a leave the anchor radio reports is the whole
+#  station (6d83a347); a kick carries a packet number a multi-link station accepts (bd98880b), a deauthentication is on air
+#  before the group goes down (fd0c63a2). Interface number 9, as before.
+GT_BE98_OPEN_WIFI_VERSION = fd0c63a2c50a0bb61b8217e822da4174c6c16838
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
