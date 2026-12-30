@@ -149,11 +149,11 @@
 #  (56dc209b), the station table is keyed by network and MAC (3fc7dbf4), no WLC_DOWN to a radio whose group the firmware
 #  holds active (3213d02b), an MLO member that leaves a ring delete unanswered is taken down as a dead one (6ed9d6a1), a
 #  link that leaves is not counted among the links the MLD waits for (80f4c105); their tests.
-# 2026-12-30 69dac6d1 (ow-img22o-2026-12-30, imgint22o) = 80f4c105 + the Wi-Fi half of "full" (fc_wlan=2: the Runner writes
+# 2026-12-30 c27e5885 (ow-img22o-2026-12-30, imgint22o) = 80f4c105 + the Wi-Fi half of "full" (fc_wlan=2: the Runner writes
 #  the TX flow rings, driver/bca_dor.c, built in by BCA_DOR=y, see below) + e2e448d2 (a time limit for every TX ring, the
 #  association link of a two-link client, the module root says whether the module exits). Speaks interface number 9 with
 #  the Runner driver (80f4c105: 5): only together with open-ethernet bf11f1c.
-GT_BE98_OPEN_WIFI_VERSION = 69dac6d1e7d2edd66f674acb01c470190b6f8ed3
+GT_BE98_OPEN_WIFI_VERSION = c27e5885e7d010cd1bb318271f80bcd7092cba97
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

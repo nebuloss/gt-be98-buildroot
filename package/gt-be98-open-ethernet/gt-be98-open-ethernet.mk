@@ -103,7 +103,7 @@
 #  (8a1bbc8); of several networks on one radio only the first one's uploads use the chip (774073a); no routed flow from a port
 #  with several tagged networks (5f53469); their tests. The kernel patches are the same. Not run on a router.
 # 2026-12-30 bf11f1c (oe-img22o-2026-12-30, imgint22o) = b2254d5 + "full" (fc_wlan=2, built in by RUNNER_DOR=y, see below), the
-#  split of the buffer pool, the queue limit per ring; interface number 9 (b2254d5: 5): only together with open-wifi 69dac6d1.
+#  split of the buffer pool, the queue limit per ring; interface number 9 (b2254d5: 5): only together with open-wifi c27e5885.
 #  TWO MORE KERNEL PATCHES, 0908 and 0909 (series.pcie): an inbound PCIe window the device tree may ask for; ours does not.
 GT_BE98_OPEN_ETHERNET_VERSION = bf11f1cc81779c1ba6b6b735abbe089cafdc96ca
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
