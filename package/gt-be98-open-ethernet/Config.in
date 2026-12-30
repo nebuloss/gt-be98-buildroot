@@ -34,6 +34,19 @@ config BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER
 	  (/lib/modules/<kver>/updates/bcm4916-runner.ko). The gt-be98-drivers
 	  service loads it. Its firmware comes from gt-be98-vendor-firmware.
 
+config BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL
+	bool "Wi-Fi acceleration \"full\" in both drivers"
+	default y
+	depends on BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER
+	help
+	  Build the Runner driver with RUNNER_DOR=y and the Wi-Fi driver
+	  (package/gt-be98-open-wifi, both of its modules) with BCA_DOR=y:
+	  the network chip can then write the transmit rings of the Wi-Fi
+	  stations itself (fc_wlan=2, WIFI_ACCEL=full in
+	  /etc/conf.d/gt-be98-wifi-accel). Only the choice is built in: the
+	  setting stays "standard". One option for the two drivers, because
+	  one without the other cannot do it.
+
 config BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RTL8372
 	bool "rtl8372.ko (LAN switch configurator + link monitor)"
 	help

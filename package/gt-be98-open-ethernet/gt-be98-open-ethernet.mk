@@ -119,6 +119,10 @@ GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS =
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER),y)
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS += driver/runner
 endif
+# "full" (fc_wlan=2); package/gt-be98-open-wifi reads the same option
+ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL),y)
+GT_BE98_OPEN_ETHERNET_MODULE_MAKE_OPTS += RUNNER_DOR=y
+endif
 # the RTL8372 LAN switch read-only monitor (off by default)
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RTL8372),y)
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS += driver/rtl8372
