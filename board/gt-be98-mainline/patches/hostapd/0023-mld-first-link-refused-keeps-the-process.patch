@@ -1,0 +1,36 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] AP MLD: a refused first link no longer kills a -g hostapd and
+ every interface it runs
+
+The third crash of the family of 0002, reproduced on mac80211_hwsim (mlo=0)
+with hostapd 2.12 and 0002 applied. The AP MLD is a LATER bss= of its radio
+(gt-be98-wifi-gen puts the plain networks first), so the check for MLO support
+in hostapd_driver_init(), which looks at the first BSS only, does not see it:
+
+hostapd_setup_bss() adds the interface, then NL80211_CMD_ADD_LINK is refused
+(a driver build without MLO, or an MLO driver whose radio is dead). The
+teardown calls hostapd_if_remove() -> driver_nl80211_link_remove(), which takes
+the context of bss->flink. Only a link that was added has set it: it is NULL.
+The interface is removed and EVENT_MLD_INTERFACE_FREED goes to NULL: SEGV in
+wpa_supplicant_event(). Fix: with no link, flink keeps the context the
+interface was added with.
+
+After the fix the ADD answers FAIL and the other interfaces keep running.
+Test: package/gt-be98-os/test/hostapd-mld-hwsim-test.sh, scenario C.
+
+diff -ru a/src/drivers/driver_nl80211.c b/src/drivers/driver_nl80211.c
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -11822,6 +11822,12 @@ static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
+ 		   "nl80211: Teardown AP(%s) link %d (type=%d ifname=%s links=0x%x)",
+ 		   bss->ifname, link_id, type, ifname, bss->valid_links);
+ 
++	/* NL80211_CMD_ADD_LINK was refused: no link ever set flink->ctx. Keep the
++	 * context of if_add(): EVENT_MLD_INTERFACE_FREED below dereferences it,
++	 * and with NULL the whole process dies. */
++	if (!bss->valid_links)
++		bss->flink->ctx = bss->ctx;
++
+ 	nl80211_remove_link(bss, link_id);
+ 
+ 	if (drv->ctx == bss->ctx) {
