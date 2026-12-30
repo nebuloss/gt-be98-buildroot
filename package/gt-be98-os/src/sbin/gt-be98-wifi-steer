@@ -30,6 +30,10 @@
 #    not write are left alone. hostapd's own nr is used verbatim: the BSSID
 #    information, operating class, channel and PHY type are hostapd's own
 #    encoding, never derived here.
+#    A multi-link network (mld_ap=1): each link of its MLD is one more BSS of
+#    the network here, named by its control socket mld<k>_link<n> (the plan's
+#    "mld" line says which radio is which link). So its plain BSSes on 2.4 and
+#    5 GHz-low name the links as neighbours, and the links name them.
 #
 # 2. Steering (steer=1 networks only; a model of stock's bsd + roamast).
 #    Every STEER_PERIOD s each station of each steer BSS is sampled: `iw dev
@@ -95,6 +99,13 @@
 #        a channel at least LOAD_HYST points less busy, least busy first
 #          BSS_TM_REQ <mac> pref=1 abridged=1 valid_int=255 neighbor=...
 #        with the rules (c)..(e); no such sibling: skipped (no-target)
+#    (g) the links of an MLD are candidates for the stations of the network's
+#        plain BSSes like any other BSS. A station ON the MLD (with one link or
+#        several; the station dump of mld<k> has them all) is sampled once per
+#        pass, on the first link whose hostapd BSS holds it, and gets assist
+#        only: a client with several links chooses its link itself, so there
+#        is no upgrade and no load decision for it, and the other links of its
+#        own MLD are never its candidates. No hold (3.) on a 2.4 GHz link
 #
 # 3. Band steering by silence (steer=1 networks with a 2.4 GHz BSS; stock
 #    bsd's probe-response suppression). The driver reports every probe
@@ -228,18 +239,37 @@ now() { local u; read -r u _ < "$UPTIME" 2>/dev/null || u=0; echo "${u%%.*}"; }
 hap() { local i=$1; shift; $HAPCLI -p "$CTRL" -i "$i" raw "$@" 2>/dev/null; }
 
 # the kv BSSes of the plan: "<net> <steer> <band> <ifname> <bssid>" per line,
-# in plan order (radio order 2g 5gl 5gh 6g, slot order)
+# in plan order (radio order 2g 5gl 5gh 6g, slot order). A link of an MLD has
+# the ifname mld<k>_link<n>, its control socket, and the network of its MLD:
+# hostapd numbers the links in the order gt-be98-wifi adds the radios (6 GHz,
+# 2.4 GHz when it is one, 5 GHz-high)
 kv_bsses() {
 	[ -f "$PLAN" ] || return 0
 	awk '
 		$1 == "radio" { band[$3] = $2 }
 		$1 == "bss" { n++; bd[n] = $2; bi[n] = $3; bn[n] = $5; bb[n] = tolower($7) }
 		$1 == "kv" && $2 ~ /^[0-9]+$/ { kv[$2] = ($3 == "1") ? 1 : 0 }
+		$1 == "mld" { mn[$2] = $6; l = 0; lk[$2, $4] = l++; if (NF >= 7) lk[$2, $7] = l++; lk[$2, $5] = l }
 		END {
+			for (i = 1; i <= n; i++) if (bi[i] in mn) {
+				if (!((bi[i], bd[i]) in lk)) { bn[i] = ""; continue }
+				bn[i] = mn[bi[i]]; bi[i] = bi[i] "_link" lk[bi[i], bd[i]]
+			}
 			for (i = 1; i <= n; i++)
 				if ((bn[i] in kv) && (bd[i] in band) && bi[i] ~ /^[A-Za-z0-9_.-]+$/ && bb[i] ~ /^[0-9a-f:]+$/)
 					print bn[i], kv[bn[i]], band[bd[i]], bi[i], bb[i]
 		}' "$PLAN"
+}
+
+# the netdev of BSS $1 (an MLD's links share one)
+ndev() { echo "${1%_link[0-9]*}"; }
+
+# the netdev that carries BSS $1's radio (survey): itself, for a link its radio's own
+radio_dev() {
+	case $1 in
+	mld*_link*) awk -v b="$(awk -v i="$1" '$4 == i { print $5; exit }' "$SD/bsses")" '$1 == "bss" && tolower($7) == b { print $2; exit }' "$PLAN" ;;
+	*) echo "$1" ;;
+	esac
 }
 
 band_rank() { case $1 in 2g) echo 1 ;; 5gl) echo 2 ;; 5gh) echo 3 ;; 6g) echo 4 ;; *) echo 9 ;; esac; }
@@ -348,18 +378,29 @@ candidate() {
 
 # "<ifname> <band rank>" of the siblings of $1 (net) other than $2 (ifname),
 # filtered by $3: up = higher bands only (5gl, 5gh, 6g order), all = every
-# other band, lowest first
+# other band, lowest first; never another link of $2's own MLD
 siblings() {
 	local net=$1 me=$2 how=$3 myr r n st band ifn bssid
 	myr=$(awk -v i="$me" '$4 == i { print $3 }' "$SD/bsses")
 	myr=$(band_rank "$myr")
 	while read -r n st band ifn bssid; do
 		[ "$n" = "$net" ] && [ "$ifn" != "$me" ] && [ -f "$SD/own.$ifn" ] || continue
+		case $ifn in "${me%_link[0-9]*}"_link*) continue ;; esac
 		r=$(band_rank "$band")
 		[ "$how" = up ] && [ "$r" -le "$myr" ] && continue
 		[ "$r" = "$myr" ] && continue	# another BSS of the same band: no help
 		echo "$r $ifn"
 	done < "$SD/bsses" | sort -n | awk '{ print $2 }'
+}
+
+# the stations (sta_dump lines, stdin) of the MLD that BSS $1, one of its
+# links, holds, without those sampled on another link in this pass
+link_stas() {
+	local mac rest
+	while read -r mac rest; do
+		ls "$SD/seen.$(ndev "$1")_link"*".$mac" > /dev/null 2>&1 && continue
+		case "$(hap "$1" STA "$mac")" in *"[ASSOC]"*) echo "$mac $rest" ;; esac
+	done
 }
 
 # station dump of $1 -> "<mac> <signal|-> <bytes> <tx bitrate kbit/s|->" per station
@@ -434,7 +475,7 @@ util_sample() {
 	local net st band ifn bssid a b pa pb pu u
 	while read -r net st band ifn bssid; do
 		[ "$st" = 1 ] || continue
-		set -- $(survey_raw "$ifn")
+		set -- $(survey_raw "$(radio_dev "$ifn")")
 		a=${1:-} b=${2:-}
 		pa=- pb=- pu=-
 		[ -f "$SD/cu.$ifn" ] && read -r pa pb pu < "$SD/cu.$ifn"
@@ -514,12 +555,15 @@ steer_req() {
 # per BSS load count: $SD/l.<if> = "<consecutive busy samples>"
 steer_bss() {
 	local net=$1 ifn=$2 band=$3 t=$4 mac sig by rate f up low pb pt kbps kind n c u lc air bm bs ba
-	sta_dump "$ifn" > "$SD/dump"
+	case $ifn in
+	mld*_link*) sta_dump "$(ndev "$ifn")" | link_stas "$ifn" > "$SD/dump"; band=mld ;;
+	*) sta_dump "$ifn" > "$SD/dump" ;;
+	esac
 	# the channel: busy for STEER_SAMPLES consecutive samples = a load decision
 	u=$(util_of "$ifn") lc=0
 	[ -f "$SD/l.$ifn" ] && read -r lc < "$SD/l.$ifn"
 	c=$LOAD_PCT; [ "$lc" -gt 0 ] && c=$((LOAD_PCT - LOAD_HYST / 2))
-	if [ "$LOAD_PCT" -gt 0 ] && [ "$u" != - ] && [ "$u" -ge "$c" ]; then lc=$((lc + 1)); else lc=0; fi
+	if [ "$band" != mld ] && [ "$LOAD_PCT" -gt 0 ] && [ "$u" != - ] && [ "$u" -ge "$c" ]; then lc=$((lc + 1)); else lc=0; fi
 	bm= bs= ba=0
 	while read -r mac sig by rate; do
 		case "$mac" in [0-9a-f][0-9a-f]:*:*:*:*:[0-9a-f][0-9a-f]) ;; *) continue ;; esac
@@ -617,7 +661,9 @@ nosteer_scan() {
 	ifs=$bh
 	for n in "$SYSNET"/*.sta[0-9]*; do
 		[ -e "$n" ] || continue
-		n=${n##*/}; ifs="$ifs ${n%.sta*}"
+		n=${n##*/}; n=${n%.sta*}
+		# an MLD's: the station is in the lists of its links
+		ifs="$ifs $(awk -v m="$n" 'index($4, m "_link") == 1 { print $4; f = 1 } END { if (!f) print m }' "$SD/bsses" | tr '\n' ' ')"
 	done
 	for ifn in $(for n in $ifs; do echo "$n"; done | sort -u); do
 		sta_walk "$ifn" | while read -r mac w; do
@@ -664,6 +710,7 @@ band_hold() {
 	local t=$1 net st band y yb x n2 s2 b2 xb mac sig st0 ws cnt du nh rc on f m
 	while read -r net st band y yb; do
 		[ "$st" = 1 ] && [ "$band" = 2g ] || continue
+		case $y in mld*_link*) continue ;; esac	# a link of an MLD: no hold on a part of it
 		: > "$SD/heard"
 		while read -r n2 s2 b2 x xb; do
 			[ "$n2" = "$net" ] && [ "$x" != "$y" ] || continue
