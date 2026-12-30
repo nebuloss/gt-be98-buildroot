@@ -50,14 +50,15 @@ case "$1" in
 SHOW_NEIGHBOR) cat "$FAKE/hap/$ifn.own" "$db" ;;
 SET_NEIGHBOR) grep -v "^$2 " "$db" > "$db.n"; shift; echo "$*" >> "$db.n"; mv "$db.n" "$db"; echo OK ;;
 REMOVE_NEIGHBOR) if grep -q "^$2 " "$db"; then grep -v "^$2 " "$db" > "$db.n"; mv "$db.n" "$db"; echo OK; else echo FAIL; fi ;;
-STA) if [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
+STA) if grep -qx "$2" "$FAKE/hap/$ifn.not" 2>/dev/null; then echo FAIL; elif [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
 	echo "ext_capab=$(cat "$FAKE/hap/sta.$2")"; cat "$FAKE/hap/sta.$2.x" 2>/dev/null; else echo FAIL; fi ;;
 STA) ;;
 STA-FIRST|STA-NEXT) l=$FAKE/hap/$ifn.stas; [ -f "$l" ] || exit 0
 	if [ "$1" = STA-FIRST ]; then m=$(head -n1 "$l"); else m=$(grep -A1 -x "$2" "$l" | sed -n 2p); fi
 	[ -n "$m" ] || exit 0
 	echo "$m"; echo "flags=$(cat "$FAKE/hap/sta.$m.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')" ;;
-GET_CONFIG) echo "bssid=$(awk -v i="$ifn" '$1 == "bss" && $3 == i { print $7 }' "$FAKE/run/gt-be98-wifi/gen/plan")"
+GET_CONFIG) [ -f "$FAKE/hap/$ifn.conf" ] && { cat "$FAKE/hap/$ifn.conf"; exit 0; }	# a link of an MLD
+	echo "bssid=$(awk -v i="$ifn" '$1 == "bss" && $3 == i { print $7 }' "$FAKE/run/gt-be98-wifi/gen/plan")"
 	km=$(sed -n 's/^wpa_key_mgmt=//p' "$FAKE/run/gt-be98-wifi/gen/bss-$ifn.conf" 2>/dev/null)
 	if [ -n "$km" ]; then echo wpa=2; printf 'key_mgmt='; for k in $km; do printf '%s ' "$k"; done; echo; else echo wpa=0; fi ;;
 BSS_TM_REQ) echo OK ;;
@@ -346,6 +347,63 @@ fill; tick
 check "backhaul: none held again, nothing said again (marks kept)" "0 3" \
 	"$(grep -c "DENY_ACL ADD_MAC" "$T/cmds") $(grep -c '^STEER-SKIP reason=backhaul' "$T/log")"
 rm -rf "$T/sysnet" "$T/hap/$BH.stas" "$T/hap/$B5.stas" "$T/hap/sta.$W4.flags" "$T/hap/$A5.track"
+
+# ---- 2e. a multi-link network: plain BSSes on 2.4 and 5 GHz-low, the links of its MLD mld0 on 5 GHz-high
+# (link 1) and 6 GHz (link 0). The links are neighbours and candidates; a station on the MLD gets assist only ----
+: > "$T/log"; rm -rf "$T/run/gt-be98-wifi-steer" "$T"/iw/* "$T"/hap/*.deny "$T"/hap/*.db
+mkmlo() {	# mkmlo BANDS OF THE MULTI-LINK NETWORK
+	{ printf 'country=DE\n'; net 1 one password1 "$1" 1; printf 'mld_ap=1\nkv=1\nsteer=1\n'; net 2 two password2 "2g 5gl" 2; printf 'kv=1\n'; } > "$T/nets"
+	rm -f "$T/slots"; GT_BE98_KV=1 $SH "$G" -n "$T/nets" -o "$T/run/gt-be98-wifi/gen" -s "$T/slots" -m "$M" -c -M 1 2> "$T/generr"
+}
+mkmlo "2g 5gl 5gh 6g"; check "MLO: the plan has one kv line per network and the MLD" "0 kv 1 1|kv 2 0 1" \
+	"$? $(grep '^kv ' "$P" | tr '\n' '|' | sed 's/|$//') $(grep -c '^mld mld0 ' "$P")"
+check "MLO: every radio of the network tracks the stations it hears (steer=1), its link radios too" 4 "$(grep -l '^track_sta_max_num=100$' "$T"/run/gt-be98-wifi/gen/hostapd-bcawl[0-3].conf | wc -l | tr -d ' ')"
+M2=$(bss 1 bcawl3) M5=$(bss 1 bcawl0) N2=$(bss 2 bcawl3) N5=$(bss 2 bcawl0) L0=mld0_link0 L1=mld0_link1
+lb() { awk -v d="$1" '$1 == "bss" && $2 == d && $3 == "mld0" { print $7 }' "$P"; }	# the BSSID of the link on radio $1
+BL0=$(lb bcawl2) BL1=$(lb bcawl1)
+own "$M2" one 510107; own "$M5" one 802409; own "$N2" two 510107; own "$N5" two 802409
+echo "$BL0 ssid=$(ssidhex one) nr=$(hx "$BL0")8f00000083250e" > "$T/hap/$L0.own"; echo "$BL1 ssid=$(ssidhex one) nr=$(hx "$BL1")8f000000807409" > "$T/hap/$L1.own"
+for x in "$L0 $BL0" "$L1 $BL1"; do printf 'bssid=%s\nwpa=2\nkey_mgmt=SAE \n' "${x#* }" > "$T/hap/${x% *}.conf"; done
+tick
+check "MLO sync: the plain 2.4 GHz BSS holds 5gl and both links" "$(srt "$(bid "$M5")" "$BL0" "$BL1")" "$(db "$M2")"
+check "MLO sync: each link holds the plain BSSes and the other link" "$(srt "$(bid "$M2")" "$(bid "$M5")" "$BL1")|$(srt "$(bid "$M2")" "$(bid "$M5")" "$BL0")" "$(db $L0)|$(db $L1)"
+check "MLO sync: network 2 only its own, and no command to the name mld0" "$(bid "$N5") 0" "$(db "$N2") $(grep -c '^mld0 ' "$T/cmds")"
+# U: strong on 2.4 GHz, one link, all bands: asked to 5gl, 5gh and 6g. V: on the MLD with both links, weak and idle: asked to
+# 2.4 and 5gl, by one link only. W: on the MLD, strong and busy, on the 6 GHz link alone: left alone, also on a full channel
+SU=00:00:5e:00:53:7a SV2=00:00:5e:00:53:7b SW=00:00:5e:00:53:7c
+for m in $SU $SV2 $SW; do echo 000008 > "$T/hap/sta.$m"; echo '[AUTH][ASSOC][AUTHORIZED][MFP]' > "$T/hap/sta.$m.flags"; printf 'AKMSuiteSelector=00-0f-ac-8\nsupp_op_classes=515173768083\n' > "$T/hap/sta.$m.x"; done
+printf '%s\n' "$SW" > "$T/hap/$L1.not"; printf '%s\n%s\n' "$SU" "$SV2" > "$T/hap/$M5.not"
+SV=0 L1B=0
+mfill() { sta $SU -45 1000 1000 > "$T/iw/$M2"; : > "$T/iw/$M5"; L1B=$((L1B + 5000000))
+	{ sta $SV2 "${VS:--84}" 1000 1000; sta $SW -50 "$L1B" 1000; printf '\ttx bitrate:\t50.0 MBit/s\n'; } > "$T/iw/mld0"
+	SV=$((SV + 5000)); for x in bcawl3:10 bcawl0:20 bcawl1:95 bcawl2:95; do
+		printf 'Survey data from x\n\tfrequency:\t5180 MHz [in use]\n\tchannel active time:\t\t%s ms\n\tchannel busy time:\t\t%s ms\n' "$SV" "$((SV * ${x#*:} / 100))" > "$T/iw/${x%:*}.survey"; done; }
+: > "$T/log"; : > "$T/cmds.a"; for i in 1 2 3 4; do mfill; tick; cat "$T/cmds" >> "$T/cmds.a"; done
+check "MLO upgrade: U on 2.4 GHz is asked once, 5gl, 5gh link, 6g link in this order" \
+	"$M2 BSS_TM_REQ $SU pref=1 abridged=1 valid_int=255 neighbor=$(bid "$M5"),0x0000008f,128,36,9,0301ff neighbor=$BL1,0x0000008f,128,116,9,0301fe neighbor=$BL0,0x0000008f,131,37,14,0301fd" "$(grep " BSS_TM_REQ $SU" "$T/cmds.a")"
+check "MLO assist: V, weak on the MLD, is asked once, over one link, to the plain BSSes only" \
+	"$L1 BSS_TM_REQ $SV2 pref=1 valid_int=255 neighbor=$(bid "$M2"),0x0000008f,81,1,7,0301ff neighbor=$(bid "$M5"),0x0000008f,128,36,9,0301fe" "$(grep " BSS_TM_REQ $SV2" "$T/cmds.a")"
+check "MLO: W, strong on a full channel: no load decision, no request; sampled on the link that holds it" "0 0 1 0" \
+	"$(grep -c 'kind=load' "$T/log") $(grep -c " BSS_TM_REQ $SW" "$T/cmds.a") $(ls "$T/run/gt-be98-wifi-steer" | grep -c "^s\.$L0\.$SW$") $(ls "$T/run/gt-be98-wifi-steer" | grep -c "^s\.$L1\.$SW$")"
+check "MLO: the channel of a link is read from its radio's netdev (95 %)" "95 95" "$(cut -d' ' -f3 "$T/run/gt-be98-wifi-steer/cu.$L0") $(cut -d' ' -f3 "$T/run/gt-be98-wifi-steer/cu.$L1")"
+# V follows to 5gl: moved. U stays: refused
+VS=none; mfill; { sta $SV2 -60 1000 1000; } > "$T/iw/$M5"; sta $SW -50 "$L1B" 1000 > "$T/iw/mld0"; tick; tick
+check "MLO result: V moved from the MLD to 5gl, U stayed" "1 1" "$(grep -c "^STEER-RESULT result=moved kind=assist if=$L1 sta=$SV2 to=$M5 " "$T/log") $(grep -c "^STEER-RESULT result=refused .*if=$M2 sta=$SU " "$T/log")"
+# the hold: X heard on the 6 GHz link is held on 2.4 GHz; W, heard there too, is on the MLD and is not. X joins the MLD: released
+SY=00:00:5e:00:53:7d; echo 000008 > "$T/hap/sta.$SY"; printf '%s 1 -50\n%s 1 -50\n' $SY $SW > "$T/hap/$L0.track"
+tick; check "MLO hold: X heard on the 6 GHz link is held on 2.4 GHz, W on the MLD is not" "$SY" "$(cat "$T/hap/$M2.deny")"
+sta $SY -50 1000 1000 >> "$T/iw/mld0"; tick; check "MLO release: X joined the MLD" "1 0" "$(grep -c "^STEER-HOLD release reason=joined if=$M2 sta=$SY " "$T/log") $(grep -c . "$T/hap/$M2.deny")"
+# a leaf's 4-address station on the MLD (AP_VLAN mld0.sta1) is found in the link's list and never touched
+W5=00:00:5e:00:53:7e; mkdir -p "$T/sysnet"; touch "$T/sysnet/mld0.sta1"; echo $W5 > "$T/hap/$L0.stas"; echo '[AUTH][ASSOC][AUTHORIZED][WDS]' > "$T/hap/sta.$W5.flags"; tick
+check "MLO 4addr: the 4-address station of the MLD is marked" 1 "$(grep -c "^STEER-SKIP reason=backhaul by=4addr sta=$W5$" "$T/log")"
+rm -rf "$T/sysnet" "$T/hap/$L0.stas" "$T/hap/$L0.track" "$T/hap/$M5.not"
+# the network on the link radios alone: it has its kv line, and the links name each other
+: > "$T/log"; mkmlo "5gh 6g"; check "MLO alone: the kv line is there" "0 1" "$? $(grep -c '^kv 1 1$' "$P")"
+rm -f "$T"/hap/*.db; for x in "$L0 $(lb bcawl2) 83250e" "$L1 $(lb bcawl1) 807409"; do set -- $x; echo "$2 ssid=$(ssidhex one) nr=$(hx "$2")8f000000$3" > "$T/hap/$1.own"; done; tick
+check "MLO alone: the links name each other, nothing else" "$(lb bcawl1)|$(lb bcawl2)" "$(db $L0)|$(db $L1)"
+check "MLO: never a disconnect" 0 "$(cat "$T/cmds.a" "$T/log" | grep -ciE 'deauth|disassoc')"
+rm -rf "$T/run/gt-be98-wifi-steer" "$T"/iw/* "$T"/hap/*.deny "$T"/hap/*.db "$T/slots"
+mkplan "2g 5gl 6g"; own "$A2" one 510107; own "$A5" one 802409; own "$A6" one 83250e; own "$B2" two 510107; own "$B5" two 802409; tick
 
 # ---- 3. a BSS leaves the network: its entries are removed from the siblings ----
 : > "$T/log"
