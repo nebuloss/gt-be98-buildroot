@@ -52,6 +52,7 @@ cat > "$T/bin/hostapd_cli" <<'X'
 case " $* " in *" -a "*)
 	echo "action $*" >> "$FAKE/meshlog"
 	pf=; while [ $# -gt 0 ]; do [ "$1" = -P ] && pf=$2; shift; done
+	[ ! -e "$FAKE/noattach" ] || { echo $$ > "$FAKE/noattach"; exec sleep 12; }	# -r and no hostapd: tried again for ever
 	sh "$FAKE/bin/fakeproc" hostapd_cli-mesh > /dev/null 2>&1 < /dev/null & echo $! > "$pf"
 	exit 0 ;;
 esac
@@ -1095,6 +1096,12 @@ check "root: the backhaul BSS's accept_mac_file names gen/ (not gen.new/), the f
 	"$(grep -h '^accept_mac_file=' "$G"/bss-bcawl0-1.conf) $(cat "$G/accept-bcawl0-1")"
 rm -f "$T/l2bhs"; : > "$T/meshlog"; apply
 check "root unchanged: the hook kept (not started again), synced" "0|sync" "$(grep -c '^action' "$T/meshlog")|$(tr '\n' '|' < "$T/meshlog" | sed 's/|$//')"
+# hostapd died in this start: the hook never attaches. The start ends all the same (rc 1), leaves no hostapd_cli behind, and the next one attaches it
+kill "$(cat "$T/run/gt-be98-mesh-bcawl0-1.pid")"; rm -f "$T/run/gt-be98-mesh-bcawl0-1.pid"; : > "$T/noattach"; t0=$(date +%s); export GT_BE98_MESH_WAIT=1; apply; unset GT_BE98_MESH_WAIT
+check "root, no hostapd to attach to: rc 1 in under 8 s, the waiting hostapd_cli ended" "1 yes yes" \
+	"$rc $([ $(($(date +%s) - t0)) -lt 8 ] && echo yes || echo no) $(p=$(cat "$T/noattach"); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null && echo yes || echo no)"
+rm -f "$T/noattach"; : > "$T/meshlog"; apply
+check "... the next reload starts the hook" "0 1" "$rc $(grep -c '^action' "$T/meshlog")"
 { printf 'radio=5gl\nchannel=36\nwidth=80\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
 p=$(cat "$T/run/gt-be98-mesh-bcawl0-1.pid"); : > "$T/meshlog"; apply
 check "backhaul removed: its hook stopped (pid file gone, process gone)" "no no" \

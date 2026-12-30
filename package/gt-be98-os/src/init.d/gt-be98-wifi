@@ -2453,8 +2453,10 @@ mesh_apply() {
 	i=$(awk '$1 == "backhaul" { print $4; exit }' "$STATE/gen/plan" 2>/dev/null)
 	mesh_hooks_stop "$i"
 	if [ -n "$i" ] && ! pid_alive "$RUNDIR/gt-be98-mesh-$i.pid"; then
-		# -r: it re-attaches by itself when hostapd restarts the BSS
-		if ! hostapd_cli -B -r -P "$RUNDIR/gt-be98-mesh-$i.pid" -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" \
+		# -r: it re-attaches by itself when hostapd restarts the BSS. Its FIRST attach has no end of its own: with a
+		# hostapd that died during this start it waited for ever, the start kept the service lock, and no stop or
+		# start got through until a reboot (qwf95, 2026-12-30). -B leaves the foreground once it is attached.
+		if ! timeout "${GT_BE98_MESH_WAIT:-10}" hostapd_cli -B -r -P "$RUNDIR/gt-be98-mesh-$i.pid" -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" \
 			-i "$i" -a "$WIFI_MESH" > /dev/null 2>&1; then
 			eerror "mesh: hostapd_cli did not attach to the backhaul BSS $i: the leaves get no trunk until the next reload"
 			rc=1
