@@ -2421,6 +2421,16 @@ for gone in 6g 5gh; do
 	conf_ok "MLO, radio $gone absent"
 	gen "$T/m1" -c -M 1; check "MLO, radio $gone back: the MLD again, the same plan" "1 $(sort "$T/mfull" | cksum)" "$(grep -c '^mld ' "$T/o/plan") $(plan_bss | sort | cksum)"
 done
+# every setting of a network that mld_ap=1 does not refuse is on its links too (2026-12-30: kv, dtim_period, qos_map, mscs, scs,
+# transition_disable and the airtime keys were dropped there without a word). Compared with its own plain BSS on 5 GHz-low
+mlset='^(rrm_neighbor_report|rrm_beacon_report|bss_transition|dtim_period|qos_map_set|ext_capa|transition_disable|beacon_prot|airtime_[a-z_]*|max_num_sta|ap_isolate)='
+{ printf 'country=DE\nradio=5gl\nairtime=2\nradio=5gh\nchannel=100\nwidth=80\nairtime=2\nradio=6g\nairtime=2\n'; mlo_net 7 Home sae "5gl 5gh 6g"
+	printf 'kv=1\nsteer=1\ndtim_period=3\ntransition_disable=1\nqos_map=rfc8325\nmscs=1\nscs=1\nmax_clients=20\nisolate=1\nairtime_weight=3\nairtime_limit=1\nairtime_sta_weight=00:00:5e:00:53:01 5\n'; } > "$T/mset"
+rm -f "$T/slots"; gen "$T/mset" -c -M 1; check "MLO settings: accepted" 0 $?
+mlp=$(grep -lx 'ssid=Home' "$T"/o/sec-bcawl0* | head -1); grep -E "$mlset" "$mlp" > "$T/mlref"
+check "MLO settings: the plain BSS has all of them (12 lines)" 12 "$(grep -c . "$T/mlref")"
+for x in bcawl2-mld0 bcawl1-mld0; do check "MLO settings: the link $x has the same" "$(cat "$T/mlref")" "$(grep -E "$mlset" "$T/o/sec-$x")"; done
+check "MLO settings: one kv line in the plan, the network's own" "kv 7 1" "$(grep '^kv ' "$T/o/plan")"
 sed 's/^mld_ap=1$/mld_ap=0/' "$T/m1" > "$T/m1n"; rm -f "$T/slots"; gen "$T/m1n" -c -M 1
 check "MLO build, NO MLO network, 6g 37: accepted, unsol_bcast_probe_resp_interval=20 on 6 GHz" "0 yes" "$? $(has bcawl2 unsol_bcast_probe_resp_interval=20)"
 check "MLO build, NO MLO network, 6g 37: rnr=1 on the 2.4/5 GHz BSSes (bcawl0, bcawl1, bcawl3)" "yes yes yes" "$(has bcawl0 rnr=1) $(has bcawl1 rnr=1) $(has bcawl3 rnr=1)"
