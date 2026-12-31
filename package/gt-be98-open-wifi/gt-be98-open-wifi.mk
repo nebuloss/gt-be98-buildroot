@@ -164,12 +164,14 @@
 # 2026-12-31 039ff0af (ow-wdsring-order-2026-12-30, imgint22p) = f62d48ec + the rings of a 4-address station (a repeater) are
 #  deleted before its WDS interface is taken away: sending such a station away no longer restarts the radio (d8006b69; run on
 #  the router as a module: old order 2 restarts in 2 kicks, new order 0 in 20). Interface number 9, as before.
-# 2026-12-31 461ce2e3 (ow-22q-wds-2026-12-31, imgint22q) = 039ff0af + a control request the firmware may still read keeps its
+# 2026-12-31 461ce2e3 (ow-22q-wds-2026-12-31, not in an image) = 039ff0af + a control request the firmware may still read keeps its
 #  buffer (5aa3c8a7), a radio that dies while its interface is down is brought back (740edc41), a station's rings stop and wake
 #  on the queue its frames wait in (0d8dd7a8), the multi-link block has a device of its own (a7c75e72, 15a832d4), a reused
 #  network slot starts from what the firmware holds (695ed887), small ones (786582f7, 7c8db9b8, a49544f5) + the link to a mesh
 #  leaf gets a ring of the Runner (389ffe15). Interface number 10: only together with open-ethernet 713abe4.
-GT_BE98_OPEN_WIFI_VERSION = 461ce2e3e5f357d4802745ea43f80f5d38f9c996
+# 2026-12-31 27e923d5 (ow-txpower-vif-2026-12-31, imgint22q) = 461ce2e3 + a transmit power order reaches the radio it names; until
+#  now every one changed 5 GHz low, the per-band power of the web UI too. Run on the router as a module. Number 10, as 461ce2e3.
+GT_BE98_OPEN_WIFI_VERSION = 27e923d5b709db815f78a9be91e66f5d102fe38f
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
