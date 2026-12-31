@@ -340,9 +340,12 @@
 #                                   Default auto: a colour made from the
 #                                   radio's own address, the same at every
 #                                   start, so two boxes rarely share one (1
-#                                   in 63 for each neighbour). Nothing here
-#                                   notices when they do: give one of the
-#                                   two a number then.
+#                                   in 63 for each neighbour). When one does,
+#                                   the driver hears it in the beacons
+#                                   (open-wifi COLOR-MON) and hostapd moves the
+#                                   radio to a free colour about a minute
+#                                   later, no client asked to join again; the
+#                                   next start begins with this one again.
 #                                   N: that colour, every network of the
 #                                   radio (it is radio-wide in hostapd).
 #                                   off: no line, and hostapd 2.12 then
@@ -1313,10 +1316,12 @@ HT40_2G=${GT_BE98_HT40_2G:-0}
 # that no colour was ever written, and hostapd then disables colouring (box
 # logs: "he bsscolor 61 (disabled) =0, read back 61 disable 1"). "off" here
 # brings that back for every radio at once; bss_color=off does for one.
-# The colour is fixed, and a shipped driver does not report a neighbour that has
-# the same one (open-wifi COLOR-MON, a test build): the two then take each
-# other's frames for their own network's, for as long as both stay. Not to be
-# merged before COLOR-MON has passed its check on the router.
+# A neighbour with the same colour: the driver reports it (open-wifi COLOR-MON, on only
+# while the radio has a colour), hostapd then takes a free one. A driver without that
+# report keeps the colour: the two take each other's frames for their own.
+# A radio that is also a client of another router (a repeater) needs no rule: the
+# firmware keeps its own networks' colour and its uplink's apart, and takes the uplink's
+# from every beacon (open-wifi docs/re/RE-2026-12-22-TWT-SR-2.md section 3).
 # (GT_BE98_BSS_COLOR: the offline test harness only)
 BSS_COLOR=${GT_BE98_BSS_COLOR:-auto}
 # [open-wifi INV-T6] THE one switch of 802.11k/v (network kv=1). 1 (on): the
