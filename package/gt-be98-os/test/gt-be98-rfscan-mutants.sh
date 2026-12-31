@@ -8,24 +8,14 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-pass=0 fail=0
 command -v python3 > /dev/null 2>&1 || { echo "REFUSED: the suite's JSON checks need python3 (the mutants would survive unseen)"; exit 3; }
-# <label> <sed expression>
+k=0
+# <label> <sed expression>: prepares one copy; all of them run side by side below, JOBS at a time (default: half the processors)
 mutant() {
-	rm -rf "$T/p"; mkdir -p "$T/p"; cp -r "$here/../src" "$here/../test" "$T/p/"
-	if [ -n "$2" ]; then
-		cp "$T/p/src/sbin/gt-be98-rfscan" "$T/orig"
-		sed -i "$2" "$T/p/src/sbin/gt-be98-rfscan"
-		if cmp -s "$T/orig" "$T/p/src/sbin/gt-be98-rfscan"; then echo "FAIL mutant '$1': the sed changed nothing (stale mutant)"; fail=$((fail + 1)); return; fi
-	fi
-	timeout 300 sh "$T/p/test/gt-be98-rfscan-test.sh" > "$T/out" 2>&1; r=$?
-	if [ -z "$2" ]; then
-		if [ $r = 0 ]; then pass=$((pass + 1)); echo "ok   control: the suite is green on the unmutated copy"
-		else fail=$((fail + 1)); echo "FAIL control: the suite is red on the unmutated copy"; grep FAIL "$T/out" | head -5; fi
-		return
-	fi
-	if [ $r != 0 ]; then pass=$((pass + 1)); echo "ok   mutant killed: $1 ($(grep -c '^FAIL' "$T/out") failing checks)"
-	else fail=$((fail + 1)); echo "FAIL mutant SURVIVED: $1"; fi
+	k=$((k + 1)); d=$T/$(printf %02d $k); mkdir -p "$d/src/sbin" "$d/test"
+	cp "$here/gt-be98-rfscan-test.sh" "$d/test/"; echo "$1" > "$d/label"
+	sed "$2" "$here/../src/sbin/gt-be98-rfscan" > "$d/src/sbin/gt-be98-rfscan"
+	[ -z "$2" ] || ! cmp -s "$here/../src/sbin/gt-be98-rfscan" "$d/src/sbin/gt-be98-rfscan" || echo "FAIL mutant '$1': the sed changed nothing (stale mutant)" > "$d/res"
 }
 mutant "control" ""
 mutant "our own BSSIDs kept as neighbours" 's/{ if (!(\$1 in own)) r\[\$1\] = \$0 }/{ r[$1] = $0 }/'
@@ -66,5 +56,12 @@ mutant "re-ACS: a block that failed is tried again and again" 's/if (tried(k)) n
 mutant "re-ACS: a block that failed is left out for ever" 's/r\[1\] == KP\[k\] "\/" KW\[k\] \&\& r\[2\] + 0 > now) return 1/r[1] == KP[k] "\/" KW[k]) return 1/'
 mutant "re-ACS: a refused block is not remembered" 's/^\t\tbad_add "\$b" \$(args_op "\$args") "\$t"$/\t\t:/'
 mutant "re-ACS: the back-off outlives the channel" 's/^\t\tfl=0; meta_set "\$b" reacs_fails 0$/\t\t:/'
-echo "$pass passed, $fail failed"
-[ $fail = 0 ]
+[ -n "${JOBS:-}" ] || JOBS=$(($(nproc 2>/dev/null || echo 2) / 2)); [ "$JOBS" -ge 1 ] || JOBS=1
+# shellcheck disable=SC2016 # expanded by the inner sh
+for d in "$T"/[0-9]*; do [ -f "$d/res" ] || echo "$d"; done | xargs -P "$JOBS" -n 1 sh -c 'd=$1; l=$(cat "$d/label"); [ "$l" = control ] || export STOP=1
+timeout 300 sh "$d/test/gt-be98-rfscan-test.sh" > "$d/out" 2>&1; r=$?; f=$(grep -m1 "^FAIL" "$d/out" | cut -c6-60)
+if [ "$l" = control ]; then [ $r = 0 ] && echo "ok   control: green" || echo "FAIL control: red ($f)"
+elif [ $r != 0 ] && [ -n "$f" ]; then echo "ok   mutant killed: $l ($f)"; else echo "FAIL mutant SURVIVED: $l (rc $r)"; fi > "$d/res"' sh
+cat "$T"/*/res
+f=$(cat "$T"/*/res | grep -c '^FAIL'); echo "$(cat "$T"/*/res | grep -c '^ok') of $k ok, $f failed"
+[ "$f" = 0 ]

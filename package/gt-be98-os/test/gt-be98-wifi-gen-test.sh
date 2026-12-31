@@ -2826,6 +2826,17 @@ rm -f "$T/slots"; gen "$T/m3"; check "mbssid=0 (and the default): not written" "
 rm -f "$T/slots"; gen "$T/m4"; check "mbssid: 5gl dropped (6 GHz only)" "0 no 1" "$? $(hdr_has bcawl0 mbssid=1) $(grep -c 'radio 5gl: mbssid=1 ignored: 6 GHz only' "$T/err")"
 { printf 'radio=6g\nmbssid=1\n'; net 1 a sae password1 "6g" 1; net 2 b sae password2 "6g" 2; printf 'mac.6g=3\n'; } > "$T/m5"
 rm -f "$T/slots"; gen "$T/m5"; check "mbssid: a BSSID index that is not the rank -> dropped" "0 no 1" "$? $(hdr_has bcawl2 mbssid=1) $(grep -c 'radio 6g: mbssid=1 ignored: network 2 has BSSID index 3, not its rank 1' "$T/err")"
+# punct=auto (gt-be98-rfscan decides at run time): a comment for hostapd, only where a radio can do it
+{ printf 'country=US\nradio=6g\nchannel=37\nwidth=320\npunct=auto\nradio=5gl\nchannel=auto\nwidth=80\nbe=1\npunct=auto\nradio=5gh\nchannel=149\nwidth=80\nbe=1\n'; net 1 a sae password1 "5gl 5gh 6g" 1; } > "$T/pa"
+rm -f "$T/slots"; gen "$T/pa" -c
+check "punct=auto: 6g 320 and 5gl 80 (also with channel=auto) get the comment, 5gh without it none, no bitmap, no warning" "0 1 1 0 0 0" \
+	"$? $(grep -c '^#punct=auto$' "$T/o/hdr-bcawl2") $(grep -c '^#punct=auto$' "$T/o/hdr-bcawl0") $(grep -c 'punct' "$T/o/hdr-bcawl1") $(cat "$T"/o/hdr-* | grep -c '^punct_bitmap') $(grep -c punct "$T/err")"
+conf_ok "punct=auto"
+pauto() { { printf 'country=US\nradio=%s\nchannel=%s\n%bpunct=auto\n' "$1" "$2" "$3"; net 1 a sae password1 "$1" 1; } > "$T/pa2"; rm -f "$T/slots"; gen "$T/pa2"; echo "$? $(cat "$T"/o/hdr-* | grep -c 'punct') $(grep -c "radio $1: punct=auto ignored: $4" "$T/err")"; }
+check "punct=auto on 2g: dropped" "0 0 1" "$(pauto 2g 1 '' 'no puncturing on 2.4 GHz')"
+check "punct=auto at 40 MHz: dropped" "0 0 1" "$(pauto 5gl 36 'width=40\nbe=1\n' 'puncturing needs 80 MHz')"
+check "punct=auto without Wi-Fi 7: dropped" "0 0 1" "$(pauto 5gl 36 'width=80\nbe=0\n' 'puncturing is EHT')"
+check "features: punct_auto offered" "1" "$($SH "$G" -F | grep -c '^feature punct_auto 1$')"
 check "features: punct and mbssid offered" "2" "$($SH "$G" -F | grep -c '^feature \(punct\|mbssid\) 1$')"
 
 # ---- [STA-BRIDGE] the CLIENT Wi-Fi bridge (owner plan client bridge): psk2sae, roaming, the band order ----

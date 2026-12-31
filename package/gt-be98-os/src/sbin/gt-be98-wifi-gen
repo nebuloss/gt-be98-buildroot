@@ -420,6 +420,14 @@
 #                                   firmware refuses it). Dropped with a
 #                                   warning when the channel/width in force
 #                                   cannot carry it, and with channel=auto
+#     punct=auto                    5gl/5gh/6g with EHT, 80 MHz or wider: the
+#                                   radio itself leaves out the 20 or 40 MHz
+#                                   of a busy narrow neighbour inside its
+#                                   channel and takes them back later
+#                                   (gt-be98-rfscan, PUNCTURING there; the
+#                                   comment line "#punct=auto" of the radio's
+#                                   hostapd config). Not on a channel block
+#                                   with radar channels. Default: off
 #     mbssid=0|1                    6g: hostapd mbssid=1, the Multiple-BSSID
 #                                   set the firmware already beacons (the
 #                                   secondaries are nontransmitted BSSIDs of
@@ -1490,6 +1498,7 @@ features() {
 	feature txpower 1
 	txpower 1 31
 	feature punct 1
+	feature punct_auto 1
 	feature mbssid 1
 	feature bssid 1
 	feature twt 0
@@ -2350,6 +2359,7 @@ cur == "r" {
 	else if (k == "txpower" && v ~ /^[1-9][0-9]?$/ && v + 0 <= 31) rtxp[cr] = v + 0
 	# [WIFI7] punct=0xHHHH (hostapd punct_bitmap), mbssid=0|1 (6g, hostapd mbssid)
 	else if (k == "punct" && v ~ /^0x[0-9a-fA-F]{1,4}$/) rpunct[cr] = hexval(substr(v, 3))
+	else if (k == "punct" && v == "auto") rpunctauto[cr] = 1
 	else if (k == "mbssid" && (v == "0" || v == "1")) rmbs[cr] = v + 0
 	# [QOS] EDCA: wmm_<ac> (advertised, hostapd wmm_ac_*), txq_<ac> (own, tx_queue_*)
 	else if (k ~ /^wmm_(be|bk|vi|vo)$/ && wmmok(v)) rwmm[cr, substr(k, 5)] = v
@@ -3444,6 +3454,15 @@ END {
 			if (pw == "") print "punct_bitmap=" sprintf("0x%04x", rpunct[b]) > hdr
 			else warn("radio " b ": punct=" sprintf("0x%04x", rpunct[b]) " ignored: " pw)
 		} else if (rpunct[b]) warn("radio " b ": punct= ignored with channel=auto (the bitmap is tied to a channel)")
+		# read by gt-be98-rfscan, a comment for hostapd (header punct=auto)
+		if (b in rpunctauto) {
+			if (b == "2g") pw = "no puncturing on 2.4 GHz"
+			else if (w < 80) pw = "puncturing needs 80 MHz or wider (the radio runs " w ")"
+			else pw = (w == 320 || rbe[b]) ? "" : "puncturing is EHT: be=1 needed"
+			if (rpunct[b]) pw = "a fixed bitmap is set too"
+			if (pw == "") print "#punct=auto" > hdr
+			else warn("radio " b ": punct=auto ignored: " pw)
+		}
 		# [WIFI7-MBSSID] 6 GHz: hostapd describes the firmware Multiple-
 		# BSSID set (mbssid=1; open-wifi advertises it on the 6 GHz radio and
 		# checks the hostapd index against the firmware one: index = bsscfg =
