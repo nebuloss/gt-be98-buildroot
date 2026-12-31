@@ -609,6 +609,15 @@ conf_ok "block"
 check "block: owe-transition: the hidden OWE BSS has the list too, network 2 none" "0 4 1" \
 	"$? $(grep -lx 02:00:5e:00:53:01 "$T"/o/deny-* | wc -l | tr -d ' ') $(for f in "$T"/o/deny-*; do [ -s "$f" ] || echo; done | wc -l | tr -d ' ')"
 rm -f "$T/slots"; gen "$T/a0"
+# a key of a later system: opt_* restricts nothing and is left out with a warning; any other keeps its network off
+{ net 1 a sae password1 2g 1; printf 'opt_later=SECRETvalue\nblock=02:00:5e:00:53:01\n'; net 2 b sae password2 2g 2; } > "$T/o1"
+for f in "" -S; do rm -f "$T/slots"; gen "$T/o1" $f; echo "$? $(grep -c '^ssid=[ab]$' "$T/o/sec-bcawl3" "$T/o/sec-bcawl3-1" | sed 's/.*://' | tr '\n' ' ')$(cat "$T/o/deny-bcawl3") $(grep -c 'warning: network 1: opt_later ignored' "$T/err") $(grep -c SECRET "$T/err")"; done > "$T/o1.out"
+check "a later opt_ key: both networks run, the list stays, one warning without the value; with and without -S" \
+	"0 1 1 02:00:5e:00:53:01 1 0|0 1 1 02:00:5e:00:53:01 1 0|" "$(tr '\n' '|' < "$T/o1.out")"
+for k in later optlater opt_ opt_La.ter xopt_later; do sed "s/^opt_later=/$k=/" "$T/o1" > "$T/o2"; rm -f "$T/slots"; gen "$T/o2" -S; printf '%s ' "$? $(grep -c '^skipped 1$' "$T/o/plan")"; done > "$T/o2.out"
+check "any other later key: the network is skipped with -S (later, optlater, opt_, opt_La.ter, xopt_later)" "0 1 0 1 0 1 0 1 0 1 " "$(cat "$T/o2.out")"
+rm -f "$T/slots"; gen "$T/a0"
+{ net 1 a sae password1 2g 1; echo later=1; } > "$T/r"; refuse "a later key that is not opt_, without -S" "$T/r"
 for v in "03:00:5e:00:53:01" "02:00:5e:00:53" "nomac" "02:00:5e:00:53:01 x"; do
 	{ net 1 a sae password1 2g 1; printf 'block=%s\n' "$v"; } > "$T/r"; refuse "block=$v" "$T/r"
 done

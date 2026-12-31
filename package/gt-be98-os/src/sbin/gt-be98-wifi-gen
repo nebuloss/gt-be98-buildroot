@@ -78,6 +78,13 @@
 #       at the save. An option of a radio= block, or a value of one, that
 #       this version does not know (a list written by a later system) is
 #       left out with a warning: the radio runs with the default of it.
+#       NETWORK KEYS ADDED LATER (rule of 2026-12-31): a new key that restricts
+#       nothing is named opt_<name>. One this version does not know is left
+#       out with a warning, with or without -S, and the network runs. Every
+#       other unknown key keeps the network off, because it may be what
+#       limits who gets in or what they reach: security, block, isolate,
+#       vlan, more passwords, sae_pk, sae_h2e_only, ocv, transition_disable,
+#       beacon_prot, schedule, max_clients and their like are never opt_.
 #       List-wide errors still refuse the list: country=, a channel or width
 #       no radio= block may have, station= blocks, a network id or block
 #       listed twice, the per-radio limit, slot.<band>=, bssid.6g= on a
@@ -2537,6 +2544,8 @@ cur == "n" {
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
 	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	# an extra of a later system that restricts nothing (header -S): the extra is lost, not the network
+	else if (k ~ /^opt_[a-z0-9_]+$/) warn("network " net[ci] ": " k " ignored: this system does not know it")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
