@@ -520,6 +520,7 @@ check "block: no plan BSS: the records go" "" "$(ls "$T/run/gt-be98-wifi/deny" 2
 # of the network its configuration object, the anchor the QR bootstrap
 # (URI in $STATE/dpp/<id>.uri) and the PKEX code; keys made once, kept 0600
 DPP_DIR="$T/dppkeys"
+export GT_BE98_GEN_DPP_AKM=1	# dpp_akm=1 is for the tests only (gt-be98-wifi-gen)
 dp() { apply; : > "$T/dppcmds"; ( dpp_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/dppcmds" | tr '\n' '|'); }
 { net 1 home psk2sae password1 "2g 5gl" 1; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; } > "$T/nets"
 rm -rf "$T/slots" "$DPP_DIR"; dp
@@ -552,6 +553,7 @@ check "dpp: dpp= removed: the earlier state is cleared once, no URI left" "bcawl
 	"$dcmds $(ls "$T/run/gt-be98-wifi/dpp" > /dev/null 2>&1 && echo yes || echo no)"
 dp
 check "dpp: and no DPP command at all once cleared" "" "$dcmds"
+unset GT_BE98_GEN_DPP_AKM
 : > "$T/nets"; apply
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon

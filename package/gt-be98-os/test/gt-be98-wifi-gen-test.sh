@@ -3194,6 +3194,11 @@ check "-F: feature muedca 1" "1" "$($SH "$G" -F | awk '$2 == "muedca" { print $3
 # configurator; plan dpp lines (gt-be98-wifi dpp_apply), DPP in wpa_key_mgmt ----
 check "-F: feature dpp 1" "1" "$($SH "$G" -F | awk '$2 == "dpp" { print $3 }')"
 rm -f "$T/slots"
+{ net 1 w psk2sae password1 "2g 6g" 10; printf 'dpp=1\ndpp_akm=1\n'; } > "$T/dppn"
+gen "$T/dppn"; check "dpp_akm=1: left out with a warning, the network runs and gives its password, no DPP login and no Connector" "0 1 0 psk-sae:0 psk-sae:0 " \
+	"$? $(grep -c 'warning: network 1: dpp_akm=1 ignored' "$T/err") $(cat "$T"/o/sec-* | grep -c '^wpa_key_mgmt=.*DPP') $(awk '$1 == "dpp" { printf "%s:%s ", $4, $7 }' "$T/o/plan")"
+export GT_BE98_GEN_DPP_AKM=1	# below: the option as it will be, for the tests only
+rm -f "$T/slots"
 { net 1 w psk2sae 'pass word1' "2g 5gl 6g" 10; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; net 2 x psk2 password2 5gl 20; printf 'dpp=1\n'; } > "$T/dpp"
 gen "$T/dpp"; check "dpp=1 dpp_akm=1 on psk2sae, dpp=1 on psk2: accepted" 0 $?
 dppl() { awk '$1 == "dpp" { printf "%s|", $0 }' "$T/o/plan"; }
@@ -3223,6 +3228,7 @@ dppref "Enterprise" "dpp=1 refused with security wpa2-eap" network=1 ssid=a secu
 dppref "sae-ext" "dpp=1 refused with security sae-ext" network=1 ssid=a security=sae-ext passphrase=password1 bands=5gl vlan=1 dpp=1
 dppref "dpp_akm on psk2" "dpp_akm=1 refused with security psk2" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 dpp=1 dpp_akm=1
 dppref "dpp_akm without dpp" "dpp_akm=1 needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_akm=1
+unset GT_BE98_GEN_DPP_AKM
 dppref "pkex without dpp" "dpp_pkex= needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_pkex=Code1234
 dppref "pkex too short" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 dpp_pkex=short1
 dppref "pkex with a space-free symbol" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 'dpp_pkex=Code;1234'
