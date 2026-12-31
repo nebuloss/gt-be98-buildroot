@@ -107,7 +107,12 @@
 #  The kernel is the one of b2254d5: the patches 0908 and 0909 lie in the repository, for the bench series only.
 # 2026-12-30 de75067 (oe-ringturn-2026-12-30, imgint22p) = ae89e21 + with "full" a ring beside a slow station keeps its rate
 #  (24 ms of its own completions may be out, 12 before). Interface number 9 and the kernel as before.
-GT_BE98_OPEN_ETHERNET_VERSION = de7506764a032b0b2d3050043ea2e0360029eb97
+# 2026-12-31 713abe4 (oe-wdsfull-2026-12-31, imgint22q) = de75067 + with "full" a client that is often away (de171eb), the link
+#  to a mesh leaf, tagged networks too (6a69866, 30df4cf, 684a480), the backlog of a full ring follows its rate (ed21b2b, 713abe4)
+#  + g2-static-oe 16f814a: a port whose frames do not leave stops no other (fdb2033), length of TCP/IPv6 with an extension
+#  header (5618643), port counters of eth0 (7985a67), a buffer posted twice (d1eb5a1). The kernel patches are the same.
+#  Interface number 10: only together with open-wifi 461ce2e3 or a child of it.
+GT_BE98_OPEN_ETHERNET_VERSION = 713abe4b912010a402585eeb36b075660b1b4bdf
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
