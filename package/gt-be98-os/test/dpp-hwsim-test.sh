@@ -15,6 +15,7 @@
 #   P  PKEX: the code word of network 2
 #   A  after hostapd was started again: the same codes, and the Connector P gave is still good
 #   F  a client of network 2 asks for a new configuration (Reconfig Announcement, a broadcast): it gets no other network
+#   K  hostapd's log at its normal level holds no private key and no password (patch 0031)
 #   U  control: a client whose code was not added announces itself: it gets nothing
 #   R  what `add` refuses; a device added twice is kept once
 #   M  a code replaced and a reload while the router is asking (hostapd patch 0028; hostapd is built with AddressSanitizer)
@@ -136,6 +137,7 @@ new; mycode > /dev/null; W dpp_chirp own=1 iter=2 > /dev/null
 check "U a plug nobody added gets nothing" "  ping=0 heard" "$(joined 1 8 | sed 's/ping=$/ping=0/') $(grep -aq 'DPP: No matching bootstrapping information found' "$w/hapd.log" && echo heard)"
 new; i=$(W dpp_bootstrap_gen type=pkex | tail -1); W dpp_pkex_add own="$i" init=1 role=enrollee code=Code1234 > /dev/null
 check "P the code word: joins network 2" "dpp-two DPP ping=3" "$(joined 2 15)"
+check "K no private key and no password in hostapd's log" "0" "$(grep -acE 'DPP-(NET-ACCESS-KEY|CONFOBJ-PASS|CONFOBJ-PSK)' "$w/hapd.log")"
 k1=$(cat "$w/keys/"*.key | md5sum); ap || echo "FAIL the access point does not come up again"
 check "A hostapd started again: the same codes and keys" "$U1 $k1" "$(cat "$w/run/gt-be98-wifi/dpp/1.uri") $(cat "$w/keys/"*.key | md5sum)"
 # the client keeps its old key for good (header of gt-be98-wifi-gen, dpp_akm=): it is made to forget it
