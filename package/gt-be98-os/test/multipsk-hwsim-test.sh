@@ -34,7 +34,7 @@ printf '%s\n' "interface=$d1" driver=nl80211 "ctrl_interface=$w/hctl" ssid=nf-on
 	wpa_passphrase=password-main "wpa_psk_file=$w/psk" "vlan_file=$w/vlan" > "$w/ap.conf"
 for d in nfbr5 nfbr6; do $A ip link add $d type bridge; $A ip link set $d up; done
 $A "$H" -B -t -f "$w/hapd.log" -P "$w/hapd.pid" "$w/ap.conf" > /dev/null; sleep 2; grep -q AP-ENABLED "$w/hapd.log" || { echo "no access point"; tail -5 "$w/hapd.log"; exit 1; }
-for v in 5 6; do [ "$($A readlink /sys/class/net/nfv$v/master 2>/dev/null)" = ../nfbr$v ] || { echo "nfv$v is not in nfbr$v: a hostapd without CONFIG_FULL_DYNAMIC_VLAN?"; exit 1; }; done
+for v in 5 6; do $A ip -o link show nfv$v 2>/dev/null | grep -q " master nfbr$v " || { echo "nfv$v is not in nfbr$v: a hostapd without CONFIG_FULL_DYNAMIC_VLAN?"; exit 1; }; done
 n=0; for d in "$d1" nfbr5 nfbr6; do a=10.78.$((n ? n + 4 : 0)); $A ip addr add $a.1/30 dev $d; $A ip neigh replace $a.2 lladdr ff:ff:ff:ff:ff:ff nud permanent dev $d; n=$((n + 1)); done
 one() {	# one N DEV PASSWORD
 	[ -f "$w/s$1.pid" ] && { kill "$(cat "$w/s$1.pid")"; sleep 1; }; $C ip link set "$2" up
