@@ -68,6 +68,20 @@ if [ "${1:-}" = status ]; then
 	tr ' ' '\n' < "$S" | grep -qx "$ifn" || exit 1
 	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"; exit 0
 fi
+# [clients] a BSS's deny list (raw DENY_ACL ADD_MAC|DEL_MAC|SHOW):
+# $FAKE/denyl-<ifname>, logged "<ifname> DENY_ACL ..." (not SHOW)
+if [ -n "$raw" ] && [ "${1:-}" = DENY_ACL ]; then
+	tr ' ' '\n' < "$S" | grep -qx "${ifn%_link*}" || { echo FAIL; exit 0; }
+	dl=$FAKE/denyl-$ifn; touch "$dl"
+	[ "$2" != SHOW ] && [ -f "$FAKE/denyfail" ] && { echo FAIL; exit 0; }
+	case "$2" in
+	SHOW) echo "$ifn" >> "$FAKE/denyshow"; sed 's/$/ VLAN_ID=0/' "$dl" ;;
+	ADD_MAC) echo "$ifn $*" >> "$FAKE/cmds"; grep -qx "$3" "$dl" || echo "$3" >> "$dl"; echo OK ;;
+	DEL_MAC) echo "$ifn $*" >> "$FAKE/cmds"; grep -vx "$3" "$dl" > "$dl.n"; mv "$dl.n" "$dl"; echo OK ;;
+	*) echo FAIL ;;
+	esac
+	exit 0
+fi
 # [wifisched] a BSS's own commands (park): list_sta answers $FAKE/sta-<ifname>;
 # the others are logged "<ifname> CMD ..." and answer OK (STOP_AP: FAIL when
 # $FAKE/stopped-<ifname> says it is not beaconing, as cfg80211 answers)
@@ -449,6 +463,42 @@ rm -f "$T/now"; pk
 check "schedule_default=off, clock not synchronised: off (parked), warned" "net 2 off|park 2g bcawl3 bcawl3 2|yes" \
 	"$(cat "$G/sched")|$(grep '^park ' "$G/plan")|$(grep -q 'schedule_default' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply; rm -f "$T/run/gt-be98-wifi/parked"; WIFI_SCHED=/nonexistent
+
+# 15c. [clients] blocked clients (block=): every BSS's deny file, its path
+# under gen; a changed list changes no BSS (no REMOVE/ADD) and is pushed
+# live (DENY_ACL), the steer daemon's own entries left alone
+dn() { : > "$T/cmds"; ( deny_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/cmds" | tr '\n' '|'); }
+B1=02:00:5e:00:53:01 B2=02:00:5e:00:53:02 SH9=02:00:5e:00:53:99
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B1; net 2 b sae password2 2g 2; } > "$T/nets"
+rm -f "$T/slots" "$T"/denyl-*; apply
+check "block: started; deny_mac_file names gen (not gen.new); the file" "0 $G/deny-bcawl3 $B1 $G/deny-bcawl3-1" \
+	"$rc $(sed -n 's/^deny_mac_file=//p' "$G/hostapd-bcawl3.conf" | head -n1) $(cat "$G/deny-bcawl3") $(sed -n 's/^deny_mac_file=//p' "$G/bss-bcawl3-1.conf")"
+dn
+check "block: pushed live on network 1's BSSes only" "bcawl0 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|" \
+	"$(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+dn
+check "block: again: nothing to push" "" "$dcmds"
+echo $SH9 >> "$T/denyl-bcawl3"	# a band hold of the steer daemon
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B2; net 2 b sae password2 2g 2; } > "$T/nets"
+apply
+check "block: another list: no BSS removed or added" "0 -" "$rc -$cmds"
+dn
+check "block: the new one added, the old one removed, the steer hold kept" "bcawl3 DENY_ACL ADD_MAC $B2|bcawl3 DENY_ACL DEL_MAC $B1|$(LC_ALL=C; printf '%s\n' $SH9 $B2 | sort | tr '\n' ' ')" \
+	"$(echo "$dcmds" | tr '|' '\n' | grep '^bcawl3' | tr '\n' '|')$(LC_ALL=C sort "$T/denyl-bcawl3" | tr '\n' ' ')"
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b sae password2 2g 2; } > "$T/nets"; apply; dn
+check "block: none left: removed live, the steer hold still kept" "0 - $SH9" "$rc -$(echo "$cmds" | grep -c 'ADD\|REMOVE' | sed 's/^0$//') $(cat "$T/denyl-bcawl3")"
+check "block: the record of what was pushed follows (empty)" "0" "$(wc -c < "$T/run/gt-be98-wifi/deny/bcawl3" | tr -d ' ')"
+# the usual case, nobody blocked: hostapd is not even asked
+rm -f "$T/denyshow"; dn; check "block: nobody blocked: no command, no question" " no" "$dcmds $([ -e "$T/denyshow" ] && echo yes || echo no)"
+# hostapd refuses the change: said, and tried again at the next apply
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B1; } > "$T/nets"; apply; touch "$T/denyfail"; : > "$T/out"; dn; rm -f "$T/denyfail"
+check "block: refused by hostapd: said, the record not moved" "1 0" "$(grep -c 'BSS bcawl3: hostapd refused 1 change' "$T/out") $(wc -c < "$T/run/gt-be98-wifi/deny/bcawl3" | tr -d ' ')"
+dn; check "block: ... and pushed at the next apply" 1 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^bcawl3 DENY_ACL ADD_MAC $B1$")"
+# a radio put back on its last good config: hostapd has that config's (older) list
+: > "$T/denyl-bcawl3"; dn
+check "block: a BSS that came back with an older list gets the block again" "bcawl3 DENY_ACL ADD_MAC $B1|" "$dcmds"
+: > "$T/nets"; apply; dn; rm -f "$T"/denyl-*
+check "block: no plan BSS: the records go" "" "$(ls "$T/run/gt-be98-wifi/deny" 2>/dev/null)"
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon
 # is created and tuned; back to AP: the monitor goes first, then the radio
@@ -1172,6 +1222,15 @@ check "MLO start: the radios added MAP first (6g), then 2g, then 5gh, then 5gl; 
 check "MLO start: the MLD state recorded" "yes yes" "$([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld.applied" ] && echo yes || echo no)"
 : > "$T/daemon"; apply
 check "MLO unchanged: no command, no restart" "|" "$(printf '%s' "$cmds" | tr '\n' ' ')|$(cat "$T/daemon")"
+# a blocked client on it: one list per link, each pushed to its own socket (hostapd refuses it there: no MAC ACL offload for an AP MLD)
+mkdir -p "$T/run/hostapd"; : > "$T/run/hostapd/mld0_link0"; : > "$T/run/hostapd/mld0_link1"
+{ mlo_nets; echo block=$B1; } > "$T/nets"; apply; c0=$cmds; dn
+check "MLO block: no BSS changed; pushed on both links and on the two plain BSSes" \
+	"- bcawl0 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|mld0_link0 DENY_ACL ADD_MAC $B1|mld0_link1 DENY_ACL ADD_MAC $B1|" \
+	"-$c0 $(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+mlo_nets > "$T/nets"; apply; dn
+check "MLO unblock: taken off both links" 2 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^mld0_link[01] DENY_ACL DEL_MAC $B1$")"
+rm -f "$T"/denyl-* "$T/run/hostapd/mld0_link0" "$T/run/hostapd/mld0_link1"
 # a link radio's change (6 GHz channel): the whole hostapd, the old one awaited, mld0 made again, the MAP first
 : > "$T/daemon"; : > "$T/iwlog"; mlo_nets 53 > "$T/nets"; apply
 check "MLO 6 GHz change: rc" 0 $rc

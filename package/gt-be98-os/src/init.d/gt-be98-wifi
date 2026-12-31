@@ -1169,7 +1169,7 @@ cand_save() {
 		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
 	done
 	# shellcheck disable=SC2013 # generated paths: no whitespace
-	for f in $(sed -n 's/^accept_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	for f in $(sed -n 's/^\(accept\|deny\)_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
 	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
 	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
 	f=$(band_of "$d"); echo "$f" > "$t/band"
@@ -1630,10 +1630,11 @@ gen_networks() {
 	mv "$STATE/gen.new" "$STATE/gen"
 	# the generator wrote the configs under gen.new: point the plan at gen
 	sed -i "s#$STATE/gen.new/#$STATE/gen/#g" "$STATE/gen/plan"
-	# the backhaul BSS's leaf list (accept_mac_file=) names a file of gen too
+	# the backhaul BSS's leaf list (accept_mac_file=) and every BSS's
+	# blocked clients (deny_mac_file=) name a file of gen too
 	for t in "$STATE"/gen/hostapd-*.conf "$STATE"/gen/bss-*.conf; do
-		[ -f "$t" ] && grep -q "^accept_mac_file=$STATE/gen.new/" "$t" &&
-			sed -i "s#^accept_mac_file=$STATE/gen.new/#accept_mac_file=$STATE/gen/#" "$t"
+		[ -f "$t" ] && grep -q "^\(accept\|deny\)_mac_file=$STATE/gen.new/" "$t" &&
+			sed -i "s#^\(accept\|deny\)_mac_file=$STATE/gen.new/#\1_mac_file=$STATE/gen/#" "$t"
 	done
 	[ "${1:-}" = again ] && return 0
 	while read -r t a b c d; do
@@ -2520,6 +2521,59 @@ hap_bss() {
 	hostapd_cli -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -i "$i" "$@" 2>&1
 }
 
+# [clients] the blocked clients (block= of the list): the generator writes
+# every BSS's list to $STATE/gen/deny-<ifname> (deny_mac_file=, read by
+# hostapd whenever it starts or reloads the BSS; the BSS config itself does
+# not change with it). A list that changed while the BSS runs is pushed
+# live: DENY_ACL ADD_MAC (hostapd disconnects a blocked station that is
+# associated; then the firmware refuses its probes and association, open-wifi's
+# MAC ACL offload, or, on a multi-link network, hostapd its login) and DEL_MAC
+# for what this service pushed before and the list no longer holds. Entries it
+# never pushed (the steer daemon's band holds) are left alone.
+# $STATE/deny/<ifname>: what hostapd holds of this service.
+deny_apply() {
+	local plan="$STATE/gen/plan" ctrl="${HOSTAPD_CTRL:-$RUNDIR/hostapd}" live i f s k n bad
+	[ -f "$plan" ] || return 0
+	live=$(hap_live)
+	mkdir -p "$STATE/deny"
+	for i in $(awk '$1 == "bss" && !x[$3]++ { print $3 }' "$plan"); do
+		f="$STATE/gen/deny-$i"
+		[ -f "$f" ] && in_list "$live" "$i" || { rm -f "$STATE/deny/$i"; continue; }
+		# nobody blocked, now or before: the usual case costs no command. Else hostapd is asked each time: a
+		# radio put back on its last good config has that config's list
+		[ -s "$f" ] || [ -s "$STATE/deny/$i" ] || { : > "$STATE/deny/$i"; continue; }
+		# a multi-link device: one list per link, each behind its own socket
+		k=
+		for s in "$ctrl/${i}_link"*; do [ -e "$s" ] && k="$k ${s##*/}"; done
+		n=0 bad=0
+		for s in ${k:-$i}; do deny_push "$s" "$f" "$STATE/deny/$i"; done
+		[ "$n" = 0 ] || slog "clients: BSS $i blocked-client list updated live ($n change(s))"
+		# not all taken: the record stays as it was, the next apply looks again
+		if [ "$bad" = 0 ]; then cp "$f" "$STATE/deny/$i"
+		else ewarn "BSS $i: hostapd refused $bad change(s) of the blocked-client list"; fi
+	done
+	for f in "$STATE"/deny/*; do
+		[ -f "$f" ] || continue
+		awk -v i="${f##*/}" '$1 == "bss" && $3 == i { x = 1 } END { exit !x }' "$plan" || rm -f "$f"
+	done
+	return 0
+}
+
+# deny_push SOCKET WANTED PUSHED: bring one deny list from PUSHED to WANTED; counts in n and bad
+deny_push() {
+	local m shown
+	shown=" $(hap_bss "$1" raw DENY_ACL SHOW | awk '{ print tolower($1) }' | tr '\n' ' ') "
+	while read -r m; do
+		[ -n "$m" ] && ! in_list "$shown" "$m" || continue
+		if [ "$(hap_bss "$1" raw DENY_ACL ADD_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done < "$2"
+	[ -f "$3" ] || return 0
+	while read -r m; do
+		[ -n "$m" ] && ! grep -qxF "$m" "$2" && in_list "$shown" "$m" || continue
+		if [ "$(hap_bss "$1" raw DENY_ACL DEL_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done < "$3"
+}
+
 # [wifisched] THE PARKED ANCHORS (plan: park <band> <dev> <ifname> <id>): a
 # network scheduled off that is its radio's first BSS while another network
 # of the radio runs. Its BSS stops ALONE: every station deauthenticated
@@ -2800,10 +2854,12 @@ start() {
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
 	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
+	rm -rf "${STATE:?}/deny"	# nor of an earlier blocked-client push
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
 	missing_record
 	park_apply
+	deny_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
 		# run stop, so nothing of it may stay running
@@ -2891,6 +2947,7 @@ reload() {
 	rc=$?
 	missing_record
 	park_apply
+	deny_apply
 	sched_start
 	reprobe_start
 	steer_apply	# a kv network added or gone
