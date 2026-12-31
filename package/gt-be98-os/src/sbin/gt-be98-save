@@ -62,7 +62,9 @@ if [ "${1:-}" = --local ]; then
 	loc=1
 	umask 077
 	mkdir -p "$D"
-	chmod 0700 "$D"
+	# only when it is not so already: a chmod to the same mode is a write too,
+	# and an unchanged state must leave the flash alone
+	[ "$(stat -c %a "$D")" = 700 ] || chmod 0700 "$D"
 	# one save at a time (autosave, the web UI, the first boot's host keys, the stop)
 	exec 9>"${GT_BE98_RUN:-/run}/gt-be98-save.lock"
 	flock -w 60 9 || fail "another save holds the lock for more than 60 s"

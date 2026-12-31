@@ -111,6 +111,9 @@ put etc/hostapd/networks.conf twice; save
 is "one save writes one archive: the previous one is only renamed" "$(ls -i "$J/state.tgz.prev" | cut -d' ' -f1) $(tar -xzOf "$J/state.tgz.prev" etc/hostapd/networks.conf)" "$a once"
 is "and nothing else is left" "$(ls "$J" | tr '\n' ' ')" "state.digest state.tgz state.tgz.prev state.tgz.sha256 "
 is "nothing changed: nothing written" "$(ls -i "$J/state.tgz"; save --if-changed)" "$(ls -i "$J/state.tgz")"
+c=$(stat -c %z "$J"); sleep 0.1; save --if-changed
+is "nothing changed: not even the directory's inode (every write of it reaches the flash)" "$(stat -c %z "$J")" "$c"
+chmod 755 "$J"; save --if-changed; is "a directory others could read is closed again" "$(stat -c %a "$J")" 700
 
 # 3. power cuts: the last save is damaged, or its sum is the old one's
 put etc/hostapd/networks.conf first; save
