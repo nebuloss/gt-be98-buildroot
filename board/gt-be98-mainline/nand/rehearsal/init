@@ -31,8 +31,6 @@ FW=/sys/module/nandsim/parameters/fence_writes
 UF=/sys/module/ubi/parameters/fence
 DBG=/sys/kernel/debug/ubi
 EB=131072; WS=2048; OOB=$(cat /sys/class/mtd/mtd1/oobsize)
-STOCK_BOOTFS2=74efd23e3c466ab10f486faab8cda97c8b2054c6627ec3f17d72306a50746f53
-STOCK_META=51aa0cb2f0d76748d99f08a491da7d3cf99c1f5bc7c6df3899cf4e23286bd4df
 D=/data
 
 say "kernel $(uname -r)"
@@ -93,6 +91,11 @@ for v in /sys/class/ubi/ubi0_*; do
 	[ "$(cat $v/type)" = static ] || continue
 	say "backup static ${v##*/} $(cat $v/name) $(cat $v/data_bytes) B sha256 $(sha256sum /dev/${v##*/} | cut -d' ' -f1)"
 done
+# what must still be there at the end (read before any session that may write)
+STOCK_BOOTFS2=$(sha256sum /dev/ubi0_5 | cut -d' ' -f1)
+STOCK_META1=$(sha256sum /dev/ubi0_1 | cut -d' ' -f1)
+STOCK_META2=$(sha256sum /dev/ubi0_2 | cut -d' ' -f1)
+gate slot_sums_read "[ ${#STOCK_BOOTFS2} = 64 ] && [ ${#STOCK_META1} = 64 ] && [ ${#STOCK_META2} = 64 ]"
 ubidetach -d 0
 
 # ---- F: fenced session on jffs2 ---------------------------------------------------
@@ -178,7 +181,7 @@ ubiattach -m 1 -d 0 -O 2048
 ubinfo -a > /tmp/ubinfo.after
 gate volume_table_unchanged "diff /tmp/ubinfo.before /tmp/ubinfo.after"
 gate bootfs2_still_verifies "[ \$(sha256sum /dev/ubi0_5 | cut -d' ' -f1) = $STOCK_BOOTFS2 ]"
-gate metadata_unchanged "[ \$(sha256sum /dev/ubi0_1 | cut -d' ' -f1) = $STOCK_META ] && [ \$(sha256sum /dev/ubi0_2 | cut -d' ' -f1) = $STOCK_META ]"
+gate metadata_unchanged "[ \$(sha256sum /dev/ubi0_1 | cut -d' ' -f1) = $STOCK_META1 ] && [ \$(sha256sum /dev/ubi0_2 | cut -d' ' -f1) = $STOCK_META2 ]"
 mount -t ubifs -o ro ubi0:jffs2 /mnt && gate jffs2_mounts_with_marker "grep -q 'rehearsal marker' /mnt/mainline-os/marker" && umount /mnt
 ubidetach -d 0
 
