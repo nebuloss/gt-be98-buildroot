@@ -1605,8 +1605,13 @@ gen_networks() {
 	bench_sta_mlo 2>/dev/null && sm=-W
 	# the AP MLD addresses of this module load (MLO-STALE-MLD-DELETE-TRAP)
 	[ -f "$STATE/mld.load" ] && mz=$(tr '\n' ' ' < "$STATE/mld.load") && mz=${mz% }
+	# 802.11r on WPA3 (ft=1, FT-SAE): the key the bands hand login keys on under, one per boot
+	if [ ! -s "$STATE/ft.key" ] && grep -q '^[[:space:]]*ft=1' "$n"; then
+		mkdir -p "$STATE"
+		( umask 077; od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' > "$STATE/ft.key"; echo >> "$STATE/ft.key" )
+	fi
 	# shellcheck disable=SC2086 # $cc: an option or nothing
-	"$WIFI_GEN" -n "$n" -o "$STATE/gen.new" -s "${WIFI_SLOTS:-/etc/hostapd/wifi-slots}" -m "$macs" \
+	"$WIFI_GEN" -n "$n" -o "$STATE/gen.new" -k "$STATE/ft.key" -s "${WIFI_SLOTS:-/etc/hostapd/wifi-slots}" -m "$macs" \
 		-C "$MAX_BSS" -x "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -R "${WIFI_RNR:-1}" \
 		-K "${WIFI_ANCHOR_KEEP_BSSID:-1}" ${WIFI_RADIO_DEVS:+-d "$WIFI_RADIO_DEVS"} \
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \

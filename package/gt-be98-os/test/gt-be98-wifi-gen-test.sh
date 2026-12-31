@@ -1097,29 +1097,48 @@ rm -f "$T/slots"; GT_BE98_KV=1 gen "$T/kv" -S; check "KV=1 -S: the same" "0 1@bc
 { net 1 a sae password1 2g 1; printf 'kv=2\n'; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
 check "kv=2: refused, said why" "1 yes" "$? $(grep -q 'network 1: kv=2 refused' "$T/err" && echo yes || echo no)"
 check "KV=x: refused" "1" "$(GT_BE98_KV=x $SH "$G" -n "$T/kv" -o "$T/o" -s "$T/slots" -m "$M" > /dev/null 2>&1; echo $?)"
-# ---- 10b8. 802.11r (network ft=1, lane fastroam): FT-PSK beside WPA-PSK on
-# psk2 / psk2sae (not on the 6 GHz SAE BSS), mobility domain from the SSID,
-# over the air, local PMK-R1; refused on sae / Enterprise / MLO ----
+# ---- 10b8. 802.11r (network ft=1): FT-PSK beside WPA-PSK, FT-SAE beside SAE (with the key of -k), mobility
+# domain from the SSID, over the air; refused on sae-ext / sae_pk / owe / Enterprise / MLO ----
 { net 1 a psk2 password1 "2g 5gl" 1; printf 'ft=1\n'; net 2 b psk2sae password2 "2g 6g" 2; printf 'ft=1\n'; net 3 c psk2 password3 2g 3; } > "$T/ft"
-check "-F: feature ft 0 (the default) | 1 with FT=1" "feature ft 0|feature ft 1" \
-	"$($SH "$G" -F | grep '^feature ft ')|$(GT_BE98_FT=1 $SH "$G" -F | grep '^feature ft ')"
-rm -f "$T/slots"; gen "$T/ft"
+K=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; echo $K > "$T/ftkey"
+check "-F: feature ft and ft_sae 1 (the default) | 0 with FT=0" "feature ft 1 feature ft_sae 1 |feature ft 0 feature ft_sae 0 " \
+	"$($SH "$G" -F | grep '^feature ft' | tr '\n' ' ')|$(GT_BE98_FT=0 $SH "$G" -F | grep '^feature ft' | tr '\n' ' ')"
+rm -f "$T/slots"; GT_BE98_FT=0 gen "$T/ft" -k "$T/ftkey"
 check "FT=0: ft=1 accepted, dropped, one warning per network, no FT line" "0 2 0" \
-	"$? $(grep -c 'ft=1 ignored: 802.11r' "$T/err") $(cat "$T"/o/sec-* | grep -cE '^(mobility_domain|ft_)')"
-rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/ft"; check "FT=1 ft=1: accepted" 0 $?
-check "ft=1 psk2: FT-PSK beside WPA-PSK, MDID, over the air, local, R0KH-ID = the interface" "yes yes yes yes yes" \
-	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK FT-PSK') $(grep -qE '^mobility_domain=[0-9a-f]{4}$' "$T/o/sec-bcawl3" && echo yes || echo no) $(has bcawl3 ft_over_ds=0) $(has bcawl3 ft_psk_generate_local=1) $(has bcawl3 nas_identifier=bcawl3)"
-check "ft=1: one mobility domain per network, on every radio of it" "1" \
-	"$(grep -h '^mobility_domain=' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0" | sort -u | wc -l | tr -d ' ')"
-check "ft=1 psk2sae: FT-PSK on 2.4 GHz, none on the 6 GHz SAE BSS" "yes no" \
-	"$(has bcawl3-1 'wpa_key_mgmt=WPA-PSK FT-PSK SAE') $(grep -q '^mobility_domain=' "$T/o/sec-bcawl2" && echo yes || echo no)"
+	"$? $(grep -c 'ft=1 ignored: 802.11r' "$T/err") $(cat "$T"/o/sec-* | grep -cE '^(mobility_domain|ft_|r[01]kh|wpa_key_mgmt=.*FT)')"
+rm -f "$T/slots"; gen "$T/ft" -k "$T/ftkey"; check "ft=1: accepted, no warning" "0 0" "$? $(grep -c 'ft=1' "$T/err")"
+check "ft=1 psk2: FT-PSK beside WPA-PSK, MDID, over the air, local, R0KH-ID = the interface, no key holder" "yes yes yes yes yes 0" \
+	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK FT-PSK') $(grep -qE '^mobility_domain=[0-9a-f]{4}$' "$T/o/sec-bcawl3" && echo yes || echo no) $(has bcawl3 ft_over_ds=0) $(has bcawl3 ft_psk_generate_local=1) $(has bcawl3 nas_identifier=bcawl3) $(grep -c '^r[01]kh=' "$T/o/sec-bcawl3")"
+check "ft=1: one mobility domain per network, on every radio of it" "1 1" \
+	"$(grep -h '^mobility_domain=' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0" | sort -u | wc -l | tr -d ' ') $(grep -h '^mobility_domain=' "$T/o/sec-bcawl3-1" "$T/o/sec-bcawl2" | sort -u | wc -l | tr -d ' ')"
+check "ft=1 psk2sae: FT-PSK and FT-SAE on 2.4 GHz, FT-SAE alone on the 6 GHz SAE BSS" "yes yes" \
+	"$(has bcawl3-1 'wpa_key_mgmt=WPA-PSK FT-PSK SAE FT-SAE') $(has bcawl2 'wpa_key_mgmt=SAE FT-SAE')"
+check "ft=1 FT-SAE: both key holders with the key of -k, on both BSSs; local PMK-R1 only where there is a passphrase AKM" "2 2 yes no" \
+	"$(grep -cxE "r0kh=ff:ff:ff:ff:ff:ff \\* $K|r1kh=00:00:00:00:00:00 00:00:00:00:00:00 $K" "$T/o/sec-bcawl3-1") $(grep -cxE "r0kh=ff:ff:ff:ff:ff:ff \\* $K|r1kh=00:00:00:00:00:00 00:00:00:00:00:00 $K" "$T/o/sec-bcawl2") $(has bcawl3-1 ft_psk_generate_local=1) $(has bcawl2 ft_psk_generate_local=1)"
 check "ft=1: sae_require_mfp=1 on the psk2sae BSS, none on the two WPA2 networks (FT or not)" "1 - -" "$(mfpl bcawl3-1 bcawl3 bcawl3-2)"
-check "ft=0 (network 3): no FT line" "" "$(grep -hE '^(mobility_domain|ft_|nas_identifier)' "$T/o/sec-bcawl3-2")"
+check "ft=0 (network 3): no FT line" "" "$(grep -hE '^(mobility_domain|ft_|nas_identifier|r[01]kh)|FT' "$T/o/sec-bcawl3-2")"
 check "ft=1: the MDID is the SSID's (networks a and b differ)" "2" "$(grep -h '^mobility_domain=' "$T"/o/sec-* | sort -u | wc -l | tr -d ' ')"
 conf_ok "ft"
-{ net 1 a sae password1 2g 1; printf 'ft=1\n'; } > "$T/fts"
-rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/fts"
-check "ft=1 on sae: refused, naming FT-PSK" "1" "$(grep -c 'network 1: ft=1 (802.11r) needs security=psk2 or psk2sae' "$T/err")"
+cp "$T/o/plan" "$T/ftplan"; gen "$T/ft" -k "$T/ftkey"; check "ft=1: the same key, the same plan (no BSS is made again)" "" "$(diff "$T/ftplan" "$T/o/plan")"
+# without a usable key: FT-PSK stays, FT-SAE is left out, said once per network that has an SAE half
+for k in "" "$T/none" "$T/badkey"; do
+	echo "$K x" > "$T/badkey"; rm -f "$T/slots"; gen "$T/ft" ${k:+-k "$k"}
+	check "ft=1, no usable key (-k ${k##*/}): no FT-SAE, FT-PSK stays, one warning" "0 1 yes yes yes 0" \
+		"$? $(grep -c 'ft=1: no key' "$T/err") $(has bcawl3 'wpa_key_mgmt=WPA-PSK FT-PSK') $(has bcawl3-1 'wpa_key_mgmt=WPA-PSK FT-PSK SAE') $(has bcawl2 'wpa_key_mgmt=SAE') $(cat "$T"/o/sec-* | grep -cE '^r[01]kh=|FT-SAE')"
+	check "... and no FT line on the SAE-only BSS" 0 "$(grep -cE '^(mobility_domain|ft_|nas_identifier)' "$T/o/sec-bcawl2")"
+	conf_ok "ft without a key"
+done
+{ net 1 a sae password1 "2g 5gh 6g" 1; printf 'ft=1\nocv=1\n'; } > "$T/fts"
+rm -f "$T/slots"; gen "$T/fts" -k "$T/ftkey"
+check "ft=1 on sae: FT-SAE on its three bands, PMF required, OCV said" "0 3 3 1" \
+	"$? $(cat "$T"/o/sec-* | grep -cx 'wpa_key_mgmt=SAE FT-SAE') $(cat "$T"/o/sec-* | grep -cx 'ieee80211w=2') $(grep -c 'ft=1 with ocv=1' "$T/err")"
+conf_ok "ft on sae"
+for x in "sae-ext password1" "sae-ext-only password1" "owe -" "open -"; do
+	{ net 1 a ${x% *} "${x#* }" 6g 1; printf 'ft=1\n'; } | sed '/passphrase=-$/d' > "$T/ftx"; rm -f "$T/slots"; gen "$T/ftx" -k "$T/ftkey"
+	check "ft=1 on ${x% *}: refused, naming the securities" "1" "$(grep -c 'network 1: ft=1 (802.11r) needs security=psk2, psk2sae or sae' "$T/err")"
+done
+{ net 1 a sae password1 2g 1; printf 'ft=1\nsae_pk=00112233445566778899aabbccddeeff:AAAA\n'; } > "$T/ftx"; rm -f "$T/slots"; gen "$T/ftx" -k "$T/ftkey"
+check "ft=1 with sae_pk=: refused" "1" "$(grep -c 'network 1: ft=1 (802.11r) and sae_pk= exclude each other' "$T/err")"
 # steer=1 (gt-be98-wifi-steer): only with kv=1; the BSS sections do not
 # change: the plan's kv line, and hostapd's station tracking on its radios
 check "-F: feature steer follows KV (0 | 1)" "feature steer 0|feature steer 1" \
