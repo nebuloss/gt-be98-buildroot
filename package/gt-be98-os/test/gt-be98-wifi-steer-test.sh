@@ -50,7 +50,9 @@ case "$1" in
 SHOW_NEIGHBOR) cat "$FAKE/hap/$ifn.own" "$db" ;;
 SET_NEIGHBOR) grep -v "^$2 " "$db" > "$db.n"; shift; echo "$*" >> "$db.n"; mv "$db.n" "$db"; echo OK ;;
 REMOVE_NEIGHBOR) if grep -q "^$2 " "$db"; then grep -v "^$2 " "$db" > "$db.n"; mv "$db.n" "$db"; echo OK; else echo FAIL; fi ;;
-STA) if grep -qx "$2" "$FAKE/hap/$ifn.not" 2>/dev/null; then echo FAIL; elif [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
+STA) if grep -qx "$2" "$FAKE/hap/$ifn.not" 2>/dev/null; then echo FAIL
+	elif [ -f "$FAKE/hap/$ifn.$2" ]; then read -r f t < "$FAKE/hap/$ifn.$2"; echo "$2"; echo "flags=$f"; echo ext_capab=000008; echo AKMSuiteSelector=00-0f-ac-8; [ -z "$t" ] || echo "connected_time=$t"
+	elif [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
 	echo "ext_capab=$(cat "$FAKE/hap/sta.$2")"; cat "$FAKE/hap/sta.$2.x" 2>/dev/null; else echo FAIL; fi ;;
 STA) ;;
 STA-FIRST|STA-NEXT) l=$FAKE/hap/$ifn.stas; [ -f "$l" ] || exit 0
@@ -455,6 +457,11 @@ check "move: the network has no 5gh BSS" "ERR no-target 1" "$(mv_rc $MV 5gh)"
 check "move: a station not associated" "ERR not-associated 1" "$(mv_rc 00:00:5e:00:53:6f 5gl)"
 check "move: bad arguments: exit 2" "ERR usage 2|ERR usage 2" "$(mv_rc $MV 7g)|$(mv_rc nomac 5gl)"
 check "move control: no request for the refused moves" "0" "$(grep -c BSS_TM_REQ "$T/cmds")"
+# a BSS it left keeps an entry for a while (2.4 GHz is asked first): the live one counts
+two() { : > "$T/cmds"; echo "$1" > "$T/hap/$A2.$MV"; echo "$2" > "$T/hap/$A5.$MV"; $SH "$S" move $MV 6g > /dev/null; grep BSS_TM_REQ "$T/cmds" | cut -d'|' -f2 | cut -d' ' -f1; rm -f "$T/hap/$A2.$MV" "$T/hap/$A5.$MV"; }
+check "move: two entries: the one it logged in to last" "$A5" "$(two '[AUTH][ASSOC][AUTHORIZED][MFP] 900' '[AUTH][ASSOC][AUTHORIZED][MFP] 40')"
+check "move: two entries: an authorized one before one that is not" "$A5" "$(two '[AUTH][MFP] 10' '[AUTH][ASSOC][AUTHORIZED][MFP] 4000')"
+check "move: two entries: the first one when it is the live one" "$A2" "$(two '[AUTH][ASSOC][AUTHORIZED][MFP] 40' '[AUTH][ASSOC][AUTHORIZED][MFP] 900')"
 rm -f "$T"/hap/sta.$MV* "$T"/hap/sta.$MP* "$T"/hap/sta.$MN*
 
 # ---- 3. a BSS leaves the network: its entries are removed from the siblings ----

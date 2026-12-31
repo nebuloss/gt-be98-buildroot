@@ -906,6 +906,18 @@ cmd_run() {
 	done
 }
 
+# station $2's entry on BSS $1 (hostapd STA answers with its MAC first): the
+# smaller, the more likely it is there now: the seconds since its login, behind
+# every authorized one when it is not. No output, 1: no entry. (Not the idle
+# time: the driver does not fill it by default.)
+sta_rank() {
+	hap "$1" STA "$2" | awk -v m="$2" '
+		NR == 1 { if (tolower($0) != m) exit; ok = 1; t = 99999999 }
+		/^flags=/ && /\[AUTHORIZED\]/ { a = 1 }
+		/^connected_time=[0-9]+$/ { t = substr($0, 16) + 0 }
+		END { if (!ok) exit 1; printf "%d\n", t + (a ? 0 : 100000000) }'
+}
+
 # move MAC BAND (header): one BTM request now, to the network's BSS on BAND.
 # A private state dir: the daemon's own records are not touched.
 cmd_move() {
@@ -919,9 +931,13 @@ cmd_move() {
 	# shellcheck disable=SC2064 # SD now
 	trap "rm -rf '$SD'" EXIT
 	kv_bsses > "$SD/bsses"
-	# the BSS the station is on (hostapd STA answers with its MAC first)
+	# the BSS the station is on. A BSS it left can hold it a while longer
+	# (it roamed, a login failed): an authorized entry comes first, then
+	# the one it logged in to last
 	while read -r net st b ifn bssid; do
-		[ "$(hap "$ifn" STA "$mac" | head -n1 | tr 'A-F' 'a-f')" = "$mac" ] && { from=$ifn fnet=$net; break; }
+		why=$(sta_rank "$ifn" "$mac") || continue
+		[ "$from" = - ] || [ "$why" -lt "$c" ] || continue
+		from=$ifn fnet=$net c=$why
 	done < "$SD/bsses"
 	if [ "$from" = - ]; then
 		# associated to a BSS of a network without kv (not in the kv list)?

@@ -90,19 +90,19 @@ for v in 499 2500001 020000 20m -1; do check "check: $v refused" refused "$(ck "
 
 fresh; wan start 2>/dev/null
 check "no limit: not one tc command" "" "$(grep '^tc ' "$FAKE/log")"
-check "  status: the OS can, none in force" "shape=1 shape_up=0 shape_max=0 shape_err=" "$(st)"
+check "  status: the OS can, none in force" "shape=1 shape_up=0 shape_max=2390000 shape_err=" "$(st)"
 check "  and it asks no tc" "" "$(grep '^tc ' "$FAKE/log")"
-mv "$T/mod" "$T/mod.no"; check "  a kernel without CAKE: shape=0" "shape=0 shape_up=0 shape_max=0 shape_err=" "$(st)"
-mkdir -p "$T/sysmod/sch_cake"; check "  built in or loaded: shape=1" "shape=1 shape_up=0 shape_max=0 shape_err=" "$(st)"
+mv "$T/mod" "$T/mod.no"; check "  a kernel without CAKE: shape=0" "shape=0 shape_up=0 shape_max=2390000 shape_err=" "$(st)"
+mkdir -p "$T/sysmod/sch_cake"; check "  built in or loaded: shape=1" "shape=1 shape_up=0 shape_max=2390000 shape_err=" "$(st)"
 rmdir "$T/sysmod/sch_cake"; mv "$T/mod.no" "$T/mod"
 
 fresh; conf WAN_SHAPE_UP=20000; wan start 2>/dev/null
 check "DHCP on the untagged port: the limit, tagged frames past it" "$(put_on rnr0 20000 2500 split-gso)" "$(tcs)"
 check "  nothing else is touched" "" "$(grep -E '^(ip|nft|sysctl|pppd|dhcpcd) ' "$FAKE/log")"
 check "  dhcpcd keeps the image's own config" yes "$(cmp -s "$(wan dhcpcd-conf)" "$SRC/etc/dhcpcd.conf" && echo yes)"
-: > "$FAKE/log"; check "  status: in force" "shape=1 shape_up=20000 shape_max=0 shape_err=" "$(st)"
+: > "$FAKE/log"; check "  status: in force" "shape=1 shape_up=20000 shape_max=2390000 shape_err=" "$(st)"
 check "  with one tc" 1 "$(grep -c '^tc ' "$FAKE/log")"
-rm "$FAKE/q-rnr0"; check "  status: somebody took it away" "shape=1 shape_up=0 shape_max=0 shape_err=the limit is no longer on rnr0" "$(st)"
+rm "$FAKE/q-rnr0"; check "  status: somebody took it away" "shape=1 shape_up=0 shape_max=2390000 shape_err=the limit is no longer on rnr0" "$(st)"
 echo "qdisc htb 1: root" > "$FAKE/q-rnr0"; : > "$FAKE/log"; wan stop 2>/dev/null
 check "stop: taken off" "tc qdisc del dev rnr0 root|no" "$(did)|$(there "$T/run/shape")"
 wan stop 2>/dev/null; check "  a second stop leaves the port alone" "" "$(did)"
@@ -114,18 +114,18 @@ fresh; conf WAN_VLAN=835 WAN_SHAPE_UP=20000; wan start 2>/dev/null; check "a WAN
 
 fresh; ppp pw1 20000; wan start 2>/dev/null
 check "PPPoE: nothing before the session" "" "$(did)"
-check "  status says why" "shape=1 shape_up=0 shape_max=0 shape_err=pppoe-wan is not up" "$(st)"
+check "  status says why" "shape=1 shape_up=0 shape_max=2390000 shape_err=pppoe-wan is not up" "$(st)"
 session
 check "  the session is up: the limit, with what goes around a packet" "$(put_on pppoe-wan 20000 2500 split-gso 'overhead 26')" "$(did)"
 rmdir "$T/net/pppoe-wan"; rm "$FAKE/q-pppoe-wan"; wan hook ip-down pppoe-wan 2>/dev/null
-check "  the session is down: no limit in force" "shape=1 shape_up=0 shape_max=0 shape_err=pppoe-wan is not up" "$(st)"
+check "  the session is down: no limit in force" "shape=1 shape_up=0 shape_max=2390000 shape_err=pppoe-wan is not up" "$(st)"
 session
 check "  the next session has it again" "$(put_on pppoe-wan 20000 2500 split-gso 'overhead 26')" "$(did)"
 ppp pw1 30000; wan apply 2>/dev/null
 check "only the limit changed: replaced" "tc qdisc del dev pppoe-wan root
 $(put_on pppoe-wan 30000 3750 split-gso 'overhead 26')" "$(tcs)"
 check "  the session stays" "" "$(grep -E '^(ip|nft|pppd|dhcpcd) ' "$FAKE/log")"
-check "  status: the new one" "shape=1 shape_up=30000 shape_max=0 shape_err=" "$(st)"
+check "  status: the new one" "shape=1 shape_up=30000 shape_max=2390000 shape_err=" "$(st)"
 : > "$FAKE/log"; ppp pw1; wan apply 2>/dev/null
 check "  the limit taken away: off, the session stays" "tc qdisc del dev pppoe-wan root|" "$(tcs)|$(grep -E '^(ip|nft|pppd) ' "$FAKE/log")"
 : > "$FAKE/log"; wan apply 2>/dev/null; check "  control: apply without a change starts the session again" 1 "$(grep -c '^pppd ' "$FAKE/log")"
@@ -135,14 +135,14 @@ wan stop 2>/dev/null
 
 fresh; conf WAN_SHAPE_UP=20000; echo cake > "$FAKE/tcfail"; wan start 2>/dev/null; r=$?
 check "tc refuses: the WAN starts all the same, the port is as before" "0|no" "$r|$(there "$FAKE/q-rnr0")"
-check "  status says why" "shape=1 shape_up=0 shape_max=0 shape_err=Error: Specified qdisc kind is unknown." "$(st)"
-rm "$FAKE/tcfail"; : > "$FAKE/log"; conf WAN_SHAPE_UP=21000; wan apply 2>/dev/null; check "  a later one that works clears it" "shape=1 shape_up=21000 shape_max=0 shape_err=" "$(st)"
+check "  status says why" "shape=1 shape_up=0 shape_max=2390000 shape_err=Error: Specified qdisc kind is unknown." "$(st)"
+rm "$FAKE/tcfail"; : > "$FAKE/log"; conf WAN_SHAPE_UP=21000; wan apply 2>/dev/null; check "  a later one that works clears it" "shape=1 shape_up=21000 shape_max=2390000 shape_err=" "$(st)"
 fresh; conf WAN_SHAPE_UP=20000; mv "$T/mod" "$T/mod.no"; wan start 2>/dev/null
-check "a limit on a kernel without CAKE: no tc, and said" "|shape=0 shape_up=0 shape_max=0 shape_err=this system's kernel has no CAKE queue" "$(tcs)|$(st)"; mv "$T/mod.no" "$T/mod"
+check "a limit on a kernel without CAKE: no tc, and said" "|shape=0 shape_up=0 shape_max=2390000 shape_err=this system's kernel has no CAKE queue" "$(tcs)|$(st)"; mv "$T/mod.no" "$T/mod"
 
 fresh; wan start 2>/dev/null; echo WAN_SHAPE_UP=20000 > "$T/c.conf"; wan try 60 "$T/c.conf" 2>/dev/null
-check "a trial has it" "shape=1 shape_up=20000 shape_max=0 shape_err=" "$(st)"
-wan revert 2>/dev/null; check "  the way back takes it off" "shape=1 shape_up=0 shape_max=0 shape_err=|no" "$(st)|$(there "$FAKE/q-rnr0")"
+check "a trial has it" "shape=1 shape_up=20000 shape_max=2390000 shape_err=" "$(st)"
+wan revert 2>/dev/null; check "  the way back takes it off" "shape=1 shape_up=0 shape_max=2390000 shape_err=|no" "$(st)|$(there "$FAKE/q-rnr0")"
 fresh; conf WAN_SHAPE_UP=20000; wan start 2>/dev/null
 for t in sed awk grep tail head cut tr sort; do printf '#!/bin/sh\necho %s >> "$FAKE/procs"\nexec %s "$@"\n' "$t" "$(command -v "$t")" > "$T/count/$t"; done; chmod +x "$T/count/"*
 PATH="$T/count:$PATH" $SH "$W" status > /dev/null 2>&1; check "status with a limit: no sed, awk, head or tail" "" "$(sort -u "$FAKE/procs" 2>/dev/null | paste -sd' ' -)"
@@ -201,7 +201,7 @@ K
 	m=$(sed -n 2p "$T/k.out")
 	v() { echo "$m" | tr ' ' '\n' | sed -n "s/^$1=//p" | cut -d. -f1; }
 	in_() { if [ -n "$1" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo yes; else echo "no: $m $(head -n3 "$T/k.err")"; fi; }
-	check "kernel: in force" "shape=1 shape_up=20000 shape_max=0 shape_err=" "$(sed -n 1p "$T/k.out")"
+	check "kernel: in force" "shape=1 shape_up=20000 shape_max=2390000 shape_err=" "$(sed -n 1p "$T/k.out")"
 	check "kernel: a flood of 45 Mbit/s leaves with 19 to 21" yes "$(in_ "$(v kbit)" 19000 21000)"
 	check "kernel: a small packet beside it waits under 10 ms (95 of 100)" yes "$(in_ "$(v p95ms)" 0 9)"
 	check "kernel: every bundle was taken apart" yes "$(in_ "$(v big)" 60 1514)"

@@ -108,8 +108,8 @@ NFT_TABLE=gt_be98_wan
 # jumbo TX pool); the driver itself has the last word (ip link set mtu)
 MTU_MAX=10240
 # the upload limit's range (kbit/s), and the most this box carries through it
-# (0: not measured yet)
-SHAPE_MIN=500 SHAPE_MAX=2500000 SHAPE_BOX_MAX=0
+# (measured on the GT-BE98 12-31: 2390 Mbit/s at a limit of 2500; 0: unknown)
+SHAPE_MIN=500 SHAPE_MAX=2500000 SHAPE_BOX_MAX=2390000
 SHAPE=$RUN/shape
 
 log() { logger -t gt-be98-wan -- "$*" 2>/dev/null; echo "gt-be98-wan: $*" >&2; }
