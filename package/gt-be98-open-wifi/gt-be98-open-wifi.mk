@@ -161,7 +161,10 @@
 #  a management frame goes to the link the client is awake on (c901b9fd), a leave the anchor radio reports is the whole
 #  station (6d83a347); a kick carries a packet number a multi-link station accepts (bd98880b). Interface number 9, as before.
 #  Its child fd0c63a2 (600 ms of wait before the group goes down) is left out: not needed (qwf135).
-GT_BE98_OPEN_WIFI_VERSION = f62d48ec26e08c1acea2fba46353b6c12987da31
+# 2026-12-31 039ff0af (ow-wdsring-order-2026-12-30, imgint22p) = f62d48ec + the rings of a 4-address station (a repeater) are
+#  deleted before its WDS interface is taken away: sending such a station away no longer restarts the radio (d8006b69; run on
+#  the router as a module: old order 2 restarts in 2 kicks, new order 0 in 20). Interface number 9, as before.
+GT_BE98_OPEN_WIFI_VERSION = 039ff0afdbfb7cedd87257702f268e4f77e9ae32
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
