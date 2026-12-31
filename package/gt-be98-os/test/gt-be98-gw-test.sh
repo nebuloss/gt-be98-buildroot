@@ -49,7 +49,7 @@ esac
 exit 0
 X
 printf '#!/bin/sh\necho "l2 $*" >> "$FAKE/log"\n[ "$1" = list ] && cat "$FAKE/l2list"\nexit 0\n' > "$T/bin/l2"
-printf '#!/bin/sh\ncase "$1" in ifname) cat "$FAKE/wanif" ;; check) cat "$FAKE/wancheck" ;; pd6) cat "$FAKE/pd6" 2>/dev/null ;; esac\n' > "$T/bin/wan"
+printf '#!/bin/sh\ncase "$1" in ifname) cat "$FAKE/wanif" ;; check) cat "$FAKE/wancheck"; echo "IFNAME=$(cat "$FAKE/wanif")" ;; pd6) cat "$FAKE/pd6" 2>/dev/null ;; esac\n' > "$T/bin/wan"
 cat > "$T/bin/nft" <<'X'
 #!/bin/sh
 echo "nft $*" >> "$FAKE/log"
@@ -743,5 +743,17 @@ check "the service answers features (an extra command, so when stopped too)" "fe
 	"$(GT_BE98_GW="$GWT"; extra_commands=; . "$S/src/init.d/gt-be98-gw"; echo "$extra_commands|$(features)")"
 check "no routed owner writes ip_forward itself any more (gt-be98-fwd only)" "" \
 	"$(grep -ln 'ip_forward=\|net.ipv4.ip_forward' "$S/src/init.d/"* "$S/src/sbin/"* | grep -v 'gt-be98-fwd$' | tr '\n' ' ')"
+# status is read by every page of the web UI: no process for a key of a network's state (12-31: about 40
+# for each network, and the WAN tool three times); its WAN calls: check once, pd6 once
+mkdir -p "$T/count"
+for t in sed awk grep tail head cat cut tr sort; do printf '#!/bin/sh\necho %s >> "$FAKE/procs"\nexec %s "$@"\n' "$t" "$(command -v "$t")" > "$T/count/$t"; done
+chmod +x "$T/count/"*
+procs() { : > "$FAKE/procs"; PATH="$T/count:$PATH" "$@" > /dev/null 2>&1; tr '\n' ' ' < "$FAKE/procs"; }
+mkdir -p "$T/st/net"
+for i in 1 2 3; do printf 'state routed\nbridge brwifi%s\ncidr 192.168.%s.1/24\nisolate 0\nmgmt 1\nstarts 2\nrefusals 0\nwhy \nipv6 slaac\nv6 active\naddr6 2001:db8:%s::1/64\nprefix6 2001:db8:%s::/64\npid 1\n' $i $i $i $i > "$T/st/net/$i"; done
+printf '#!/bin/sh\necho "wan-$1" >> "$FAKE/procs"\ncase "$1" in check) echo IFNAME=rnr0 ;; esac\n' > "$T/count/wan"; chmod +x "$T/count/wan"
+st3() { GT_BE98_GW_STATE="$T/st" GT_BE98_WAN="$T/count/wan" ${SH:-sh} "$GWT" status; }
+check "status of three networks: the WAN tool once, nothing else" "wan-check " "$(procs st3)"
+check "  and it says all three" 3 "$(st3 | grep -c '^net [123] routed brwifi[123] 192.168.[123].1/24 isolate=0 mgmt=1 starts=2 refusals=0 why=$')"
 echo "gt-be98-gw-test: $pass ok, $fail failed"
 [ $fail -eq 0 ]

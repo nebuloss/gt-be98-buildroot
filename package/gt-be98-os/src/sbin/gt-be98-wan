@@ -79,7 +79,9 @@ dhcpcd_resolv_dir() {
 	s=${s#\"}; s=${s%\"}
 	echo "${s:-/run/dhcpcd/hook-state}/resolv.conf"
 }
-RESOLV_DIR=${DHCPCD_RESOLV_DIR:-$(dhcpcd_resolv_dir)}
+RESOLV_DIR=${DHCPCD_RESOLV_DIR:-}
+# asked for by the few commands that need it (two processes: not for check or status)
+need_resolv_dir() { [ -n "$RESOLV_DIR" ] || RESOLV_DIR=$(dhcpcd_resolv_dir); }
 RESOLV_CONF=${RESOLV_CONF:-/etc/resolv.conf}
 WIFI_L2=${GT_BE98_WIFI_L2:-/run/gt-be98-wifi/l2.conf}
 WIFI_AP=${GT_BE98_WIFI_AP:-/etc/conf.d/gt-be98-wifi-ap}
@@ -108,10 +110,26 @@ die() { echo "gt-be98-wan: $*" >&2; exit 1; }
 active_conf() { if [ -f "$TRIAL" ]; then echo "$TRIAL"; else echo "$CONF"; fi; }
 
 # ---- parsing and validation -----------------------------------------------------
-# value of KEY in FILE: the last assignment, one level of quotes removed
-val() {
-	sed -n "s/^[[:space:]]*$1=//p" "$2" 2>/dev/null | tail -n1 |
-		sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/'
+# vals FILE KEY...: the value of each KEY in FILE into the variable V_<KEY>
+# ("" = absent): the last assignment, the blanks around it and one level of
+# quotes removed. It starts NO process: the web UI's page reads run check and
+# status several times each, a load reads 16 keys, and a "sed | tail | sed"
+# for every key made that 0.5 s and more of the page's time (12-31)
+vals() {
+	local f=$1 l k v
+	shift
+	for k in "$@"; do eval "V_$k="; done
+	[ -r "$f" ] && [ ! -d "$f" ] || return 0
+	while IFS= read -r l || [ -n "$l" ]; do
+		l=${l#"${l%%[![:space:]]*}"}
+		k=${l%%=*}
+		case "$k" in "$l"|''|*[!A-Za-z0-9_]*) continue ;; esac
+		case " $* " in *" $k "*) ;; *) continue ;; esac
+		v=${l#*=}; v=${v%"${v##*[![:space:]]}"}
+		case "$v" in '"'*'"') v=${v#?}; v=${v%?} ;; esac
+		case "$v" in "'"*"'") v=${v#?}; v=${v%?} ;; esac
+		eval "V_$k=\$v"
+	done < "$f"
 }
 ipv4_ok() {
 	local IFS=. a b c d x
@@ -131,29 +149,28 @@ pppstr_ok() {
 	case "$1" in *'"'*|*\\*) return 1 ;; esac
 	return 0
 }
-lan_bridge() { local b; b=$(val LAN_BRIDGE "$LAN_CONF"); echo "${b:-br-lan}"; }
+lan_bridge() { vals "$LAN_CONF" LAN_BRIDGE; echo "${V_LAN_BRIDGE:-br-lan}"; }
 # the Wi-Fi trunk VLANs gt-be98-wifi bridges (netguard's reading of them)
 wifi_trunk_vlans() {
-	local f=/dev/null t
+	local f=/dev/null x
 	[ -f "$WIFI_AP" ] && f=$WIFI_AP
 	[ -f "$WIFI_L2" ] && f=$WIFI_L2
-	t=$(val WIFI_TRUNK "$f"); TRUNK=${t:-rnr0}
-	TRUNK_VLANS=$(val WIFI_VLANS "$f" | tr ' ' '\n' | sed -n 's/^[^:]*://p' | tr '\n' ' ')
+	vals "$f" WIFI_TRUNK WIFI_VLANS
+	TRUNK=${V_WIFI_TRUNK:-rnr0} TRUNK_VLANS=
+	set -f
+	for x in $V_WIFI_VLANS; do case "$x" in *:*) TRUNK_VLANS="$TRUNK_VLANS${x#*:} " ;; esac; done
+	set +f
 }
 
 # load FILE into W_* (defaults for a missing file or key); 1 + reason if invalid
 load() {
 	local f=$1 v l n=0 lb
-	W_PROTO=$(val WAN_PROTO "$f"); W_PROTO=${W_PROTO:-dhcp}
-	W_PORT=$(val WAN_PORT "$f"); W_PORT=${W_PORT:-rnr0}
-	W_VLAN=$(val WAN_VLAN "$f")
-	W_ADDR=$(val WAN_ADDR "$f"); W_GW=$(val WAN_GW "$f"); W_DNS=$(val WAN_DNS "$f")
-	W_MTU=$(val WAN_MTU "$f"); W_METRIC=$(val WAN_METRIC "$f")
-	P_USER=$(val PPPOE_USER "$f"); P_PASS=$(val PPPOE_PASS "$f")
-	P_SERVICE=$(val PPPOE_SERVICE "$f"); P_AC=$(val PPPOE_AC "$f")
-	P_MTU=$(val PPPOE_MTU "$f"); P_MTU=${P_MTU:-1492}
-	W_IPV6=$(val WAN_IPV6 "$f"); W_IPV6=${W_IPV6:-0}
-	W_PD_LANS=$(val WAN_PD_LANS "$f"); W_PD_LEN=$(val WAN_PD_LEN "$f")
+	vals "$f" WAN_PROTO WAN_PORT WAN_VLAN WAN_ADDR WAN_GW WAN_DNS WAN_MTU WAN_METRIC \
+		PPPOE_USER PPPOE_PASS PPPOE_SERVICE PPPOE_AC PPPOE_MTU WAN_IPV6 WAN_PD_LANS WAN_PD_LEN
+	W_PROTO=${V_WAN_PROTO:-dhcp} W_PORT=${V_WAN_PORT:-rnr0} W_VLAN=$V_WAN_VLAN
+	W_ADDR=$V_WAN_ADDR W_GW=$V_WAN_GW W_DNS=$V_WAN_DNS W_MTU=$V_WAN_MTU W_METRIC=$V_WAN_METRIC
+	P_USER=$V_PPPOE_USER P_PASS=$V_PPPOE_PASS P_SERVICE=$V_PPPOE_SERVICE P_AC=$V_PPPOE_AC
+	P_MTU=${V_PPPOE_MTU:-1492} W_IPV6=${V_WAN_IPV6:-0} W_PD_LANS=$V_WAN_PD_LANS W_PD_LEN=$V_WAN_PD_LEN
 	case "$W_PROTO" in dhcp|static|pppoe) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static or pppoe"; return 1 ;; esac
 	case "$W_PORT" in rnr[0-3]) ;; *) echo "WAN_PORT '$W_PORT': rnr0..rnr3"; return 1 ;; esac
 	if [ -n "$W_VLAN" ]; then
@@ -201,7 +218,8 @@ load() {
 		[ -z "$W_PD_LANS$W_PD_LEN" ] || { echo "WAN_PD_LANS/WAN_PD_LEN need WAN_IPV6=1"; return 1; }
 	fi
 	[ -z "$W_PD_LEN" ] || num_in "$W_PD_LEN" 48 64 || { echo "WAN_PD_LEN '$W_PD_LEN': 48..64"; return 1; }
-	lb=$(lan_bridge); n=0
+	lb= n=0
+	[ -z "$W_PD_LANS" ] || lb=$(lan_bridge)
 	for l in $W_PD_LANS; do
 		case "$l" in
 		brwifi[0-9]|brwifi[0-9][0-9]|brwifi[0-9][0-9][0-9]) ;;
@@ -232,13 +250,14 @@ is_default() {
 }
 
 cmd_check() {
-	local f=${1:-$(active_conf)} r
+	local f=${1:-$(active_conf)} r p=0
 	r=$(load "$f") || { echo "gt-be98-wan: $f: $r" >&2; return 1; }
 	load "$f" >/dev/null
 	echo "WAN_PROTO=$W_PROTO"; echo "WAN_PORT=$W_PORT"; echo "WAN_VLAN=$W_VLAN"
 	echo "WAN_ADDR=$W_ADDR"; echo "WAN_GW=$W_GW"; echo "WAN_DNS=\"$W_DNS\""
 	echo "WAN_MTU=$W_MTU"; echo "WAN_METRIC=$W_METRIC"
-	echo "PPPOE_USER=\"$P_USER\""; echo "PPPOE_PASS_SET=$([ -n "$P_PASS" ] && echo 1 || echo 0)"
+	[ -z "$P_PASS" ] || p=1
+	echo "PPPOE_USER=\"$P_USER\""; echo "PPPOE_PASS_SET=$p"
 	echo "PPPOE_SERVICE=\"$P_SERVICE\""; echo "PPPOE_AC=\"$P_AC\""
 	[ "$W_PROTO" = pppoe ] && echo "PPPOE_MTU=$P_MTU" || echo "PPPOE_MTU="
 	echo "WAN_IPV6=$W_IPV6"; echo "WAN_PD_LANS=\"$W_PD_LANS\""; echo "WAN_PD_LEN=$W_PD_LEN"
@@ -842,30 +861,52 @@ cmd_watch() {
 }
 
 # ---- status ---------------------------------------------------------------------------
+# the 4th word of the first line of `ip $1 -o addr show dev $2 scope global`:
+# an address with its prefix ("" none)
+addr_of() {
+	# shellcheck disable=SC2046 # the words of ip's answer
+	set -- $(ip "$1" -o addr show dev "$2" scope global 2>/dev/null)
+	echo "${4:-}"
+}
+# the first default route's gateway ("dev" for a route without one, "" none)
+gw4_of() {
+	local r w=
+	r=$(ip -4 route show default dev "$1" 2>/dev/null)
+	# shellcheck disable=SC2086 # the words of its first line
+	set -- ${r%%
+*}
+	[ "${1:-}" = default ] || return 0
+	while [ $# -ge 2 ]; do [ "$1" = via ] && { w=$2; break; }; shift; done
+	echo "${w:-dev}"
+}
 cmd_status() {
-	local r a
-	if ! r=$(load "$(active_conf)"); then echo "error=$r"; return 1; fi
-	load "$(active_conf)" >/dev/null
+	local r a f
+	f=$(active_conf)
+	if ! r=$(load "$f"); then echo "error=$r"; return 1; fi
+	load "$f" >/dev/null
 	echo "proto=$W_PROTO"; echo "port=$W_PORT"; echo "vlan=$W_VLAN"
 	echo "lower=$W_LOWER"; echo "ifname=$W_IF"
 	if [ -f "$TRIAL" ]; then echo "config=trial"; elif [ -f "$CONF" ]; then echo "config=saved"; else echo "config=default"; fi
 	echo "trial_left=$(trial_left)"
 	if [ -e "$SYSNET/$W_IF" ]; then
-		a=$(cat "$SYSNET/$W_IF/operstate" 2>/dev/null); echo "link=${a:-unknown}"
+		a=; read -r a 2>/dev/null < "$SYSNET/$W_IF/operstate"; echo "link=${a:-unknown}"
 	else
 		echo "link=absent"
 	fi
-	echo "addr4=$(ip -4 -o addr show dev "$W_IF" scope global 2>/dev/null | awk '{print $4; exit}')"
-	echo "gw4=$(ip -4 route show default dev "$W_IF" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}; if($1=="default"){print "dev"; exit}}')"
-	echo "addr6=$(ip -6 -o addr show dev "$W_IF" scope global 2>/dev/null | awk '{print $4; exit}')"
+	echo "addr4=$(addr_of -4 "$W_IF")"
+	echo "gw4=$(gw4_of "$W_IF")"
+	echo "addr6=$(addr_of -6 "$W_IF")"
 	echo "ipv6=$W_IPV6"
 	for a in $W_PD_LANS; do
-		echo "pd6_$a=$(ip -6 -o addr show dev "$a" scope global 2>/dev/null | awk '{print $4; exit}')"
+		echo "pd6_$a=$(addr_of -6 "$a")"
 	done
-	echo "pd6=$(cmd_pd6 | awk '{print $1}')"
-	if [ -n "$(mss_of 4)" ]; then echo "mss4=$(mss_of 4)"; echo "mss6=$(mss_of 6)"; fi
+	a=; [ "$W_IPV6" = 1 ] && a=$(cmd_pd6)
+	echo "pd6=${a%% *}"
+	a=$(mss_of 4)
+	if [ -n "$a" ]; then echo "mss4=$a"; echo "mss6=$(mss_of 6)"; fi
 	[ "$W_PROTO" = pppoe ] && ppp_status
-	echo "applied=$([ -f "$APPLIED" ] && echo 1 || echo 0)"
+	a=0; [ -f "$APPLIED" ] && a=1
+	echo "applied=$a"
 }
 # the PPPoE session: ppp_state down (no pppd) | connecting (pppd runs, no
 # IPv4 on pppoe-wan yet) | up; while up its age, addresses, DNS and the
@@ -905,6 +946,7 @@ ppp_status() {
 # overlay. pppd runs this hook with umask 077: the mode is set before the rename.
 resolv_rebuild() {
 	local f s srv= l= out
+	need_resolv_dir
 	out=$(readlink -f "$RESOLV_CONF" 2>/dev/null); [ -n "$out" ] || out=$RESOLV_CONF
 	for f in "$RESOLV_DIR"/*; do
 		[ -f "$f" ] && [ "$f" != "$RESOLV_DIR/$PPP_IF.ppp" ] && l="$l $f"
@@ -1005,6 +1047,7 @@ cmd_hook() {
 	shift 2>/dev/null
 	case "$ev" in
 	ip-up)	# pppd: IFACE TTY SPEED LOCAL REMOTE IPPARAM; env DNS1 DNS2
+		need_resolv_dir
 		mkdir -p "$RESOLV_DIR"
 		f=$RESOLV_DIR/$PPP_IF.ppp
 		: > "$f"
@@ -1018,6 +1061,7 @@ cmd_hook() {
 		router_reroute
 		leds_wan ;;
 	ip-down)
+		need_resolv_dir
 		rm -f "$RESOLV_DIR/$PPP_IF.ppp"
 		[ -d "$RESOLV_DIR" ] && resolv_rebuild
 		[ -f "$PPP_STATE" ] && ppp_put up_at "" local "" peer "" dns "" ac "" \
