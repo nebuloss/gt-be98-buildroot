@@ -970,6 +970,7 @@ check "reacs=0 with channel=auto: the comment line; reacs=1 and a fixed channel:
 	"$? $(grep -c '^#reacs=0$' "$T/o/hdr-bcawl3") $(grep -c 'reacs' "$T/o/hdr-bcawl0") $(grep -c 'reacs' "$T/o/hdr-bcawl1")"
 conf_ok "reacs"
 sed 's/^reacs=0/reacs=2/' "$T/ra" > "$T/ra2"; rm -f "$T/slots"; gen "$T/ra2" -c; check "reacs=2: refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
+check "-F: feature flow_queues 1 (WIFI_FLOW_QUEUES of the service)" "feature flow_queues 1" "$($SH "$G" -F | grep '^feature flow_queues')"
 check "-F: feature reacs 1" "feature reacs 1" "$($SH "$G" -F | grep '^feature reacs ')"
 check "-F: feature acs 1, acs 2g 5gl 5gh" "feature acs 1|acs 2g 5gl 5gh" "$($SH "$G" -F | grep -E '^(feature acs|acs) ' | tr '\n' '|' | sed 's/|$//')"
 

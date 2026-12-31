@@ -1536,6 +1536,7 @@ features() {
 	txpower 1 31
 	feature punct 1
 	feature punct_auto 1
+feature flow_queues 1
 	feature mbssid 1
 	feature bssid 1
 	feature twt 0

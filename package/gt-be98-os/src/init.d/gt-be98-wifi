@@ -183,6 +183,15 @@
 # by the regulatory limits); $STATE/txpower lists the radios set, and a
 # radio no longer listed goes back to `auto` (the firmware's own target).
 #
+# Flow queues (WIFI_FLOW_QUEUES=1, off by default; one switch for the router: the
+# radios of the MLO build share one wiphy): the driver keeps a queue per
+# connection of each client and takes them in turn, so a call is not behind a
+# download of the same device (`iw phy <phy> set txq limit 8192` frames per
+# radio; 1 = off). Set on each radio's wiphy after every start and reload: a
+# radio that was re-probed has a new wiphy, and the reload that follows sets it
+# again. A driver that refuses it is a warning, never a failed start.
+# $STATE/flow-queues, for the web UI: on, off or refused.
+#
 # Station (Wi-Fi uplink, client mode: a station= block of the list): the
 # radio's netdev bcawlN becomes a STATION run by wpa_supplicant (the
 # firmware's AP+STA model: the station is bsscfg 0, the APs are
@@ -415,6 +424,8 @@ ap_override() {
 	WIFI_NETWORKS=$(sed -n 's/^WIFI_NETWORKS="\{0,1\}\([A-Za-z0-9/_.-]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
 	t=$(sed -n 's/^WIFI_MAX_BSS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
 	[ -z "$t" ] || WIFI_MAX_BSS=$t
+	t=$(sed -n 's/^WIFI_FLOW_QUEUES="\{0,1\}\([01]\)"\{0,1\}$/\1/p' "$f" | tail -n1)
+	[ -z "$t" ] || WIFI_FLOW_QUEUES=$t
 }
 
 valid_trunk() { case "$1" in rnr[0-3]) return 0 ;; *) return 1 ;; esac; }
@@ -1793,6 +1804,25 @@ txp_apply() {
 	return $rc
 }
 
+# the driver's flow queues (header: Flow queues), once per wiphy
+fq_apply() {
+	local d p seen=" " limit=1 is=off
+	[ "${WIFI_FLOW_QUEUES:-0}" = 1 ] && { limit=8192; is=on; }
+	for d in "$SYSNET"/bcawl[0-9]; do
+		p=$(cat "$d/phy80211/name" 2>/dev/null)
+		case "$p" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+		case "$seen" in *" $p "*) continue ;; esac
+		seen="$seen$p "
+		iw phy "$p" set txq limit "$limit" 2>/dev/null && continue
+		# off, and a driver without them: that is off
+		[ $limit = 1 ] && continue
+		ewarn "flow queues: $p (${d##*/}) refuses them, its downloads and calls share one queue"
+		is=refused
+	done
+	mkdir -p "$STATE"
+	echo $is > "$STATE/flow-queues"
+}
+
 # the effective L2 settings, for gt-be98-netguard
 write_l2() {
 	local vl is ib
@@ -2313,6 +2343,7 @@ apply_hostapd() {
 		sta_mon_apply
 		mon_apply || rc=1
 		txp_apply || rc=1
+		fq_apply
 		members_up
 		ids_prune "$(ids_want "")"
 		mesh_apply || rc=1
@@ -2420,6 +2451,7 @@ apply_hostapd() {
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1
 	txp_apply || rc=1
+	fq_apply
 	members_up
 	ids_prune "$(ids_want "$want")"
 	mesh_apply || rc=1
