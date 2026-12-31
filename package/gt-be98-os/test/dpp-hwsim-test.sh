@@ -17,6 +17,7 @@
 #   F  a client of network 2 asks for a new configuration (Reconfig Announcement, a broadcast): it gets no other network
 #   K  hostapd's log at its normal level holds no private key and no password (patch 0031)
 #   U  control: a client whose code was not added announces itself: it gets nothing
+#   N  `new`: another code in force at once, the old one is worth nothing, an added device stays, and it lasts over a restart
 #   R  what `add` refuses; a device added twice is kept once
 #   M  a code replaced and a reload while the router is asking (hostapd patch 0028; hostapd is built with AddressSanitizer)
 set -u
@@ -78,10 +79,11 @@ printf '#!/bin/sh\nASAN_OPTIONS=detect_leaks=0 exec ip netns exec dppap "%s" "$@
 	printf 'RUNDIR=%s/run SYSNET=%s/sys STATE=%s/run/gt-be98-wifi GT_BE98_DPP_DIR=%s/keys\n' "$w" "$w" "$w" "$w"
 	printf 'slog() { echo "$*" >&2; }\newarn() { echo "WARN $*" >&2; }\nin_list() { case "$1" in *" $2 "*) return 0 ;; esac; return 1; }\nhap_live() { echo " $(for s in $RUNDIR/hostapd/*; do basename "$s"; done | tr "\\n" " ") "; }\n'
 	sed -n '/^hap_bss() {/,/^}/p; /^DPP_DIR=/p; /^dpp_[a-z]*() {/,/^}/p' "$S/init.d/gt-be98-wifi"
+	echo 'wifi_networks_path() { echo "'"$w"'/list"; }'
 	echo dpp_apply
 } > "$w/svc.sh"
 svc() { PATH=$w/bin:$PATH sh "$w/svc.sh"; }
-D() { GT_BE98_RUN=$w/run PATH=$w/bin:$PATH sh "$S/sbin/gt-be98-wifi-dpp" "$@"; }
+D() { GT_BE98_DPP_DIR=$w/keys GT_BE98_SYSNET=$w/sys GT_BE98_RUN=$w/run PATH=$w/bin:$PATH sh "$S/sbin/gt-be98-wifi-dpp" "$@"; }
 G=$w/run/gt-be98-wifi/gen
 ap() {
 	kills hapd; rm -rf "$w/run/hostapd"
@@ -137,6 +139,15 @@ new; mycode > /dev/null; W dpp_chirp own=1 iter=2 > /dev/null
 check "U a plug nobody added gets nothing" "  ping=0 heard" "$(joined 1 8 | sed 's/ping=$/ping=0/') $(grep -aq 'DPP: No matching bootstrapping information found' "$w/hapd.log" && echo heard)"
 new; i=$(W dpp_bootstrap_gen type=pkex | tail -1); W dpp_pkex_add own="$i" init=1 role=enrollee code=Code1234 > /dev/null
 check "P the code word: joins network 2" "dpp-two DPP ping=3" "$(joined 2 15)"
+l=$(D list | wc -l)
+check "N a new code for network 1: another URI, the devices added stay" "OK yes $l" "$(D new 1) $([ "$(cat "$w/run/gt-be98-wifi/dpp/1.uri")" != "$U1" ] && echo yes) $(D list | wc -l)"
+new; p=$(W dpp_qr_code "$U1" | tail -1); W dpp_auth_init "peer=$p role=enrollee" > /dev/null
+check "N the old code is worth nothing" "  ping=0" "$(joined 1 6 | sed 's/ping=$/ping=0/')"
+U1=$(cat "$w/run/gt-be98-wifi/dpp/1.uri")
+new; p=$(W dpp_qr_code "$U1" | tail -1); W dpp_auth_init "peer=$p role=enrollee" > /dev/null
+check "N the new one joins network 1" "dpp-one SAE ping=3" "$(joined 1)"
+check "N refused: a network that has none" "ERR network ERR network" "$(D new 7) $(D new x)"
+new; i=$(W dpp_bootstrap_gen type=pkex | tail -1); W dpp_pkex_add own="$i" init=1 role=enrollee code=Code1234 > /dev/null; joined 2 15 > /dev/null	# for the cells below
 check "K no private key and no password in hostapd's log" "0" "$(grep -acE 'DPP-(NET-ACCESS-KEY|CONFOBJ-PASS|CONFOBJ-PSK)' "$w/hapd.log")"
 k1=$(cat "$w/keys/"*.key | md5sum); ap || echo "FAIL the access point does not come up again"
 check "A hostapd started again: the same codes and keys" "$U1 $k1" "$(cat "$w/run/gt-be98-wifi/dpp/1.uri") $(cat "$w/keys/"*.key | md5sum)"

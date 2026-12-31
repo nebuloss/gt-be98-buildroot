@@ -2667,6 +2667,9 @@ park_apply() {
 #    page); and the PKEX code (dpp_pkex=). Each is bound to the network's
 #    configuration object (SSID + passphrase/PSK, + a Connector with the DPP
 #    AKM; dpp_bind, hostapd patch 0030); one that cannot be bound is removed.
+#    A code somebody has seen must not outlive what it was shown for: another
+#    name or password of the network makes a new key, and the key goes with the
+#    network or its dpp=1 (network numbers are given again).
 DPP_DIR=${GT_BE98_DPP_DIR:-/etc/hostapd/dpp}
 # hostapd control command $2.. on BSS $1: its last line
 dpp_cmd() {
@@ -2686,6 +2689,35 @@ dpp_key() {
 	(umask 077; mkdir -p "$DPP_DIR" && echo "$k" > "$f.new" && mv -f "$f.new" "$f") || return 1
 	slog "dpp: new key $1 kept in $DPP_DIR"
 	echo "$k"
+}
+# the key of network $1's code (through BSS $2); a new one when name and password ($3) are not those it was made for
+# (net-<id>.of: also written by gt-be98-wifi-dpp new)
+dpp_netkey() {
+	local f="$DPP_DIR/net-$1" k was is
+	k=$(cat "$f.key" 2>/dev/null)
+	was=$(cat "$f.of" 2>/dev/null)
+	is=$(echo "$k $3" | sha256sum | cut -d' ' -f1)
+	[ "$was" = "$is" ] && [ -n "$k" ] && { echo "$k"; return 0; }
+	if [ -n "$k" ] && [ -n "$was" ]; then
+		rm -f "$f.key" "$f.of"
+		slog "dpp: network $1 has another name or password: its old code is worth nothing now"
+	fi
+	k=$(dpp_key "net-$1" "$2") || return 1
+	(umask 077; echo "$k $3" | sha256sum | cut -d' ' -f1 > "$f.of")
+	echo "$k"
+}
+# the codes of networks that left the list, or their dpp=1
+dpp_forget() {
+	local f k id
+	f=$(wifi_networks_path)
+	[ -f "$f" ] || return 0		# no list to be read: nothing is decided
+	for k in "$DPP_DIR"/net-*.key; do
+		[ -f "$k" ] || continue
+		id=${k##*/net-}; id=${id%.key}
+		awk -v n="network=$id" '{ gsub(/^[ \t]+|[ \t]+$/, "") } /^(network|radio|station)=/ { c = ($0 == n) } c && /^dpp=/ { d = $0 } END { exit d != "dpp=1" }' "$f" && continue
+		rm -f "$k" "${k%.key}.of"
+		slog "dpp: network $id is gone or has no dpp=1 any more: its code is forgotten"
+	done
 }
 # code $2 (hostapd's number) hands out configuration object $3, through BSS $1; a code without one is taken away
 dpp_bind() {
@@ -2712,6 +2744,7 @@ dpp_apply() {
 	local plan="$STATE/gen/plan" live first='' cid key nk mac ch bid uri n=0 want=0 i x
 	local t ifn id conf ssid cred akm anc pkex obj
 	rm -rf "$STATE/dpp"
+	dpp_forget
 	[ -f "$plan" ] && want=$(grep -c '^dpp ' "$plan")
 	[ "$want" -gt 0 ] || [ -f "$STATE/dpp.on" ] || return 0
 	live=$(hap_live)
@@ -2744,14 +2777,14 @@ dpp_apply() {
 			ewarn "dpp: BSS $ifn: its own Connector was not signed: DPP AKM joins fail there"
 		fi
 		[ "$anc" = 1 ] || continue
-		nk=$(dpp_key "net-$id" "$ifn") || { ewarn "dpp: network $id: no bootstrap key"; continue; }
+		nk=$(dpp_netkey "$id" "$ifn" "$ssid $cred") || { ewarn "dpp: network $id: no bootstrap key"; continue; }
 		mac=$(cat "$SYSNET/$ifn/address" 2>/dev/null)
 		ch=$(dpp_chan "$ifn")
 		bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=qrcode${mac:+ mac=$mac}${ch:+ chan=$ch} key=$nk")
 		case $bid in ''|*[!0-9]*) ewarn "dpp: network $id: hostapd refused the bootstrap ($bid)"; continue ;; esac
 		dpp_bind "$ifn" "$bid" "$obj" || { ewarn "dpp: network $id: hostapd did not bind the code to the network: no code"; continue; }
 		uri=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GET_URI $bid")
-		case $uri in DPP:*) echo "$uri" > "$STATE/dpp/$id.uri"; echo "$ifn" > "$STATE/dpp/$id.bss" ;; esac
+		case $uri in DPP:*) echo "$uri" > "$STATE/dpp/$id.uri"; echo "$ifn" > "$STATE/dpp/$id.bss"; echo "$bid" > "$STATE/dpp/$id.bid" ;; esac
 		if [ "$pkex" != - ]; then	# a code word has a key of its own kind, a new one each time
 			bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=pkex")
 			dpp_bind "$ifn" "$bid" "$obj" || { ewarn "dpp: network $id: hostapd did not bind the PKEX code to the network: no PKEX"; bid=x; }

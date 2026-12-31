@@ -8,6 +8,10 @@
 #                                   device gets the network's credentials when it announces itself) or "OK asking" (it
 #                                   listens on a channel of ours: asked at once too), or "ERR <reason>" and exits 1:
 #                                   uri, network (no dpp=1 network ID runs), off (no configurator), refused (hostapd)
+#   gt-be98-wifi-dpp new ID         a new code for network ID: whoever saw the old one can no longer join with it. The new one
+#                                   is in force and in /run/gt-be98-wifi/dpp/ID.uri when it prints "OK"; no BSS restarts, the
+#                                   devices added stay. Else "ERR network", "ERR off" or "ERR refused" (hostapd, or the key
+#                                   could not be kept): then the old code stays. The key is in /etc: gt-be98-save keeps it
 #   gt-be98-wifi-dpp list           "<network> <hostapd's number> <end of its key>" of each device added
 #
 # The other direction, a phone that scans the ROUTER's code, needs no command: gt-be98-wifi dpp_apply.
@@ -19,6 +23,7 @@
 STATE=${GT_BE98_RUN:-/run}/gt-be98-wifi
 CTRL=${HOSTAPD_CTRL:-${GT_BE98_RUN:-/run}/hostapd}
 DEV=$STATE/dpp/devices
+KEYS=${GT_BE98_DPP_DIR:-/etc/hostapd/dpp}
 die() { echo "ERR $1"; exit 1; }
 # hostapd control command $2.. on BSS $1: its last line
 cmd() {
@@ -71,7 +76,45 @@ add() {
 	logger -t gt-be98-wifi "dpp: a device's code was added to network $id ($r)" 2>/dev/null
 	echo "OK $r"
 }
+# no local file is touched before hostapd has the new code, and the old one goes last
+new() {
+	local id=$1 line ifn conf ssid cred cid u old n k c m uri
+	case $id in ''|*[!0-9]*) die network ;; esac
+	u=$STATE/dpp/$id.uri
+	line=$(awk -v i="$id" '$1 == "dpp" && $3 == i && $8 == 1 { print $2, $4, $5, $6; exit }' "$STATE/gen/plan" 2>/dev/null)
+	[ -n "$line" ] || die network
+	cid=$(cat "$STATE/dpp.on" 2>/dev/null)
+	case $cid in ''|*[!0-9]*) die off ;; esac
+	read -r ifn conf ssid cred <<-X
+		$line
+	X
+	old=$(cat "$STATE/dpp/$id.bid" 2>/dev/null)
+	c=$(sed -n 's/^DPP:/;/; s/.*;C:\([^;]*\);.*/\1/p' "$u" 2>/dev/null)
+	m=$(cat "${GT_BE98_SYSNET:-/sys/class/net}/$ifn/address" 2>/dev/null)
+	n=$(cmd "$ifn" DPP_CONFIGURATOR_ADD)
+	case $n in ''|*[!0-9]*) die refused ;; esac
+	k=$(cmd "$ifn" "DPP_CONFIGURATOR_GET_KEY $n")
+	cmd "$ifn" "DPP_CONFIGURATOR_REMOVE $n" > /dev/null
+	echo "$k" | grep -qxE '[0-9a-f]{64,512}' || die refused
+	n=$(cmd "$ifn" "DPP_BOOTSTRAP_GEN type=qrcode${m:+ mac=$m}${c:+ chan=$c} key=$k")
+	case $n in ''|*[!0-9]*) die refused ;; esac
+	uri=$(cmd "$ifn" "DPP_BOOTSTRAP_GET_URI $n")
+	if [ "$(cmd "$ifn" "DPP_BOOTSTRAP_SET $n  conf=sta-$conf ssid=$ssid $cred configurator=$cid")" != OK ] || [ "${uri#DPP:}" = "$uri" ] ||
+		! (umask 077; mkdir -p "$KEYS" && echo "$k" > "$KEYS/net-$id.new" && echo "$k $ssid $cred" | sha256sum | cut -d' ' -f1 > "$KEYS/net-$id.of" &&
+			mv -f "$KEYS/net-$id.new" "$KEYS/net-$id.key") 2>/dev/null; then
+		cmd "$ifn" "DPP_BOOTSTRAP_REMOVE $n" > /dev/null
+		rm -f "$KEYS/net-$id.new"
+		die refused
+	fi
+	echo "$n" > "$STATE/dpp/$id.bid"
+	echo "$uri" > "$u.new" && mv -f "$u.new" "$u"
+	echo "$ifn" > "$STATE/dpp/$id.bss"
+	case $old in ''|*[!0-9]*) ;; *) cmd "$ifn" "DPP_BOOTSTRAP_REMOVE $old" > /dev/null ;; esac
+	logger -t gt-be98-wifi "dpp: network $id has a new code" 2>/dev/null
+	echo OK
+}
 case ${1:-} in
+new) [ $# = 2 ] || exit 2; new "$2" ;;
 add) [ $# = 2 ] || [ $# = 3 ] || exit 2; add "$2" "${3:-}" ;;
 list) [ ! -f "$DEV" ] || awk '{ print $1, $2, substr($3, length($3) - 15) }' "$DEV" ;;
 *) sed -n '/^#   gt-be98-wifi-dpp add/,/^#   gt-be98-wifi-dpp list/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

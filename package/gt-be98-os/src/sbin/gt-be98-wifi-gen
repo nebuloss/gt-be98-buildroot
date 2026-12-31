@@ -1525,6 +1525,7 @@ feature flow_queues 1
 	acs 2g 5gl 5gh
 	feature wps 1
 	feature dpp 1
+	feature dpp_new 1
 	station_security psk2 psk2sae sae
 	feature station_fallback 1
 	feature station_roam 1
