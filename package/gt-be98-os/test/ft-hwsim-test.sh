@@ -7,6 +7,9 @@
 #   sudo sh test/ft-hwsim-test.sh HOSTAPD_SRC WPAS_SRC WORKDIR
 # HOSTAPD_SRC / WPAS_SRC: the OS's hostapd-2.12 (board patches in) and wpa_supplicant-2.12 trees, copied to WORKDIR
 # (scratch, removed first; an absolute path whose last component contains "hwsim") and built host-native.
+# Run it ALONE: on a busy host hostapd answers an FT Authentication after more than 100 ms, the client sends it again,
+# hostapd makes a new key for the second one while the client uses the first answer: status 55 and a full login. That is
+# hostapd's own behaviour (2.12 and master), not of the lines tested here; WORKDIR/move-<n>.* shows two "authentication OK (FT)".
 # Cells, about a minute after the builds:
 #   S  security=sae: joins with FT-SAE, moves 2.4 -> 5 -> 2.4 GHz -> 5 by FT (no SAE, no 4-way handshake on the way),
 #      ping and broadcast after each move
@@ -95,10 +98,13 @@ st() { [ "$(sv "$1")" = "$2" ]; }
 at() { [ "$(sv bssid)" = "$1" ] && [ "$(sv wpa_state)" = COMPLETED ]; }
 seen() { W scan_results | grep -q "^$1"; }
 move() {	# move BSSID: how it logged in, connected, ping, broadcast
-	lh=$(wc -l < "$w/hapd.log")
+	lh=$(wc -l < "$w/hapd.log") lw=$(wc -l < "$w/wpas.log")
 	W scan freq=2437,5180 > /dev/null; until_ 5 seen "$1"
 	W roam "$1" > /dev/null; r=no; until_ 8 at "$1" && r=yes
 	tail -n +$((lh + 1)) "$w/hapd.log" > "$w/h.new"
+	# the logs of every move are kept: WORKDIR/move-<n>.hapd and .wpas
+	mv_n=$(($(cat "$w/moves" 2>/dev/null || echo 0) + 1)); echo $mv_n > "$w/moves"
+	cp "$w/h.new" "$w/move-$mv_n.hapd"; tail -n +$((lw + 1)) "$w/wpas.log" > "$w/move-$mv_n.wpas"
 	how=
 	grep -aq 'authentication OK (FT)' "$w/h.new" && how=FT
 	grep -aq 'SAE: State .* -> Accepted' "$w/h.new" && how=$how+SAE
