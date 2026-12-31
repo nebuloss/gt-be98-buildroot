@@ -323,6 +323,8 @@ prod() {	# action [conf overrides...]: run the service like openrc-run does
 	  for kv in "$@"; do eval "$kv"; done
 	  . /etc/init.d/gt-be98-jffs; $act )
 }
+# the OS has flock of util-linux; the rescue BusyBox here knows no -w (nobody else holds the lock in this run)
+printf '#!/bin/sh\n[ "$1" = -w ] && shift 2\nexec /bin/busybox flock "$@"\n' > /usr/sbin/flock; chmod 755 /usr/sbin/flock
 mkdir -p /etc/webui /etc/ssh /root/.ssh; echo "s1" > /etc/webui/setting
 prod start
 gate prod_rw "grep -q '^mode=rw' /run/gt-be98-jffs.status && grep -q ' /jffs ubifs rw' /proc/mounts && grep -qx 'volumes jffs2:[0-9]*' $DBG/ubi0/fence && [ \$(cat /sys/module/brcmnand/parameters/allow_write) = Y ]"
