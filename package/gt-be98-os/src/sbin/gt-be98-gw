@@ -471,19 +471,24 @@ gw_lines() {
 # ---- what the box has -------------------------------------------------------------------
 # the WAN netdev (gt-be98-wan's; rnr0 when it reports none) and its config
 wan_ctx() {
-	local l c
-	WAN_IF=$("$WANT" ifname 2>/dev/null)
-	case "$WAN_IF" in ''|*[!A-Za-z0-9_.-]*) WAN_IF=rnr0 ;; esac
-	WAN_VLAN= WAN_ADDR= WAN_PORT=rnr0 WAN_IPV6=0
-	c=$("$WANT" check 2>/dev/null)
+	local l c nl='
+'
+	WAN_VLAN= WAN_ADDR= WAN_PORT=rnr0 WAN_IPV6=0 WAN_IF=
+	c=$("$WANT" check 2>/dev/null)	# its IFNAME is `ifname`'s answer
 	for l in $c; do
 		case "$l" in
+		IFNAME=*) WAN_IF=${l#*=} ;;
 		WAN_VLAN=*) WAN_VLAN=${l#*=} ;; WAN_ADDR=*) WAN_ADDR=${l#*=} ;; WAN_PORT=*) WAN_PORT=${l#*=} ;;
 		WAN_IPV6=1) WAN_IPV6=1 ;;
 		esac
 	done
+	case "$WAN_IF" in ''|*[!A-Za-z0-9_.-]*) WAN_IF=rnr0 ;; esac
 	# gt-be98-wan's own delegated LANs (their /64s are ids 0..n-1)
-	WAN_PD_LANS=$(printf '%s\n' "$c" | sed -n 's/^WAN_PD_LANS="\{0,1\}\([A-Za-z0-9_. -]*\)"\{0,1\}$/\1/p' | head -n1)
+	WAN_PD_LANS=
+	case "$nl$c" in *"${nl}WAN_PD_LANS="*)
+		l=$nl$c; l=${l#*"${nl}WAN_PD_LANS="}; l=${l%%"$nl"*}; l=${l#\"}; l=${l%\"}
+		case "$l" in *[!A-Za-z0-9_.\ -]*) ;; *) WAN_PD_LANS=$l ;; esac ;;
+	esac
 }
 # the delegated prefix (gt-be98-wan pd6) into PD6 ("" none), PD6_PL, PD6_VL
 pd6_ctx() {
@@ -598,6 +603,20 @@ net_init() {
 
 # state file of network $1: "key value" lines
 st_get() { sed -n "s/^$2 //p" "$GW/net/$1" 2>/dev/null | head -n1; }
+# st_all <id>: every key of it that a reader of the whole state needs, in S_<key>
+# ("" = absent), without a process (st_get starts two for each key)
+ST_KEYS="state bridge cidr isolate mgmt starts refusals why portal why_portal ipv6 v6 pid6 pid prefix6 why6 addr6"
+st_all() {
+	local l k
+	for k in $ST_KEYS; do eval "S_$k="; done
+	[ -r "$GW/net/$1" ] || return 0
+	while IFS= read -r l || [ -n "$l" ]; do
+		k=${l%% *}
+		case "$k" in "$l"|''|*[!a-z0-9_]*) continue ;; esac
+		case " $ST_KEYS " in *" $k "*) eval "[ -n \"\$S_$k\" ] || S_$k=\${l#* }" ;; esac
+	done < "$GW/net/$1"
+}
+num_or_0() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 # st_set <id> "<key> <value>"...: those keys replaced, the others kept
 st_set() {
 	local id=$1 k x
@@ -1072,8 +1091,9 @@ dns_groups() {	# the groups of the running networks
 	for f in "$GW/net"/*; do
 		[ -f "$f" ] || continue
 		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
-		case "$(st_get "$id" state)" in local|routed) ;; *) continue ;; esac
-		if [ "$(st_get "$id" isolate)" = 1 ]; then i="$i $id"; else o=open; fi
+		st_all "$id"
+		case "$S_state" in local|routed) ;; *) continue ;; esac
+		if [ "$S_isolate" = 1 ]; then i="$i $id"; else o=open; fi
 	done
 	echo $o $i
 }
@@ -1215,7 +1235,7 @@ stat_inc() {	# <counter> of dnsmasq ($GW/dnsmasq.stats)
 	{ grep -v "^$1 " "$GW/dnsmasq.stats" 2>/dev/null; echo "$1 $((v + 1))"; } > "$GW/dnsmasq.stats.new"
 	mv -f "$GW/dnsmasq.stats.new" "$GW/dnsmasq.stats"
 }
-pid_alive() { local p; p=$(cat "$1" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+pid_alive() { local p=; read -r p 2>/dev/null < "$1"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
 dnsmasq_stop() {	# [<group>]: that one, else every one
 	local f
 	for f in "$GW"/dnsmasq.pid "$GW"/dnsmasq.[0-9]*.pid; do
@@ -1640,17 +1660,15 @@ cmd_stop() {
 
 # the state of active network $1's IPv6 address: up (applied and usable),
 # tentative (DAD running), dadfailed, or absent (not applied yet)
-v6_addr_state() {
-	local b a l
-	b=$(st_get "$1" bridge); a=$(st_get "$1" addr6)
-	grep -qxF "net6 $1 $b $a" "$GW/applied" 2>/dev/null || { echo absent; return; }
-	l=$(ip -6 -o addr show dev "$b" 2>/dev/null | grep -F " $a ")
-	case "$l" in
-	'') echo absent ;;
-	*dadfailed*) echo dadfailed ;;
-	*tentative*) echo tentative ;;
-	*) echo up ;;
-	esac
+v6_addr_state() {	# <id> <bridge> <address/len>
+	local l on=
+	while IFS= read -r l; do [ "$l" = "net6 $1 $2 $3" ] && { on=1; break; }; done 2>/dev/null < "$GW/applied"
+	[ -n "$on" ] || { echo absent; return; }
+	ip -6 -o addr show dev "$2" 2>/dev/null | {
+		on=
+		while IFS= read -r l; do case "$l" in *" $3 "*) on="$on$l" ;; esac; done
+		case "$on" in '') echo absent ;; *dadfailed*) echo dadfailed ;; *tentative*) echo tentative ;; *) echo up ;; esac
+	}
 }
 # GUEST PORTAL (captive): allow|deny <id> <mac>; list <id>. MACs never reach the log.
 cmd_captive() {
@@ -1690,54 +1708,51 @@ cmd_captive() {
 }
 
 cmd_status() {
-	local f id m v p x w g
+	local f id p x w v g por= six= k re=0 hu=0
+	local nl='
+'
 	for f in "$GW/net"/*; do
 		[ -f "$f" ] || continue
 		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
-		echo "net $id $(st_get "$id" state) $(st_get "$id" bridge) $(st_get "$id" cidr) isolate=$(st_get "$id" isolate) mgmt=$(st_get "$id" mgmt) starts=$(counter "$id" starts) refusals=$(counter "$id" refusals) why=$(st_get "$id" why)"
-	done
-	# GUEST PORTAL: "portal <id> <user|captive:port|-> allowed=<n> why=<text>"
-	for f in "$GW/net"/*; do
-		[ -f "$f" ] || continue
-		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
-		p=$(st_get "$id" portal); [ -n "$p" ] || p=-
-		x=$(grep -c . "$GW/captive.$id" 2>/dev/null); x=${x:-0}
-		echo "portal $id $p allowed=$x why=$(st_get "$id" why_portal)"
-	done
-	for f in "$GW/net"/*; do
-		[ -f "$f" ] || continue
-		id=${f##*/}; case "$id" in *.new|*.tmp) continue ;; esac
-		m=$(st_get "$id" ipv6); v=$(st_get "$id" v6); p=$(st_get "$id" pid6)
-		case "$(st_get "$id" state)" in local|routed) ;; *) v=off ;; esac
-		case "$p" in ''|-) p=$(st_get "$id" pid) ;; esac
+		st_all "$id"
+		echo "net $id $S_state $S_bridge $S_cidr isolate=$S_isolate mgmt=$S_mgmt starts=$(num_or_0 "$S_starts") refusals=$(num_or_0 "$S_refusals") why=$S_why"
+		# GUEST PORTAL: "portal <id> <user|captive:port|-> allowed=<n> why=<text>"
+		x=0; [ -s "$GW/captive.$id" ] && x=$(grep -c . "$GW/captive.$id")
+		por="$por${nl}portal $id ${S_portal:--} allowed=$x why=$S_why_portal"
+		v=$S_v6 p=$S_pid6 w=$S_why6
+		case "$S_state" in local|routed) ;; *) v=off ;; esac
+		case "$p" in ''|-) p=$S_pid ;; esac
 		case "$p" in ''|-) p=auto ;; esac
-		x=$(st_get "$id" prefix6); w=$(st_get "$id" why6)
 		# "active" is the PLAN until the address is up: applied, and past DAD
 		# (q300: a reader saw active while <p64>::1 was not usable yet)
 		if [ "$v" = active ]; then
-			case "$(v6_addr_state "$id")" in
+			case "$(v6_addr_state "$id" "$S_bridge" "$S_addr6")" in
 			up) ;;
-			dadfailed) v=refused w="duplicate address $(st_get "$id" addr6) on $(st_get "$id" bridge) (DAD failed): another host holds it" ;;
-			*) v=starting w="the address $(st_get "$id" addr6) is being added (DAD)" ;;
+			dadfailed) v=refused w="duplicate address $S_addr6 on $S_bridge (DAD failed): another host holds it" ;;
+			*) v=starting w="the address $S_addr6 is being added (DAD)" ;;
 			esac
 		fi
-		echo "net6 $id ${m:-off} ${v:-off} ${x:--} id=$p why=$w"
+		six="$six${nl}net6 $id ${S_ipv6:-off} ${v:-off} ${S_prefix6:--} id=$p why=$w"
 	done
+	[ -z "$por" ] || printf '%s\n' "${por#?}" "${six#?}"
 	wan_ctx; pd6_ctx
 	echo "pd6 ${PD6:--}"
 	echo "wan $WAN_IF"
-	echo "forwarding $("$FWD" held gw && echo 1 || echo 0)"
-	echo "forwarding6 $("$FWD" -6 held gw && echo 1 || echo 0)"
+	x=0; "$FWD" held gw && x=1; echo "forwarding $x"
+	x=0; "$FWD" -6 held gw && x=1; echo "forwarding6 $x"
 	# the first one's pid; "-" when none runs, or one that should does not
 	p=
 	for g in $(dns_groups); do
 		f=$(dns_file pid "$g")
-		if pid_alive "$f"; then p=${p:-$(cat "$f")}; else p=-; break; fi
+		pid_alive "$f" || { p=-; break; }
+		[ -n "$p" ] || read -r p < "$f"
 	done
-	p=${p:--}
-	echo "dnsmasq pid=$p restarts=$(dn_stat restarts) hups=$(dn_stat hups) static=$(grep -vc '^#' "$GW/dhcp-hosts" 2>/dev/null || echo 0)"
+	[ ! -r "$GW/dnsmasq.stats" ] || while read -r k v; do
+		case "$k" in restarts) re=$(num_or_0 "$v") ;; hups) hu=$(num_or_0 "$v") ;; esac
+	done < "$GW/dnsmasq.stats"
+	x=0; [ -s "$GW/dhcp-hosts" ] && x=$(grep -vc '^#' "$GW/dhcp-hosts")
+	echo "dnsmasq pid=${p:--} restarts=$re hups=$hu static=$x"
 }
-dn_stat() { local v; v=$(sed -n "s/^$1 //p" "$GW/dnsmasq.stats" 2>/dev/null); case "$v" in ''|*[!0-9]*) v=0 ;; esac; echo "$v"; }
 
 # dnsmasq's lease table ("<expiry> <mac> <ip> <name|*> <client id|*>"), each
 # lease with its network (the running network whose subnet holds the IP) and
