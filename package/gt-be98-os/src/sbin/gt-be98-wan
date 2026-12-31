@@ -57,6 +57,11 @@
 #   their /64s from what is left: this tool records the prefix ($RUN/pd6,
 #   `pd6`) and runs `gt-be98-gw reroute` when it changes. Without
 #   WAN_PD_LANS dhcpcd assigns it to no interface ("ia_pd ... -"))
+#   WAN_SHAPE_UP=500..2500000     upload limit of the WAN, kbit/s (absent or 0:
+#                                 none, nothing is set). A little below what the
+#                                 line carries, the queue forms HERE and not in
+#                                 the modem: a call or a game stays quick while
+#                                 a backup runs. See "upload limit" below
 # Settings: /etc/conf.d/gt-be98-wan (paths, IFACE_WAIT, WAN_TABLE6).
 set -u
 PATH=$PATH:/usr/sbin:/usr/bin:/sbin:/bin
@@ -102,6 +107,10 @@ NFT_TABLE=gt_be98_wan
 # the largest MTU of a WAN port (open-ethernet framesize.c: max_mtu with the
 # jumbo TX pool); the driver itself has the last word (ip link set mtu)
 MTU_MAX=10240
+# the upload limit's range (kbit/s), and the most this box carries through it
+# (0: not measured yet)
+SHAPE_MIN=500 SHAPE_MAX=2500000 SHAPE_BOX_MAX=0
+SHAPE=$RUN/shape
 
 log() { logger -t gt-be98-wan -- "$*" 2>/dev/null; echo "gt-be98-wan: $*" >&2; }
 die() { echo "gt-be98-wan: $*" >&2; exit 1; }
@@ -166,11 +175,12 @@ wifi_trunk_vlans() {
 load() {
 	local f=$1 v l n=0 lb
 	vals "$f" WAN_PROTO WAN_PORT WAN_VLAN WAN_ADDR WAN_GW WAN_DNS WAN_MTU WAN_METRIC \
-		PPPOE_USER PPPOE_PASS PPPOE_SERVICE PPPOE_AC PPPOE_MTU WAN_IPV6 WAN_PD_LANS WAN_PD_LEN
+		PPPOE_USER PPPOE_PASS PPPOE_SERVICE PPPOE_AC PPPOE_MTU WAN_IPV6 WAN_PD_LANS WAN_PD_LEN WAN_SHAPE_UP
 	W_PROTO=${V_WAN_PROTO:-dhcp} W_PORT=${V_WAN_PORT:-rnr0} W_VLAN=$V_WAN_VLAN
 	W_ADDR=$V_WAN_ADDR W_GW=$V_WAN_GW W_DNS=$V_WAN_DNS W_MTU=$V_WAN_MTU W_METRIC=$V_WAN_METRIC
 	P_USER=$V_PPPOE_USER P_PASS=$V_PPPOE_PASS P_SERVICE=$V_PPPOE_SERVICE P_AC=$V_PPPOE_AC
 	P_MTU=${V_PPPOE_MTU:-1492} W_IPV6=${V_WAN_IPV6:-0} W_PD_LANS=$V_WAN_PD_LANS W_PD_LEN=$V_WAN_PD_LEN
+	W_SHAPE_UP=${V_WAN_SHAPE_UP:-0}
 	case "$W_PROTO" in dhcp|static|pppoe) ;; *) echo "WAN_PROTO '$W_PROTO': dhcp, static or pppoe"; return 1 ;; esac
 	case "$W_PORT" in rnr[0-3]) ;; *) echo "WAN_PORT '$W_PORT': rnr0..rnr3"; return 1 ;; esac
 	if [ -n "$W_VLAN" ]; then
@@ -234,6 +244,8 @@ load() {
 	if [ -n "$W_PD_LEN" ] && [ $n -gt 0 ] && [ $n -gt $((1 << (64 - W_PD_LEN))) ]; then
 		echo "WAN_PD_LEN /$W_PD_LEN holds $((1 << (64 - W_PD_LEN))) /64, $n LANs listed"; return 1
 	fi
+	[ "$W_SHAPE_UP" = 0 ] || num_in "$W_SHAPE_UP" "$SHAPE_MIN" "$SHAPE_MAX" ||
+		{ echo "WAN_SHAPE_UP '$W_SHAPE_UP': 0 (none) or $SHAPE_MIN..$SHAPE_MAX kbit/s"; return 1; }
 	W_LOWER=$W_PORT${W_VLAN:+.$W_VLAN}
 	if [ "$W_PROTO" = pppoe ]; then W_IF=$PPP_IF; else W_IF=$W_LOWER; fi
 	return 0
@@ -261,6 +273,7 @@ cmd_check() {
 	echo "PPPOE_SERVICE=\"$P_SERVICE\""; echo "PPPOE_AC=\"$P_AC\""
 	[ "$W_PROTO" = pppoe ] && echo "PPPOE_MTU=$P_MTU" || echo "PPPOE_MTU="
 	echo "WAN_IPV6=$W_IPV6"; echo "WAN_PD_LANS=\"$W_PD_LANS\""; echo "WAN_PD_LEN=$W_PD_LEN"
+	echo "WAN_SHAPE_UP=$W_SHAPE_UP"
 	echo "IFNAME=$W_IF"
 }
 
@@ -577,6 +590,81 @@ render_ra() {
 		head -n2 | while read -r i; do echo "dhcp-option=option6:dns-server,[$i]"; done
 }
 
+# ---- upload limit (WAN_SHAPE_UP) ----------------------------------------------------
+# An HTB class holds the rate, CAKE inside it (without a rate of its own) the
+# queue: every flow and every client behind the NAT its turn, and a bundle of
+# up to 64 KB (GRO) taken apart below 1 Gbit/s; whole, it keeps a 10 Mbit/s
+# line for 50 ms. On the untagged port only the WAN's own frames are limited:
+# the Wi-Fi networks' VLANs that leave through the same port go to another
+# router and pass by (HTB's direct queue, class 1:0).
+# While the limit is on, the flow offload leaves what goes out through this
+# netdev on the CPU (open-ethernet flowcache.c, fc_tc_check: a root qdisc that
+# is not the kernel's default), tagged networks on the port included.
+# $SHAPE: "<netdev> <kbit/s>" while our queue is on it; $SHAPE.err: why not.
+
+# this OS can do it: tc and the CAKE module of the running kernel (no process)
+shape_can() {
+	local k=
+	command -v tc >/dev/null 2>&1 || return 1
+	[ -d "${GT_BE98_SYSMODULE:-/sys/module}/sch_cake" ] && return 0
+	read -r k < "${GT_BE98_OSRELEASE:-/proc/sys/kernel/osrelease}" 2>/dev/null
+	[ -n "$k" ] && [ -e "${GT_BE98_MODULES:-/lib/modules}/$k/kernel/net/sched/sch_cake.ko" ]
+}
+shape_off() {
+	local d= x
+	if [ -f "$SHAPE" ]; then
+		read -r d x < "$SHAPE"
+		[ -n "$d" ] && [ -e "$SYSNET/$d" ] && tc qdisc del dev "$d" root 2>/dev/null
+	fi
+	rm -f "$SHAPE" "$SHAPE.err"
+}
+# put the limit of the loaded config on its netdev; nothing without one, and
+# nothing yet while pppoe-wan is not there (its ip-up hook comes here again)
+shape_on() {
+	local d=$W_IF r=$W_SHAPE_UP b o='' g=split-gso e
+	shape_off
+	[ "$r" != 0 ] && [ -e "$SYSNET/$d" ] || return 0
+	if ! shape_can; then
+		echo "this system's kernel has no CAKE queue" > "$SHAPE.err"
+		log "upload limit not set: $(cat "$SHAPE.err")"; return 1
+	fi
+	b=$((r / 8)); [ $b -ge 1600 ] || b=1600	# what 1 ms carries
+	[ "$r" -lt 1000000 ] || g=no-split-gso
+	# a PPP netdev counts its packets without what goes around them on the
+	# line: PPPoE 8, Ethernet 14 and 4 octets
+	[ "$d" != "$PPP_IF" ] || o='overhead 26'
+	# shellcheck disable=SC2086 # $o: two words or none
+	e=$( {
+		tc qdisc add dev "$d" root handle 1: htb default 10 &&
+		tc class add dev "$d" parent 1: classid 1:10 htb rate "${r}kbit" ceil "${r}kbit" \
+			burst "${b}b" cburst "${b}b" quantum 1514 $o &&
+		tc qdisc add dev "$d" parent 1:10 handle 10: cake unlimited besteffort dual-srchost nat $g &&
+		{ [ "$d" != "$W_PORT" ] ||
+			tc filter add dev "$d" parent 1: protocol 802.1Q prio 1 u32 match u32 0 0 flowid 1:0; }
+	} 2>&1 ) && { echo "$d $r" > "$SHAPE"; log "upload limit: $r kbit/s on $d"; return 0; }
+	tc qdisc del dev "$d" root 2>/dev/null
+	echo "${e:-tc failed}" | head -n1 | cut -c1-160 > "$SHAPE.err"
+	log "upload limit not set on $d: $(cat "$SHAPE.err")"
+	return 1
+}
+# what else the settings say (the password included): a change of the upload
+# limit alone leaves the WAN itself as it is
+conf_sum() { grep -v '^[[:space:]]*WAN_SHAPE_UP=' "$(active_conf)" 2>/dev/null | sha256sum; }
+shape_status() {
+	local d= r=0 e= q
+	if [ -f "$SHAPE" ]; then
+		read -r d r < "$SHAPE"
+		q=$(tc qdisc show dev "$d" 2>/dev/null)
+		case "$q" in *"qdisc htb 1: root"*) ;; *) r=0 e="the limit is no longer on $d" ;; esac
+	elif [ -f "$SHAPE.err" ]; then
+		read -r e < "$SHAPE.err"
+	elif [ "$W_SHAPE_UP" != 0 ]; then
+		e="$W_IF is not up"
+	fi
+	if shape_can; then echo "shape=1"; else echo "shape=0"; fi
+	echo "shape_up=$r"; echo "shape_max=$SHAPE_BOX_MAX"; echo "shape_err=$e"
+}
+
 # ---- start / stop -------------------------------------------------------------------
 put() { echo "$1=$2" >> "$APPLIED"; }
 got() { sed -n "s/^$1=//p" "$APPLIED" 2>/dev/null | tail -n1; }
@@ -588,8 +676,13 @@ cmd_start() {
 	[ -f "$APPLIED" ] && cmd_stop
 	: > "$APPLIED"
 	put conf "$(active_conf)"; put ifname "$W_IF"; put proto "$W_PROTO"
+	conf_sum > "$RUN/conf.sum"
 	if is_default; then
 		log "WAN: DHCP on $W_PORT (dhcpcd), nothing else to do"
+		if [ "$W_SHAPE_UP" != 0 ]; then
+			while [ ! -e "$SYSNET/$W_IF" ] && [ $n -lt "$IFACE_WAIT" ]; do sleep 1; n=$((n + 1)); done
+			shape_on
+		fi
 		wan_check_text > "$RUN/conf.check" 2>/dev/null
 		return 0
 	fi
@@ -649,6 +742,7 @@ cmd_start() {
 		pppd file "$RUN/pppd.conf" </dev/null >/dev/null 2>&1 9>&- && put pppd 1 || { log "pppd did not start"; return 1; }
 	fi
 	log "WAN: $W_PROTO on $W_LOWER (netdev $W_IF)${W_PD_LANS:+, IPv6 prefix delegation to $W_PD_LANS}"
+	[ "$W_PROTO" = pppoe ] || shape_on	# pppoe: the ip-up hook, when its netdev is there
 	wan_check_text > "$RUN/conf.check" 2>/dev/null
 	return 0
 }
@@ -656,6 +750,7 @@ cmd_start() {
 cmd_stop() {
 	local p v m i
 	rm -f "$RA6"	# table 182 is flushed below: the next RA is acted on in full
+	shape_off
 	# our pppd goes whatever APPLIED says (it may predate a lost record)
 	p=$(ppp_pids | tr '\n' ' ')
 	if [ -n "$p" ]; then
@@ -743,6 +838,14 @@ cmd_apply() {
 	local old new i l= o=$RUN/dhcpcd.conf.prev chg=
 	old=$(got ifname)
 	[ "$(wan_check_text)" = "$(cat "$RUN/conf.check" 2>/dev/null)" ] || chg=1
+	# the upload limit alone changed: no new session, no new lease
+	if [ -n "$chg" ] && [ -f "$APPLIED" ] && [ "$(conf_sum)" = "$(cat "$RUN/conf.sum" 2>/dev/null)" ]; then
+		load_active
+		sed -i "s|^conf=.*|conf=$(active_conf)|" "$APPLIED"
+		wan_check_text > "$RUN/conf.check" 2>/dev/null
+		shape_on	# refused: status says so, as at a start
+		return 0
+	fi
 	[ -f "$RUN/dhcpcd.conf" ] && cp -f "$RUN/dhcpcd.conf" "$o" 2>/dev/null
 	cmd_dhcpcd_conf >/dev/null
 	cmd_stop
@@ -905,6 +1008,7 @@ cmd_status() {
 	a=$(mss_of 4)
 	if [ -n "$a" ]; then echo "mss4=$a"; echo "mss6=$(mss_of 6)"; fi
 	[ "$W_PROTO" = pppoe ] && ppp_status
+	shape_status
 	a=0; [ -f "$APPLIED" ] && a=1
 	echo "applied=$a"
 }
@@ -1058,6 +1162,7 @@ cmd_hook() {
 		ppp_put ups $(( $(cnt "$(ppp_get ups)") + 1 )) up_at "$(uptime_s)" local "$l" peer "$r" \
 			dns "$d" ac "$(acname_clean "${ACNAME:-}")"
 		log "PPPoE up: ${1:-?} local ${4:-?} peer ${5:-?} session $(ppp_get ups)"
+		load "$(active_conf)" >/dev/null 2>&1 && shape_on	# a new netdev each session
 		router_reroute
 		leds_wan ;;
 	ip-down)
@@ -1067,6 +1172,7 @@ cmd_hook() {
 		[ -f "$PPP_STATE" ] && ppp_put up_at "" local "" peer "" dns "" ac "" \
 			down_at "$(uptime_s)" last_connect "$(cnt "${CONNECT_TIME:-}")"
 		log "PPPoE down: ${1:-?}${CONNECT_TIME:+ after ${CONNECT_TIME} s}"
+		rm -f "$SHAPE" "$SHAPE.err"	# it went with the netdev
 		router_reroute
 		leds_wan ;;
 	dhcpcd)	# env: reason interface (dhcpcd hook), new_dhcp6_ia_pd1_* (the lease)
