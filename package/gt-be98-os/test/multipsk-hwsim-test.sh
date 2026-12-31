@@ -6,11 +6,13 @@
 #   sudo sh test/multipsk-hwsim-test.sh HOSTAPD WPA_SUPPLICANT WORKDIR
 # HOSTAPD, WPA_SUPPLICANT: host-native binaries of the OS's trees (ft-hwsim-test.sh builds them: hostapd-b/hostapd/
 # hostapd, wpa_supplicant-b/wpa_supplicant/wpa_supplicant). WORKDIR: scratch, its last component contains "hwsim".
-# One access point, two clients, 100 frames of each kind. About a minute.
+# hostapd needs CONFIG_FULL_DYNAMIC_VLAN as in the image (without it the VLAN's interface is in no bridge); the bridges are there
+# before it, as gt-be98-wifi has them. One access point, two clients, 100 frames of each kind. About a minute.
 #   A  client 1 password 5, client 2 the main one: nothing crosses; each gets its own network's broadcasts only
 #   B  both password 5: broadcast and unicast arrive both ways
 #   C  client 2 password 6: nothing crosses
 #   D  client 1 the main password: it is on the main network again
+#   E  hostapd stopped: the bridges that it did not make are still there, its own interfaces are not
 set -u
 H=${1:?HOSTAPD}; S=${2:?WPA_SUPPLICANT}; w=${3:?WORKDIR}; here=$(cd "$(dirname "$0")" && pwd); PATH=$PATH:/sbin:/usr/sbin
 [ "$(id -u)" = 0 ] || { echo "needs root (modprobe mac80211_hwsim, netns)"; exit 2; }
@@ -30,8 +32,9 @@ A="ip netns exec mpap"; C="ip netns exec mpsta"
 printf 'vlanid=5 00:00:00:00:00:00 password-five\nvlanid=6 00:00:00:00:00:00 password-six\n' > "$w/psk"; printf '5 nfv5 nfbr5\n6 nfv6 nfbr6\n' > "$w/vlan"
 printf '%s\n' "interface=$d1" driver=nl80211 "ctrl_interface=$w/hctl" ssid=nf-one hw_mode=g channel=6 ieee80211n=1 wmm_enabled=1 wpa=2 wpa_key_mgmt=WPA-PSK rsn_pairwise=CCMP \
 	wpa_passphrase=password-main "wpa_psk_file=$w/psk" "vlan_file=$w/vlan" > "$w/ap.conf"
+for d in nfbr5 nfbr6; do $A ip link add $d type bridge; $A ip link set $d up; done
 $A "$H" -B -t -f "$w/hapd.log" -P "$w/hapd.pid" "$w/ap.conf" > /dev/null; sleep 2; grep -q AP-ENABLED "$w/hapd.log" || { echo "no access point"; tail -5 "$w/hapd.log"; exit 1; }
-for d in nfbr5 nfbr6; do $A ip link set $d up; done
+for v in 5 6; do [ "$($A readlink /sys/class/net/nfv$v/master 2>/dev/null)" = ../nfbr$v ] || { echo "nfv$v is not in nfbr$v: a hostapd without CONFIG_FULL_DYNAMIC_VLAN?"; exit 1; }; done
 n=0; for d in "$d1" nfbr5 nfbr6; do a=10.78.$((n ? n + 4 : 0)); $A ip addr add $a.1/30 dev $d; $A ip neigh replace $a.2 lladdr ff:ff:ff:ff:ff:ff nud permanent dev $d; n=$((n + 1)); done
 one() {	# one N DEV PASSWORD
 	[ -f "$w/s$1.pid" ] && { kill "$(cat "$w/s$1.pid")"; sleep 1; }; $C ip link set "$2" up
@@ -49,4 +52,6 @@ want "A clients" "$(cross)" "$N"; want "A broadcasts" "$(casts)" "main1=0 main2=
 one 2 "$d3" password-five; want "B clients" "$(cross)" "$F"
 one 2 "$d3" password-six; want "C clients" "$(cross)" "$N"; want "C broadcasts" "$(casts)" "main1=0 main2=0 five1=100 five2=0 six1=0 six2=100"
 one 1 "$d2" password-main; want "D clients" "$(cross)" "$N"; want "D broadcasts" "$(casts)" "main1=100 main2=0 five1=0 five2=0 six1=0 six2=100"
+kill "$(cat "$w/hapd.pid")"; j=0; while [ $j -lt 20 ] && kill -0 "$(cat "$w/hapd.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.3; j=$((j + 1)); done
+want "E bridges after its stop" "$(for d in nfbr5 nfbr6 nfv5 nfv6; do $A ip link show $d > /dev/null 2>&1 && printf "$d "; done)" "nfbr5 nfbr6 "
 exit $bad

@@ -45,7 +45,7 @@ build() {	# build SRC NAME TARGETS...
 	cp -a "$s" "$w/$n"
 	(cd "$w/$n/${n%-*}" && make -s clean > /dev/null 2>&1
 		printf '%s\n' CONFIG_DRIVER_NL80211=y CONFIG_LIBNL32=y CONFIG_IEEE80211N=y CONFIG_IEEE80211AC=y \
-			CONFIG_IEEE80211AX=y CONFIG_IEEE80211BE=y CONFIG_IEEE80211R=y CONFIG_SAE=y CONFIG_CTRL_IFACE=y \
+			CONFIG_IEEE80211AX=y CONFIG_IEEE80211BE=y CONFIG_IEEE80211R=y CONFIG_SAE=y CONFIG_CTRL_IFACE=y CONFIG_FULL_DYNAMIC_VLAN=y \
 			CONFIG_WNM=y CONFIG_OCV=y CONFIG_DEBUG_FILE=y CONFIG_NO_RANDOM_POOL=y > .config &&
 		CFLAGS="-g -O1 -I$nl/include/libnl3 -MMD" LDFLAGS="-L$w/lib -L$nl/lib -Wl,-rpath,$nl/lib" make -s -j8 "$@" > ../make.log 2>&1) ||
 		{ grep -m5 error "$w/$n/make.log" || tail -5 "$w/$n/make.log"; return 1; }
