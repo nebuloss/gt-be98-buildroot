@@ -1,0 +1,75 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] DPP: an AP's own Connector takes effect at DPP_CONFIGURATOR_SIGN
+
+gt-be98 Wi-Fi Easy Connect (dpp=1 dpp_akm=1): the AP's hostapd is the
+configurator of its network and signs its own Connector at every start
+(hostapd_cli dpp_configurator_sign " conf=ap-dpp configurator=<id>"), so a
+station that was given a DPP Connector can run the DPP Network Introduction
+(Peer Discovery) with the AP and associate with the DPP AKM.
+
+hostapd 2.12 builds that Connector, its C-sign key and the AP's
+netAccessKey, but only reports them as control interface events
+(DPP-CONNECTOR, DPP-C-SIGN-KEY, DPP-NET-ACCESS-KEY) for an external program
+to write back with SET dpp_connector / dpp_csign / dpp_netaccesskey. The OS
+has no event listener for that: this patch applies the three values to the
+BSS that signed them, as the SET commands would. Nothing else changes; the
+events are still sent.
+
+The values live in memory only. The OS signs again after every start of the
+BSS, with the configurator key it keeps (/etc/hostapd/dpp), so every
+Connector it gave out stays valid.
+
+--- a/src/ap/dpp_hostapd.c
++++ b/src/ap/dpp_hostapd.c
+@@ -3231,6 +3231,43 @@
+ }
+ 
+ 
++/* An AP's own Connector (DPP_CONFIGURATOR_SIGN conf=ap-dpp) takes effect on
++ * this BSS at once: the DPP Network Introduction of a station (Peer Discovery
++ * Request) is answered from dpp_connector, dpp_csign and dpp_netaccesskey,
++ * which hostapd otherwise only reports as events for an external program to
++ * SET. */
++static void hostapd_dpp_apply_own_config(struct hostapd_data *hapd,
++					 struct dpp_authentication *auth,
++					 struct dpp_config_obj *conf)
++{
++	struct hostapd_bss_config *bss = hapd->conf;
++	char *connector;
++	struct wpabuf *csign, *nak;
++
++	if (!conf->connector || !conf->c_sign_key || !auth->net_access_key)
++		return;
++	connector = os_strdup(conf->connector);
++	csign = wpabuf_dup(conf->c_sign_key);
++	nak = wpabuf_dup(auth->net_access_key);
++	if (!connector || !csign || !nak) {
++		os_free(connector);
++		wpabuf_free(csign);
++		wpabuf_clear_free(nak);
++		return;
++	}
++	os_free(bss->dpp_connector);
++	bss->dpp_connector = connector;
++	wpabuf_free(bss->dpp_csign);
++	bss->dpp_csign = csign;
++	wpabuf_clear_free(bss->dpp_netaccesskey);
++	bss->dpp_netaccesskey = nak;
++	bss->dpp_netaccesskey_expiry = auth->net_access_key_expiry;
++	wpa_printf(MSG_INFO,
++		   "DPP: %s: own Connector in use for DPP Network Introduction",
++		   bss->iface);
++}
++
++
+ int hostapd_dpp_configurator_sign(struct hostapd_data *hapd, const char *cmd)
+ {
+ 	struct dpp_authentication *auth;
+@@ -3246,6 +3283,7 @@
+ 	if (dpp_set_configurator(auth, cmd) == 0 &&
+ 	    dpp_configurator_own_config(auth, curve, 1) == 0) {
+ 		hostapd_dpp_handle_config_obj(hapd, auth, &auth->conf_obj[0]);
++		hostapd_dpp_apply_own_config(hapd, auth, &auth->conf_obj[0]);
+ 		ret = 0;
+ 	}
+ 

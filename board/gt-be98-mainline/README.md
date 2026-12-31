@@ -891,3 +891,19 @@ Buildroot packages under their own licences (`make legal-info`). The kernel
 patches and drivers are GPL-2.0. The vendor firmware is proprietary and not
 redistributable: it is copied from local directories into the image only, and
 the image must not be published.
+
+## Wi-Fi Easy Connect (join by QR code)
+
+Network key `dpp=1` (off by default; psk2, psk2sae, sae; not a multi-link
+network, not the backhaul):
+- a phone scans the ROUTER's code: `/run/gt-be98-wifi/dpp/<id>.uri`, written
+  by `gt-be98-wifi` at every start and reload; its keys are kept in
+  `/etc/hostapd/dpp`, so a printed code stays good;
+- the router takes a DEVICE's code (printer, plug): `gt-be98-wifi-dpp add ID
+  URI`. The device gets the credentials of network ID when it announces
+  itself, or at once when it listens on our channel;
+- `dpp_pkex=CODE`: a code word instead of a QR code.
+`dpp_akm=1` (login by Connector) stays off for devices: see its note in
+`gt-be98-wifi-gen`. hostapd patches 0027 (own Connector) and 0028 (a removed
+code ends its exchange: without it a code scanned twice ends hostapd).
+Test: `test/dpp-hwsim-test.sh`, on virtual radios. Not yet run on a router.
