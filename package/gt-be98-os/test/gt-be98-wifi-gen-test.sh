@@ -609,6 +609,10 @@ conf_ok "block"
 check "block: owe-transition: the hidden OWE BSS has the list too, network 2 none" "0 4 1" \
 	"$? $(grep -lx 02:00:5e:00:53:01 "$T"/o/deny-* | wc -l | tr -d ' ') $(for f in "$T"/o/deny-*; do [ -s "$f" ] || echo; done | wc -l | tr -d ' ')"
 rm -f "$T/slots"; gen "$T/a0"
+printf 'network=5 name=x vlan=5\n' > "$T/objs5"
+{ printf 'country=DE\nstation=5gl\nssid=up\nsecurity=sae\npassphrase=saepassword1\nrepeater=ap\nvlan=5\n'; net 1 a sae password1 2g 1; echo block=02:00:5e:00:53:01; net 2 b sae password2 2g 5; echo block=02:00:5e:00:53:02; } > "$T/b6"
+rm -f "$T/slots"; gen "$T/b6" -c -L "$T/objs5"; check "block: the repeater's own AP has the list of the network it leads into, not another's" "0 02:00:5e:00:53:02" \
+	"$? $(cat $(grep -l '^ssid=up$' "$T"/o/sec-bcawl0* | sed 's,/sec-,/deny-,'))"
 # a key of a later system: opt_* restricts nothing and is left out with a warning; any other keeps its network off
 { net 1 a sae password1 2g 1; printf 'opt_later=SECRETvalue\nblock=02:00:5e:00:53:01\n'; net 2 b sae password2 2g 2; } > "$T/o1"
 for f in "" -S; do rm -f "$T/slots"; gen "$T/o1" $f; echo "$? $(grep -c '^ssid=[ab]$' "$T/o/sec-bcawl3" "$T/o/sec-bcawl3-1" | sed 's/.*://' | tr '\n' ' ')$(cat "$T/o/deny-bcawl3") $(grep -c 'warning: network 1: opt_later ignored' "$T/err") $(grep -c SECRET "$T/err")"; done > "$T/o1.out"
@@ -3230,6 +3234,9 @@ dppref "dpp_akm on psk2" "dpp_akm=1 refused with security psk2" network=1 ssid=a
 dppref "dpp_akm without dpp" "dpp_akm=1 needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_akm=1
 unset GT_BE98_GEN_DPP_AKM
 dppref "pkex without dpp" "dpp_pkex= needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_pkex=Code1234
+{ net 1 a sae password1 2g 1; printf 'dpp=1\ndpp_pkex=Code1234\n'; net 2 b sae password2 2g 2; printf 'dpp=1\ndpp_pkex=Code1234\n'; } > "$T/dppw"
+dppref "one word on two networks" "is the code word of network 1 too" "$(cat "$T/dppw")"
+rm -f "$T/slots"; gen "$T/dppw" -S; check "one word on two networks with -S: both run, the word stays with the first" "0 Code1234 - 0" "$? $(awk '$1 == "dpp" { printf "%s ", $9 }' "$T/o/plan")$(grep -c '^skipped' "$T/o/plan")"
 dppref "pkex too short" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 dpp_pkex=short1
 dppref "pkex with a space-free symbol" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 'dpp_pkex=Code;1234'
 check "dpp refused: the PKEX code is never echoed" "0" "$(grep -c 'Code;1234' "$T/err")"

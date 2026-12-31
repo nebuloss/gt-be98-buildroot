@@ -2698,7 +2698,7 @@ dpp_netkey() {
 	was=$(cat "$f.of" 2>/dev/null)
 	is=$(echo "$k $3" | sha256sum | cut -d' ' -f1)
 	[ "$was" = "$is" ] && [ -n "$k" ] && { echo "$k"; return 0; }
-	if [ -n "$k" ] && [ -n "$was" ]; then
+	if [ -n "$k" ]; then	# (or nobody knows what it was made for: no record)
 		rm -f "$f.key" "$f.of"
 		slog "dpp: network $1 has another name or password: its old code is worth nothing now"
 	fi
@@ -2727,7 +2727,7 @@ dpp_forget() {
 	for k in "$DPP_DIR"/net-*.key; do
 		[ -f "$k" ] || continue
 		id=${k##*/net-}; id=${id%.key}
-		awk -v n="network=$id" '{ gsub(/^[ \t]+|[ \t]+$/, "") } /^(network|radio|station)=/ { c = ($0 == n) } c && /^dpp=/ { d = $0 } END { exit d != "dpp=1" }' "$f" && continue
+		awk -v n="network=$id" '{ gsub(/^[ \t]+|[ \t]+$/, ""); sub(/[ \t]*=[ \t]*/, "=") } /^(network|radio|station)=/ { c = ($0 == n) } c && /^dpp=/ { d = $0 } END { exit d != "dpp=1" }' "$f" && continue
 		rm -f "$k" "${k%.key}.of" "${k%.key}.pkex"
 		slog "dpp: network $id is gone or has no dpp=1 any more: its code is forgotten"
 	done

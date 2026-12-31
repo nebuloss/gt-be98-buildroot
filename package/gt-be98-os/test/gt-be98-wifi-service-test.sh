@@ -546,10 +546,12 @@ check "dpp: a code word is off after another password or name, on again with ano
 	"1:on 0:old 0:old 1:on 1:on 0:old 1:on " "$(cat "$T/dppw")"
 check "dpp: the word's record holds no word" "0 600" "$(grep -c Code "$DPP_DIR/net-1.pkex") $(stat -c %a "$DPP_DIR/net-1.pkex")"
 rm -f "$DPP_DIR/net-1.of"; dp
-check "dpp: a key without its record: kept, the record written" "0 configurator.key net-1.key net-1.of net-1.pkex " "$(gk) $(kf)"
+check "dpp: a key without its record may be of an older password: a new one, with its record" "1 configurator.key net-1.key net-1.of net-1.pkex " "$(gk) $(kf)"
 echo FAILSET > "$T/dppfail"; dp; rm -f "$T/dppfail"
 check "dpp: hostapd does not bind the code: the code goes, no URI is shown" "1 no" "$(echo "$dcmds" | tr '|' '\n' | grep -c '^bcawl3 DPP_BOOTSTRAP_REMOVE 1$' | sed 's/^2$/1/') $([ -f "$T/run/gt-be98-wifi/dpp/1.uri" ] && echo yes || echo no)"
 { cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=1; } > "$T/nets"; dp; k2=$(kf)
+sed -i 's/^dpp=1$/ dpp = 1 /' "$T/nets"; dp; dp
+check "dpp: dpp = 1 with spaces: the keys stay" "0 $k2" "$(gk) $(kf)"
 { cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=0; } > "$T/nets"; dp
 check "dpp: a second network's key, forgotten with its dpp=1; network 1 keeps its own" "configurator.key net-1.key net-1.of net-1.pkex net-2.key net-2.of |configurator.key net-1.key net-1.of net-1.pkex " "$k2|$(kf)"
 mv "$T/nets" "$T/nets.away"; ( dpp_forget ) >> "$T/out" 2>&1; mv "$T/nets.away" "$T/nets"
