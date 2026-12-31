@@ -1168,6 +1168,75 @@ for x in "sae-ext password1" "sae-ext-only password1" "owe -" "open -"; do
 done
 { net 1 a sae password1 2g 1; printf 'ft=1\nsae_pk=00112233445566778899aabbccddeeff:AAAA\n'; } > "$T/ftx"; rm -f "$T/slots"; gen "$T/ftx"
 check "ft=1 with sae_pk=: refused" "1" "$(grep -c 'network 1: ft=1 (802.11r) and sae_pk= exclude each other' "$T/err")"
+# ---- 10b9. several passwords for one name (network extra_password=VLAN|NAME|PASSWORD): the password file and the
+# AP_VLAN file of each BSS, the plan's pwnet lines; every refusal is of that network alone and says no password ----
+printf 'network=1 name=Default vlan=1\nnetwork=2 name=kids vlan=20\nnetwork=3 name=work vlan=30\nnetwork=4 name=lan vlan=5\n' > "$T/pwo"
+xp() { printf 'extra_password=%s\n' "$@"; }
+pw() { rm -f "$T/slots"; GT_BE98_VSTA=${V:-1} gen "$1" -L "$T/pwo"; r=$?; }
+modes() { (cd "$T/o" && ls -l psk-* vlan-* 2>/dev/null | cut -c1-10 | sort -u | tr '\n' ' '); }
+{ net 1 a psk2 password1 "2g 5gl" 5; net 2 b sae password2 "2g 6g" 5; } > "$T/pw0"
+{ net 1 a psk2 password1 "2g 5gl" 5; xp '20|the kids|  kid pass|word ' '30|work|password3' '5|cleaner|password4' '20|kids 2|vlanid=30 x'; net 2 b sae password2 "2g 6g" 5; } > "$T/pw1"
+check "-F: extra_password as the driver can, 8 per network" "feature extra_password 1 feature extra_password_max 8 |feature extra_password 0 feature extra_password_max 8 " \
+	"$(GT_BE98_VSTA=1 $SH "$G" -F | grep '^feature extra_pass' | tr '\n' ' ')|$(GT_BE98_VSTA=0 $SH "$G" -F | grep '^feature extra_pass' | tr '\n' ' ')"
+pw "$T/pw0"; cat "$T"/o/sec-* > "$T/pw0.sec"; cp "$T/o/plan" "$T/pw0.plan"
+check "extra_password: none: no file, no line" "0  0" "$r $(ls "$T/o" | grep -E '^(psk|vlan)-') $(cat "$T/o/plan" "$T"/o/sec-* | grep -cE 'pwnet|wpa_psk_file|vlan_file')"
+pw "$T/pw1"; check "extra_password: four taken, no warning" "0 0" "$r $(grep -c . "$T/err")"
+check "extra_password: the password file: the VLAN, any device, the password to the last space; its own VLAN has none" \
+	"vlanid=20 00:00:00:00:00:00   kid pass|word /vlanid=30 00:00:00:00:00:00 password3/00:00:00:00:00:00 password4/vlanid=20 00:00:00:00:00:00 vlanid=30 x/" "$(tr '\n' / < "$T/o/psk-bcawl3")"
+check "extra_password: the VLAN file: each VLAN once, its port, the network's bridge" "20 bcawl3.v20 brwifi100002/30 bcawl3.v30 brwifi100003/" "$(tr '\n' / < "$T/o/vlan-bcawl3")"
+check "extra_password: on every radio of the network, with its own ports; the other network has none" "psk-bcawl0 psk-bcawl3 vlan-bcawl0 vlan-bcawl3 |20 bcawl0.v20 brwifi100002" \
+	"$(ls "$T/o" | grep -E '^(psk|vlan)-' | tr '\n' ' ')|$(head -n1 "$T/o/vlan-bcawl0")"
+check "extra_password: the files are for root alone" "-rw------- " "$(modes)"
+check "extra_password: the sections gain the two lines and nothing else" "> vlan_file=$T/o/vlan-bcawl0/> vlan_file=$T/o/vlan-bcawl3/> wpa_psk_file=$T/o/psk-bcawl0/> wpa_psk_file=$T/o/psk-bcawl3/" \
+	"$(cat "$T"/o/sec-* | diff "$T/pw0.sec" - | grep '^[<>]' | sort | tr '\n' /)"
+check "extra_password: the plan: the bridges that hostapd needs, once each" "pwnet 1 brwifi100002 20 0/pwnet 1 brwifi100003 30 0/" "$(grep '^pwnet' "$T/o/plan" | tr '\n' /)"
+check "extra_password: in no plan line" 0 "$(grep -cE 'password[34]|kid pass' "$T/o/plan")"
+conf_ok "extra_password"
+sums() { awk '$1 == "bss" { printf "%s=%s ", $3, $NF }' "$1"; }
+sums "$T/o/plan" > "$T/pws1"; sed 's/^extra_password=30|work|password3$/extra_password=30|work|password5/' "$T/pw1" > "$T/pw2"; pw "$T/pw2"; sums "$T/o/plan" > "$T/pws2"
+check "extra_password: another password: the BSSes of that network change, the others do not" "bcawl0 bcawl3 " "$(tr ' ' '\n' < "$T/pws1" > "$T/pwa"; tr ' ' '\n' < "$T/pws2" | diff "$T/pwa" - | sed -n 's/^> \(.*\)=.*/\1/p' | sort | tr '\n' ' ')"
+pw "$T/pw1"; sums "$T/o/plan" | cmp -s - "$T/pws1"; check "extra_password: the same list, the same sums" 0 $?
+sed '1,/^vlan=5$/s/^vlan=5$/vlan=5\nisolate=1/' "$T/pw1" > "$T/pw2"; pw "$T/pw2"; check "extra_password: isolate=1 goes into the plan's lines" "pwnet 1 brwifi100002 20 1/pwnet 1 brwifi100003 30 1/" "$(grep '^pwnet' "$T/o/plan" | tr '\n' /)"
+V=0 pw "$T/pw1"
+check "extra_password: a driver without AP_VLAN: the own VLAN's stays, the three others are left out, said" "0 00:00:00:00:00:00 password4/ no 1" \
+	"$r $(tr '\n' / < "$T/o/psk-bcawl3") $([ -e "$T/o/vlan-bcawl3" ] && echo yes || echo no) $(grep -c 'network 1: 3 extra_password= for another VLAN ignored' "$T/err")"
+check "extra_password: ... no bridge asked for" 0 "$(grep -c '^pwnet' "$T/o/plan")"
+{ net 1 a psk2 password1 2g 5; xp '20|k|password3'; } > "$T/pw2"; V=0 pw "$T/pw2"
+check "extra_password: ... none left: as without" "0  0" "$r $(ls "$T/o" | grep -E '^(psk|vlan)-') $(cat "$T"/o/sec-* | grep -cE 'wpa_psk_file|vlan_file')"
+xp 1 2 3 4 5 6 7 8 | awk -F= '{ print $1 "=20|n" $2 "|password9" $2 }' > "$T/pw8"
+{ net 1 a psk2 password1 2g 5; cat "$T/pw8"; } > "$T/pw2"; pw "$T/pw2"; check "extra_password: eight taken" "0 8" "$r $(wc -l < "$T/o/psk-bcawl3" | tr -d ' ')"
+# refused: that network alone (-S), the list at a save; never with a password in the message
+pwno() {	# name message lines... (after network 1's own six)
+	w=$1 m=$2; shift 2
+	{ printf '%s\n' "$@"; net 2 b sae password2 2g 5; } > "$T/pw2"
+	rm -f "$T/slots"; GT_BE98_VSTA=1 gen "$T/pw2" -L "$T/pwo"; r=$?
+	check "extra_password refused: $w" "1 1 0" "$r $(grep -cF -- "network 1: $m" "$T/err") $(grep -cE 'password[1-9]|secret' "$T/err")"
+	rm -f "$T/slots"; GT_BE98_VSTA=1 gen "$T/pw2" -L "$T/pwo" -S; r=$?
+	check "... and the other network runs" "0 skipped 1 bcawl3 2" "$r $(grep '^skipped' "$T/o/plan") $(awk '$1 == "bss" { print $3, $5 }' "$T/o/plan")"
+}
+P1='extra_password=20|k|password3'; N1=$(net 1 a psk2 password1 2g 5)
+pwno "WPA2/WPA3" "extra_password= needs security=psk2" "$(net 1 a psk2sae password1 2g 5)" "$P1"
+pwno "WPA3" "extra_password= needs security=psk2" "$(net 1 a sae password1 2g 5)" "$P1"
+pwno "an open network" "extra_password= needs security=psk2" "$(net 1 a open x 2g 5 | sed '/^passphrase/d')" "$P1"
+pwno "6 GHz" "extra_password= is not possible on 6 GHz" "$(net 1 a psk2 password1 "2g 6g" 5)" "$P1"
+pwno "multi-link" "extra_password= refused with mld_ap=1" "$N1" mld_ap=1 "$P1"
+pwno "802.11r" "extra_password= refused with ft=1" "$N1" ft=1 "$P1"
+pwno "WPS" "extra_password= refused with wps=1" "$N1" wps=1 "$P1"
+pwno "4-address clients" "extra_password= refused with wds=1 and proxy_arp=1" "$N1" wds=1 "$P1"
+pwno "proxy ARP" "extra_password= refused with wds=1 and proxy_arp=1" "$N1" proxy_arp=1 "$P1"
+pwno "a rate limit" "extra_password= refused with rate_down" "$N1" rate_down=10000 "$P1"
+pwno "the main password again" "extra_password= k: the same password as passphrase=" "$N1" 'extra_password=20|k|password1'
+pwno "a password twice" "extra_password= l: the same password as k" "$N1" "$P1" 'extra_password=30|l|password3'
+pwno "a name twice" "extra_password= refused: name k listed twice" "$N1" "$P1" 'extra_password=30|k|password4'
+pwno "a VLAN of no network" "extra_password= k: no network on VLAN 40" "$N1" 'extra_password=40|k|password3'
+pwno "nine" "extra_password= refused: at most 8 per network" "$N1" "$(cat "$T/pw8")" "$P1"
+pwno "a short password" "extra_password= refused: k: the password must be 8-63" "$N1" 'extra_password=20|k|secret'
+pwno "a password of 64" "extra_password= refused: k: the password must be 8-63" "$N1" "extra_password=20|k|secret$(printf '%058d' 0)"
+pwno "no name" "extra_password= refused: its name must be 1-32 bytes" "$N1" 'extra_password=20| |password3'
+pwno "a long name" "extra_password= refused: its name must be 1-32 bytes" "$N1" "extra_password=20|$(printf '%033d' 0)|password3"
+pwno "VLAN 0" "extra_password= refused: its VLAN must be 1..4094" "$N1" 'extra_password=0|k|password3'
+pwno "no VLAN" "extra_password= refused: its VLAN must be 1..4094" "$N1" 'extra_password=|k|password3'
+pwno "two fields" "extra_password= refused: VLAN|NAME|PASSWORD" "$N1" 'extra_password=20|password3'
 # steer=1 (gt-be98-wifi-steer): only with kv=1; the BSS sections do not
 # change: the plan's kv line, and hostapd's station tracking on its radios
 check "-F: feature steer follows KV (0 | 1)" "feature steer 0|feature steer 1" \

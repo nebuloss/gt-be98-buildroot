@@ -252,7 +252,9 @@
 # links: isolate=1 holds for each of them, and for the hidden placeholder
 # BSSes gt-be98-mlo-<band> of the first MLO network (its password opens them:
 # D-MLO-ISO-3). The port of
-# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS. A Linux bridge
+# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS, and so does the
+# port of an extra password's devices (extra_password=: <netdev>.v<vlan>, in the
+# bridge of THAT VLAN, which counts the SSID as one of its own: plan pwnet). A Linux bridge
 # isolates PORT FROM PORT: an isolated BSS reaches the non-isolated members
 # of its network (the trunk VLAN, the jacks, the gateway address, a
 # non-isolated SSID's clients), never another isolated port.
@@ -524,18 +526,19 @@ vlan_prune() {
 # isolate the Wi-Fi ports (bcawl*, an AP MLD's mld<k>: the names of
 # gt-be98-netguard's rule 3) of the WIFI_ISOLATE bridges and the
 # WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header)
-# with their 4-address clients' ports <netdev>.sta<n> (matched by the
+# with their 4-address clients' ports <netdev>.sta<n> and the ports of their
+# extra passwords <netdev>.v<vlan> (matched by the
 # netdev, never listed: the guard reads no name with a dot), never the trunk
 # VLAN
 isolate_ports() {
-	local b p f
+	local b p f o
 	for b in $1; do
 		for p in "/sys/class/net/$b/brif"/*; do
 			[ -e "$p" ] || continue
 			p=${p##*/}
 			case "$p" in bcawl*|mld[0-9]*) ;; *) continue ;; esac
-			f=off
-			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" ${p%%.sta[0-9]*} "*) f=on ;; esac
+			f=off; o=${p%%.sta[0-9]*}; o=${o%%.v[0-9]*}
+			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" $o "*) f=on ;; esac
 			bridge link set dev "$p" isolated $f
 		done
 	done
@@ -794,7 +797,7 @@ br_prune() {
 
 # a config may only name bcawl* netdevs (bss= also mld<k>) and listed bridges
 conf_check() {
-	local c=$1 brs=$2 v
+	local c=$1 brs=$2 v w
 	# shellcheck disable=SC2013 # netdev names: no whitespace
 	for v in $(sed -nE 's/^(interface|bss)=/\1:/p' "$c"); do
 		case "$v" in
@@ -810,6 +813,14 @@ conf_check() {
 		*" $v "*) ;;
 		*) eerror "$c: bridge=$v is not in WIFI_BRIDGES"; return 1 ;;
 		esac
+	done
+	# the bridges of extra passwords (vlan_file=): hostapd makes one that is not there, and deletes it at its stop
+	# shellcheck disable=SC2013 # generated paths and bridge names: no whitespace
+	for v in $(sed -n 's/^vlan_file=//p' "$c"); do
+		[ -f "$v" ] || { eerror "$c: vlan_file=$v: missing"; return 1; }
+		for w in $(awk '{ print $3 }' "$v"); do
+			case " $brs " in *" $w "*) ;; *) eerror "$c: vlan_file= names $w, not in WIFI_BRIDGES"; return 1 ;; esac
+		done
 	done
 }
 
@@ -1180,7 +1191,7 @@ cand_save() {
 		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
 	done
 	# shellcheck disable=SC2013 # generated paths: no whitespace
-	for f in $(sed -n 's/^\(accept\|deny\)_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	for f in $(sed -n 's/^\(accept_mac_file\|deny_mac_file\|wpa_psk_file\|vlan_file\)=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
 	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
 	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
 	f=$(band_of "$d"); echo "$f" > "$t/band"
@@ -1587,7 +1598,7 @@ six_top() {
 # VLANs and isolation (WIFI_ISOLATE, WIFI_ISOLATE_BSS) stay those of the first
 # run, which l2.conf already holds (gt-be98-netguard)
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' mlds='' macs now='' up bp st sb sm
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' pwi='' mlds='' macs now='' up bp st sb sm
 	[ "${1:-}" = again ] || WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1637,17 +1648,19 @@ gen_networks() {
 	# the generator wrote the configs under gen.new: point the plan at gen
 	sed -i "s#$STATE/gen.new/#$STATE/gen/#g" "$STATE/gen/plan"
 	# the backhaul BSS's leaf list (accept_mac_file=) and every BSS's
-	# blocked clients (deny_mac_file=) name a file of gen too
+	# blocked clients (deny_mac_file=) name a file of gen too, and so do the
+	# extra passwords (wpa_psk_file=, vlan_file=)
 	for t in "$STATE"/gen/hostapd-*.conf "$STATE"/gen/bss-*.conf; do
-		[ -f "$t" ] && grep -q "^\(accept\|deny\)_mac_file=$STATE/gen.new/" "$t" &&
-			sed -i "s#^\(accept\|deny\)_mac_file=$STATE/gen.new/#\1_mac_file=$STATE/gen/#" "$t"
+		[ -f "$t" ] && grep -q "^\(accept_mac\|deny_mac\|wpa_psk\|vlan\)_file=$STATE/gen.new/" "$t" &&
+			sed -i "s#^\(accept_mac\|deny_mac\|wpa_psk\|vlan\)_file=$STATE/gen.new/#\1_file=$STATE/gen/#" "$t"
 	done
 	[ "${1:-}" = again ] && return 0
 	while read -r t a b c d; do
 		case $t in
 		# net <id> <bridge> <vlan> <isolate>: one line per SSID, several
 		# SSIDs of one network on the same bridge (listed once)
-		net)	case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$c" ;; esac
+		# pwnet: the same for the network on another VLAN of an extra_password= of SSID <id>
+		net|pwnet) case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$c" ;; esac
 			if [ "$d" = 1 ]; then iso_ids="$iso_ids $a"; case " $net_isb " in *" $b "*) ;; *) net_isb="$net_isb $b" ;; esac
 			else case " $net_opn " in *" $b "*) ;; *) net_opn="$net_opn $b" ;; esac; fi
 			continue ;;
@@ -1671,9 +1684,11 @@ gen_networks() {
 		case " $net_opn " in *" $b "*) mixed="$mixed $b" ;; *) net_iso="$net_iso $b" ;; esac
 	done
 	if [ -n "$mixed" ]; then
+		# an isolated SSID with an extra password into a mixed bridge: its port there (<bss>.v<vlan>) goes by its BSS
+		pwi=" $(awk -v m=" $mixed " '$1 == "pwnet" && $5 == 1 && index(m, " " $3 " ") { printf "%s ", $2 }' "$STATE/gen/plan")"
 		while read -r t a b c d _ _ e _; do
 			[ "$t" = bss ] || continue
-			case " $mixed " in *" $e "*) ;; *) continue ;; esac
+			case " $mixed " in *" $e "*) ;; *) case "$pwi" in *" $d "*) ;; *) continue ;; esac ;; esac
 			# an AP MLD: one bss line per link, one port
 			case "$mlds" in *" $b:"*)
 				case " $iso_bss " in *" $b "*) continue ;; esac
@@ -3126,7 +3141,7 @@ mlo_recover() {
 }
 
 status() {
-	local rc i d p live ports iso isb
+	local rc i d p o live ports iso isb
 	default_status
 	rc=$?
 	if wifi_loaded; then einfo "driver: bca_pcie_ipc loaded"; else einfo "driver: not loaded"; fi
@@ -3141,7 +3156,8 @@ status() {
 			for p in "/sys/class/net/$i/brif"/*; do
 				[ -e "$p" ] || continue
 				p=${p##*/}
-				case " $isb " in *" ${p%%.sta[0-9]*} "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
+				o=${p%%.sta[0-9]*}; o=${o%%.v[0-9]*}
+				case " $isb " in *" $o "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
 			done
 			einfo "bridge $i: ports $ports$(case " $iso " in *" $i "*) echo "(Wi-Fi ports isolated)" ;; esac)"
 		else

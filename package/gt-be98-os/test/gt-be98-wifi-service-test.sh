@@ -514,6 +514,24 @@ dn; check "block: ... and pushed at the next apply" 1 "$(echo "$dcmds" | tr '|' 
 check "block: a BSS that came back with an older list gets the block again" "bcawl3 DENY_ACL ADD_MAC $B1|" "$dcmds"
 : > "$T/nets"; apply; dn; rm -f "$T"/denyl-*
 check "block: no plan BSS: the records go" "" "$(ls "$T/run/gt-be98-wifi/deny" 2>/dev/null)"
+# 15c2. extra passwords (extra_password=): the files named under gen, a changed one restarts its BSS alone, a
+# bridge that is not there is refused before hostapd makes its own, the last good settings have their own copy
+export GT_BE98_VSTA=1; printf 'network=2 name=kids vlan=20\n' > "$T/objs"
+pn() { net 2 b sae password2 2g 2; net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|$1"; }
+pn kidpassword > "$T/nets"; rm -f "$T/slots"; apply; I=$(awk '$1 == "bss" && $5 == 1 { print $3 }' "$G/plan")
+check "extra password: started, the files under gen" "0 $G/psk-$I $G/vlan-$I 20 $I.v20 brwifi100002" \
+	"$rc $(sed -n 's/^wpa_psk_file=//p' "$G/bss-$I.conf") $(sed -n 's/^vlan_file=//p' "$G/bss-$I.conf") $(cat "$G/vlan-$I")"
+check "extra password: in the radio's config the same" 2 "$(grep -cE "^(wpa_psk|vlan)_file=$G/(psk|vlan)-$I\$" "$G/hostapd-bcawl3.conf")"
+apply; check "extra password: again: nothing restarted" "0 -" "$rc -$cmds"
+pn otherpassword > "$T/nets"; apply
+check "extra password: another one: that BSS alone, with it" "0 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-$I")"
+: > "$T/out"; ( conf_check "$G/bss-$I.conf" "brwifi1 brwifi2 brwifi100002" ) >> "$T/out" 2>&1; a=$?; ( conf_check "$G/bss-$I.conf" "brwifi1 brwifi2" ) >> "$T/out" 2>&1
+check "extra password: conf_check: its bridge has to be one of the service's" "0 1 1" "$a $? $(grep -c 'vlan_file= names brwifi100002, not in WIFI_BRIDGES' "$T/out")"
+a="$T/run/gt-be98-wifi"; rm -rf "$a/cand/bcawl3"; ( cand_save bcawl3 ) >> "$T/out" 2>&1
+check "extra password: the kept settings have their own copy, for root alone, and point at it" "1 -rw------- 1 $a/good/bcawl3/psk-$I" \
+	"$(grep -c otherpassword "$a/cand/bcawl3/psk-$I") $(ls -l "$a/cand/bcawl3/psk-$I" | cut -c1-10) $(grep -c "brwifi100002" "$a/cand/bcawl3/vlan-$I") $(sed -n 's/^wpa_psk_file=//p' "$a/cand/bcawl3/bss-$I.conf")"
+check "extra password: in no message" 0 "$(grep -cE 'kidpassword|otherpassword' "$T/out")"
+unset GT_BE98_VSTA; rm -f "$T/objs"; : > "$T/nets"; apply
 # 15d. [DPP] Wi-Fi Easy Connect: hostapd the configurator (dpp_apply after
 # every apply): one configurator for the process from a kept key, every BSS
 # of the network its configuration object, the anchor the QR bootstrap
