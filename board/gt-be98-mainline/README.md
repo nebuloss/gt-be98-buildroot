@@ -698,6 +698,16 @@ dhcpcd, exactly as before; every other mode is opt-in.
   PPPoE WAN on `rnr0` leaves its DHCP lease alone, only a static WAN on
   the bare port replaces the management lease (bench: never; product:
   through the trial).
+- **Upload limit** (`WAN_SHAPE_UP=500..2500000` kbit/s, off by default):
+  an HTB class with CAKE inside on the WAN's netdev (`rnr0`, `rnr0.<vid>`
+  or `pppoe-wan`), so that the queue forms in the router and not in the
+  modem. On untagged `rnr0` the tagged networks of the same port are not
+  limited. The flow offload leaves everything that goes out through such a
+  netdev on the CPU (`fc_tc_check`), tagged networks included. A change of
+  the limit alone starts no new session and asks no new lease. `status`:
+  `shape` (the kernel has CAKE), `shape_up`, `shape_max` (0: not measured),
+  `shape_err`. Tests: `test/gt-be98-wan-shape-test.sh` (also on a real
+  kernel, in a network namespace), `test/gt-be98-wan-shape-mutants.sh`.
 - **Runner offload**: the flow cache learns routed flows only between
   Runner ports or bridges over them (open-ethernet `flowcache.c`
   `fc_dev_candidate`, `fc_l3_resolve_devs` "ingress is not a Runner
