@@ -75,10 +75,13 @@
 #       routed subnet, a second repeated=1) is skipped too. The service
 #       passes it, so one bad network never takes every radio down; the web
 #       UI's dry run does not (-N without -S), so a bad network is refused
-#       at the save. List-wide errors still refuse the list: country=,
-#       radio=/station= blocks, a network id or block listed twice, the
-#       per-radio limit, slot.<band>=, bssid.6g= on a secondary, a second
-#       wps=1 network
+#       at the save. An option of a radio= block, or a value of one, that
+#       this version does not know (a list written by a later system) is
+#       left out with a warning: the radio runs with the default of it.
+#       List-wide errors still refuse the list: country=, a channel or width
+#       no radio= block may have, station= blocks, a network id or block
+#       listed twice, the per-radio limit, slot.<band>=, bssid.6g= on a
+#       secondary, a second wps=1 network
 #   -T  the local time the schedules are evaluated at: D = ISO weekday
 #       (1 = Monday .. 7 = Sunday, `date +%u`), HH:MM. Without -T every
 #       schedule is checked but treated as on (the service passes -T only
@@ -2373,6 +2376,8 @@ cur == "r" {
 		if (!((cr, k) in rafc)) rafck[cr] = rafck[cr] " " k
 		rafc[cr, k] = v
 	}
+	# a list that a later system wrote (the way back to this image): the option is lost, not every radio
+	else if (skipbad) warn("radio " cr ": " k "=" v " ignored: this system does not know it")
 	else err("radio " cr ": " k "=" v " refused")
 	next
 }

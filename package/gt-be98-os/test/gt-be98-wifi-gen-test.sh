@@ -2383,6 +2383,14 @@ gen "$T/sk3" -S; check "-S: only a bad network: accepted, no BSS, skipped + led 
 gen "$T/sk4" -S; check "-S control: a radio error still refuses the list" "1 yes" "$? $(grep -qF 'radio 5gl: channel 999' "$T/err" && echo yes || echo no)"
 { net 1 good sae password1 5gl 20; net 1 dup sae password1 5gl 21; } > "$T/sk5"
 gen "$T/sk5" -S; check "-S control: a network id twice still refuses the list" "1" "$?"
+# an option of a radio, or a value of one, that this version does not know (written by a later system)
+{ printf 'radio=5gl\nchannel=44\nwidth=80\nbe=1\nlater_option=12\npunct=later\nradio=2g\nchannel=6\n'; net 1 good sae password1 "2g 5gl" 20; } > "$T/sk7"
+gen "$T/sk7"; check "no -S: an unknown option of a radio refuses the list, by name" "1 1 1 0" \
+	"$? $(grep -c 'wifi-gen: radio 5gl: later_option=12 refused' "$T/err") $(grep -c 'wifi-gen: radio 5gl: punct=later refused' "$T/err") $(grep -c warning "$T/err")"
+gen "$T/sk7" -S; check "-S: left out with a warning, both radios run, the other options of the block stand" "0 bcawl3 bcawl0 1 1 yes 0" \
+	"$? $(awk '$1 == "bss" { printf "%s ", $3 }' "$T/o/plan")$(grep -c 'warning: radio 5gl: later_option=12 ignored' "$T/err") $(grep -c 'warning: radio 5gl: punct=later ignored' "$T/err") $(hdr_has bcawl0 channel=44) $(cat "$T"/o/hdr-* | grep -c 'later\|^punct_bitmap\|^#punct')"
+conf_ok "-S unknown radio option"
+check "-Q -S: the schedules are still answered" "0" "$($SH "$G" -n "$T/sk7" -Q -S -T "1 12:00" > /dev/null 2>&1; echo $?)"
 # -Q -S: the skipped network has no schedule state
 { printf 'network=2\nssid=novlan\nsecurity=psk2sae\npassphrase=password2\nbands=5gl\nschedule=daily@00:00-00:01\n'
   net 5 sch sae password5 5gl 50; printf 'schedule=daily@00:00-00:01\n'; } > "$T/sk6"

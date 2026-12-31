@@ -97,8 +97,12 @@ new() {	# a client out of the box
 	C "$WD/wpa_supplicant" -B -P "$w/wpas.pid" -i wlan0 -D nl80211 -c "$w/wpas.conf" -t -dd -f "$w/wpas.log"; until_ 5 W ping
 }
 joined() {	# joined NETWORK [SECS]: SSID, key, ping
+	# Both networks of the router hear a plug and invite it. A plug that was given its network by the first still
+	# answers the second once it has joined, off its channel, for up to a second: three pings again then, four times
+	# at most. A link that keeps losing some, or all, still fails
 	until_ "${2:-12}" sh -c "'$WD/wpa_cli' -p '$w/wpas' -i wlan0 status | grep -q wpa_state=COMPLETED"; sleep 0.5
-	echo "$(sv ssid) $(sv key_mgmt) ping=$(C ping -q -c 3 -i 0.2 -W 1 "10.77.$1.1" 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p')"
+	for _i in 1 2 3 4; do _p=$(C ping -q -c 3 -i 0.2 -W 1 "10.77.$1.1" 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p'); [ "$_p" != 3 ] || break; done
+	echo "$(sv ssid) $(sv key_mgmt) ping=$_p"
 }
 mycode() { W dpp_bootstrap_get_uri "$(W dpp_bootstrap_gen type=qrcode mac="$(C cat /sys/class/net/wlan0/address)" "$@" | tail -1)" | tail -1; }
 ap || { echo "FAIL the access point does not come up"; exit 1; }
