@@ -12,7 +12,8 @@
 # hostapd's own behaviour (2.12 and master), not of the lines tested here; WORKDIR/move-<n>.* shows two "authentication OK (FT)".
 # Cells, about a minute after the builds:
 #   S  security=sae: joins with FT-SAE, moves 2.4 -> 5 -> 2.4 GHz -> 5 by FT (no SAE, no 4-way handshake on the way),
-#      ping and broadcast after each move
+#      ping and broadcast after each move; then its FT Authentication is repeated while it is connected (CVE-2026-156772,
+#      test/ft-replay.py): the connection has to stay. Red with a hostapd without patch 0024
 #   P  security=psk2: the same with FT-PSK
 #   M  security=psk2sae: an FT-SAE client and an FT-PSK client, one move each
 #   N  control: no key (-k left out): the client joins with SAE and logs in again in full when it moves
@@ -114,11 +115,20 @@ move() {	# move BSSID: how it logged in, connected, ping, broadcast
 	b=$(A ping -b -c 3 -i 0.2 -W 1 10.77.0.255 2>/dev/null | grep -c 'bytes from 10.77.0.2:')
 	echo "${how#+} $r ping=$p bcast=$b"
 }
+again() {	# again replay|open: the frame, then is the client still connected
+	d0=$(grep -ac CTRL-EVENT-DISCONNECTED "$w/wpas.log") a0=$(grep -ac 'authentication: STA=' "$w/hapd.log")
+	r=$(C python3 -I "$here/ft-replay.py" wlan0 "$(sv bssid)" "$(sv freq)" "$w/wpas.log" "$1" 2>&1 | tail -1); sleep 1
+	echo "$r ping=$(C ping -q -c 5 -i 0.2 -W 1 10.77.0.1 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p') dis=$(($(grep -ac CTRL-EVENT-DISCONNECTED "$w/wpas.log") - d0)) ap=$(($(grep -ac 'authentication: STA=' "$w/hapd.log") - a0))"
+}
 OK="FT yes ping=3 bcast=3"
 if ap sae -k "$w/ft.key" && sta FT-SAE "ieee80211w=2"; then
 	check "S joined with FT-SAE and PMF" "FT-SAE 2" "$(sv key_mgmt) $(sv pmf)"
 	check "S 2.4 -> 5 GHz by FT" "$OK" "$(move "$B5")"; check "S back" "$OK" "$(move "$B2")"; check "S and again" "$OK" "$(move "$B5")"
 	check "S still FT-SAE" "FT-SAE" "$(sv key_mgmt)"
+	# CVE-2026-156772: the client's own FT Authentication once more, while it is connected with PMF
+	check "S control: an Open Authentication leaves the connection alone" "sent=1 ack=1 ies=0 ping=5 dis=0 ap=1" "$(again open)"
+	check "S its last FT Authentication again leaves the connection alone" "ping=5 dis=0 ap=1" "$(again replay | sed 's/.*ies=[0-9]* //')"
+	check "S ... and it can still move by FT" "$OK" "$(move "$B2")"
 else check "S set up" up "not up"; fi
 if ap psk2 -k "$w/ft.key" && sta FT-PSK "ieee80211w=0"; then
 	check "P joined with FT-PSK" "FT-PSK" "$(sv key_mgmt)"
