@@ -1,0 +1,121 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] FT: group keys before the first FT answer; no "over the DS"
+ frames when that is off
+
+Three commits of hostapd's master (December 2026), on 2.12:
+  4e496705 FT: Initialize group keys before including the GTK in the FT response
+           (Pyry Kontio). The group keys of a network are made again when its
+           first station logs in with a 4-way handshake. A station that came by
+           FT before that had the old key, and got no broadcast from then on.
+  c451df3c FT: Discard received RRB frame is FT-over-DS is disabled
+           (Jouni Malinen). With ft_over_ds=0 any wired host could still send
+           hostapd the FT frames of "another access point".
+  e1e5146a FT: Discard FT Action frames from a STA that did not negotiate FT
+           (Jouni Malinen)
+Added for gt-be98: the same for the firmware's answer (patch 0008,
+wpa_ft_fbt_send), which carries the GTK.
+Test: package/gt-be98-os/test/build-hostapd-ft-pmf-test.sh (cells F, G).
+
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -2764,6 +2764,26 @@
+ }
+ 
+ 
++void wpa_auth_ensure_group_init(struct wpa_state_machine *sm)
++{
++#ifdef CONFIG_IEEE80211BE
++	int link_id;
++#endif /* CONFIG_IEEE80211BE */
++
++	if (!sm)
++		return;
++
++	wpa_group_ensure_init(sm->wpa_auth, sm->group);
++#ifdef CONFIG_IEEE80211BE
++	for_each_sm_auth(sm, link_id)
++		wpa_group_ensure_init(sm->mld_links[link_id].wpa_auth,
++				      sm->mld_links[link_id].wpa_auth->group);
++#endif /* CONFIG_IEEE80211BE */
++
++	return;
++}
++
++
+ SM_STATE(WPA_PTK, AUTHENTICATION2)
+ {
+ #ifdef CONFIG_IEEE80211BE
+@@ -8155,26 +8175,6 @@
+ }
+ 
+ 
+-void wpa_auth_ensure_group_init(struct wpa_state_machine *sm)
+-{
+-#ifdef CONFIG_IEEE80211BE
+-	int link_id;
+-#endif /* CONFIG_IEEE80211BE */
+-
+-	if (!sm)
+-		return;
+-
+-	wpa_group_ensure_init(sm->wpa_auth, sm->group);
+-#ifdef CONFIG_IEEE80211BE
+-	for_each_sm_auth(sm, link_id)
+-		wpa_group_ensure_init(sm->mld_links[link_id].wpa_auth,
+-				      sm->mld_links[link_id].wpa_auth->group);
+-#endif /* CONFIG_IEEE80211BE */
+-
+-	return;
+-}
+-
+-
+ u8 * wpa_auth_write_assoc_resp_eppke(struct wpa_state_machine *sm,
+ 				     u8 *pos, size_t max_len, bool is_ml)
+ {
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2610,6 +2610,12 @@
+ 
+ 	/* Fast BSS Transition Information */
+ 	if (auth_alg == WLAN_AUTH_FT) {
++		/*
++		 * FT skips AUTHENTICATION2. Initialize the group keys before
++		 * delivering the GTK so that a subsequent 4-way handshake does
++		 * not replace it without notifying this STA.
++		 */
++		wpa_auth_ensure_group_init(sm);
+ 		subelem = wpa_ft_gtk_subelem(sm, &subelem_len, reassoc,
+ 					     vlan_id);
+ 		if (!subelem) {
+@@ -2893,6 +2899,10 @@
+ 	if (!sm || !sm->wpa_auth || !sm->wpa_auth->cb->ft_fbt_resp)
+ 		return -1;
+ 	wpa_auth = sm->wpa_auth;
++	/* gt-be98 (device SME): this answer carries the GTK of the
++	 * Reassociation Response, see wpa_sm_write_assoc_resp_ies() */
++	if (status == WLAN_STATUS_SUCCESS)
++		wpa_auth_ensure_group_init(sm);
+ 	gsm = sm->group;
+ 	len = FBT_AR_IES + ies_len;
+ 	buf = os_zalloc(len);
+@@ -3805,7 +3815,7 @@
+ 	u8 action;
+ 	struct ft_rrb_frame *frame;
+ 
+-	if (sm == NULL)
++	if (!sm || !wpa_key_mgmt_ft(sm->wpa_key_mgmt))
+ 		return -1;
+ 
+ 	/*
+@@ -4833,6 +4843,11 @@
+ 		return -1;
+ 	}
+ 
++	if (!wpa_auth->conf.ft_over_ds) {
++		wpa_printf(MSG_DEBUG, "FT: Over-DS option disabled - discard");
++		return -1;
++	}
++
+ 	if (alen > data_len - sizeof(*frame)) {
+ 		wpa_printf(MSG_DEBUG, "FT: RRB frame too short for action "
+ 			   "frame");
