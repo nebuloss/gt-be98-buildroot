@@ -37,6 +37,11 @@ mutant gen "a group address" 's/(k == "block" && parsemac(v, tmo) && tmo\[0\] % 
 mutant gen "upper case kept" '/k == "block" && parsemac/,/blkseen/s/v = tolower(v)/v = v/'
 mutant gen "no deny_mac_file" '/print "deny_mac_file=" df > f/d'
 mutant gen "no feature word for multi-link" '/	feature block_mlo 1/d'
+# [DPP] the codes (section 15d of the service's tests runs with the part)
+mutant service "a code not bound to its network" 's/^		dpp_bind "\$ifn" "\$bid" "\$obj" || .*/		:/'
+mutant service "a code word not bound to its network" 's/^			dpp_bind "\$ifn" "\$bid" "\$obj" || .*/			:/'
+mutant service "a code that could not be bound stays" 's/^	dpp_cmd "\$1" "DPP_BOOTSTRAP_REMOVE \$2" > .*/	:/'
+mutant service "every BSS hands out its own network again" 's/^		obj="\(.*\)"$/&; dpp_cmd "$ifn" "SET dpp_configurator_params  $obj" > \/dev\/null/'
 mutant service "an unblock is not pushed" 's/\[ -s "\$f" \] || \[ -s "\$STATE\/deny\/\$i" \] ||/[ -s "$f" ] ||/'
 mutant service "hostapd asked although nobody is blocked" 's/\[ -s "\$f" \] || \[ -s "\$STATE\/deny\/\$i" \] || {.*/:/'
 mutant service "the links of an MLD forgotten" 's/\[ -e "\$s" \] && k="\$k \${s##\*\/}"/:/'
