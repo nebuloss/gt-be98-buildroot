@@ -752,7 +752,7 @@ procs() { : > "$FAKE/procs"; PATH="$T/count:$PATH" "$@" > /dev/null 2>&1; tr '\n
 mkdir -p "$T/st/net"
 for i in 1 2 3; do printf 'state routed\nbridge brwifi%s\ncidr 192.168.%s.1/24\nisolate 0\nmgmt 1\nstarts 2\nrefusals 0\nwhy \nipv6 slaac\nv6 active\naddr6 2001:db8:%s::1/64\nprefix6 2001:db8:%s::/64\npid 1\n' $i $i $i $i > "$T/st/net/$i"; done
 printf '#!/bin/sh\necho "wan-$1" >> "$FAKE/procs"\ncase "$1" in check) echo IFNAME=rnr0 ;; esac\n' > "$T/count/wan"; chmod +x "$T/count/wan"
-st3() { GT_BE98_GW_STATE="$T/st" GT_BE98_WAN="$T/count/wan" $SH "$GWT" status; }
+st3() { GT_BE98_GW_STATE="$T/st" GT_BE98_WAN="$T/count/wan" ${SH:-sh} "$GWT" status; }
 check "status of three networks: the WAN tool once, nothing else" "wan-check " "$(procs st3)"
 check "  and it says all three" 3 "$(st3 | grep -c '^net [123] routed brwifi[123] 192.168.[123].1/24 isolate=0 mgmt=1 starts=2 refusals=0 why=$')"
 echo "gt-be98-gw-test: $pass ok, $fail failed"
