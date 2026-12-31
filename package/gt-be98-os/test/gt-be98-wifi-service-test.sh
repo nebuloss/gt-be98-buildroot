@@ -1288,8 +1288,8 @@ check "MLO unchanged: no command, no restart" "|" "$(printf '%s' "$cmds" | tr '\
 # a blocked client on it: one list per link, each pushed to its own socket (hostapd refuses it there: no MAC ACL offload for an AP MLD)
 mkdir -p "$T/run/hostapd"; : > "$T/run/hostapd/mld0_link0"; : > "$T/run/hostapd/mld0_link1"
 { mlo_nets; echo block=$B1; } > "$T/nets"; apply; c0=$cmds; dn
-check "MLO block: no BSS changed; pushed on both links and on the two plain BSSes" \
-	"- bcawl0 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|mld0_link0 DENY_ACL ADD_MAC $B1|mld0_link1 DENY_ACL ADD_MAC $B1|" \
+check "MLO block: no BSS changed; pushed on both links, on the two plain BSSes and on the two placeholders (they have its password)" \
+	"- bcawl0 DENY_ACL ADD_MAC $B1|bcawl1 DENY_ACL ADD_MAC $B1|bcawl2 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|mld0_link0 DENY_ACL ADD_MAC $B1|mld0_link1 DENY_ACL ADD_MAC $B1|" \
 	"-$c0 $(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
 mlo_nets > "$T/nets"; apply; dn
 check "MLO unblock: taken off both links" 2 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^mld0_link[01] DENY_ACL DEL_MAC $B1$")"

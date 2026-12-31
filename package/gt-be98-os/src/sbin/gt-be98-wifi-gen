@@ -2245,7 +2245,7 @@ function newnet(v) {
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
-	owett[ci] = 0; owetp[ci] = 0
+	owett[ci] = 0; owetp[ci] = 0; blof[ci] = ci	# blof: the network whose block= list holds on this one's BSSes
 	dpp[ci] = 0; dpak[ci] = 0; dpk[ci] = ""
 }
 k == "network" {
@@ -2764,11 +2764,12 @@ END {
 				ssid[ci] = "gt-be98-mlo-" b; vlan[ci] = vlan[mldi]; nbr[ci] = nbr[mldi]; nb[ci] = 1; hasb[ci, b] = 1
 				# that network's password opens it, so it is isolated like it (the service does the port)
 				iso[ci] = iso[mldi]
+				blof[ci] = mldi		# and closed to the clients that network blocks
 			}
 		}
 		for (k = 0; k < nml; k++) {
 			mx = mldn[k]
-			newnet(mldid(k)); mlk[ci] = 1; mlif[ci] = "mld" k; mlof[ci] = mx; mlkid[k] = net[ci]
+			newnet(mldid(k)); mlk[ci] = 1; mlif[ci] = "mld" k; mlof[ci] = mx; blof[ci] = mx; mlkid[k] = net[ci]
 			sec[ci] = sec[mx]; pass[ci] = pass[mx]; ssid[ci] = ssid[mx]
 			rs[ci] = rs[mx]; rp[ci] = rp[mx]; rk[ci] = rk[mx]; as[ci] = as[mx]; ap[ci] = ap[mx]; ak[ci] = ak[mx]
 			vlan[ci] = vlan[mx]; nbr[ci] = nbr[mx]; iso[ci] = iso[mx]; maxc[ci] = maxc[mx]
@@ -2814,7 +2815,7 @@ END {
 		m = 0
 		for (bi = 1; bi <= nbands; bi++) if (BANDS[bi] != "6g" && ((i, BANDS[bi]) in hasb)) m++
 		if (!m) { warn("network " net[i] ": security owe-transition on 6 GHz only: rendered as OWE (6 GHz takes no open network)"); continue }
-		newnet(OWETM + net[i]); owetp[ci] = i; owett[i] = ci
+		newnet(OWETM + net[i]); owetp[ci] = i; owett[i] = ci; blof[ci] = i
 		sec[ci] = "owe"; ssid[ci] = owetn[i]; hid[ci] = 1; nb[ci] = m
 		for (bi = 1; bi <= nbands; bi++) if (BANDS[bi] != "6g" && ((i, BANDS[bi]) in hasb)) hasb[ci, BANDS[bi]] = 1
 		vlan[ci] = vlan[i]; rtd[ci] = rtd[i]; rep[ci] = rep[i]; nbr[ci] = nbr[i]; iso[ci] = iso[i]; maxc[ci] = maxc[i]
@@ -3578,8 +3579,9 @@ END {
 			if (iso[i] || parp[i]) print "ap_isolate=1" > f
 			# [clients] the blocked clients (block=), on every BSS but the backhaul (its accept list)
 			if (!bh[i]) {
-				# (a link of an MLD: the list of its network; every link writes the same file)
-				df = out "/deny-" ifn; di = mlk[i] ? mlof[i] : i
+				# (a BSS the generator adds for a network has that network's list: a link of an MLD, where every link
+				# writes the same file, the hidden half of owe-transition, a placeholder with an MLD's password)
+				df = out "/deny-" ifn; di = blof[i]
 				printf "" > df
 				for (dj = 1; dj <= nblk[di]; dj++) print blk[di, dj] > df
 				close(df)

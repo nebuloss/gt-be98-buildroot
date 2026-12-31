@@ -28,7 +28,9 @@ mutant() {	# mutant gen|service|steer NAME SED-EXPRESSION
 	if cmp -s "$here/../src/$f" "$T/$k/src/$f"; then echo same > "$T/$k/rc"; else run $k "$1" & fi
 }
 for p in gen service steer; do tree given-$p; run given-$p $p & done
-mutant gen "a link of an MLD without its network's list" 's/di = mlk\[i\] ? mlof\[i\] : i/di = i/'
+mutant gen "a link of an MLD without its network's list" 's/ blof\[ci\] = mx;//'
+mutant gen "the hidden half of owe-transition open to a blocked client" 's/; blof\[ci\] = i$//'
+mutant gen "a placeholder open to a blocked client" '/blof\[ci\] = mldi/d'
 mutant gen "one client twice" 's/if ((ci, v) in blkseen) nerrf/if (0) nerrf/'
 mutant gen "65 clients" 's/ && nblk\[ci\] < 64)/ \&\& nblk[ci] < 65)/'
 mutant gen "a group address" 's/(k == "block" && parsemac(v, tmo) && tmo\[0\] % 2 == 0/(k == "block" \&\& parsemac(v, tmo)/'
