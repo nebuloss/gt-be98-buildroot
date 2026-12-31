@@ -375,6 +375,8 @@ if [ $NFT_OK != 2 ] && command -v python3 >/dev/null 2>&1; then
 	ip link add tk type veth peer name xt
 	for i in ja jc tk; do ip link set \$i master brwifi1; done
 	for i in brwifi1 ja xa jc xc tk xt; do ip link set \$i up; done
+	# a port forwards up to 10 ms after "up" (the kernel's link watch); a frame sent before is lost
+	for i in ja jc tk; do n=0; until ip -d link show \$i | grep -q 'state forwarding' || [ \$n -ge 100 ]; do sleep 0.02; n=\$((n + 1)); done; done
 	${NFT:-/sbin/nft} -f "$T/gk.nft"
 	python3 -I "$T/gk.py"
 	${NFT:-/sbin/nft} list counters table bridge gt_be98_lan_guard | tr -d '\n\t' ; echo
@@ -436,6 +438,8 @@ if [ $NFT_OK != 2 ] && command -v python3 >/dev/null 2>&1; then
 	ip link add tk type veth peer name xt
 	for i in jv tk; do ip link set \$i master brwifi1; done
 	for i in brwifi1 jv xv tk xt; do ip link set \$i up; done
+	# a port forwards up to 10 ms after "up" (the kernel's link watch); a frame sent before is lost
+	for i in jv tk; do n=0; until ip -d link show \$i | grep -q 'state forwarding' || [ \$n -ge 100 ]; do sleep 0.02; n=\$((n + 1)); done; done
 	${NFT:-/sbin/nft} -f "$T/gj.nft"
 	python3 -I "$T/gj.py"
 	${NFT:-/sbin/nft} list table bridge gt_be98_lan_guard > "$T/gj.list"
