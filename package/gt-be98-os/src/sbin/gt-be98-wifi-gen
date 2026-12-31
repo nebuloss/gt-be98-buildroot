@@ -826,12 +826,25 @@
 #                                   every BSS of the network hands out the
 #                                   same configuration. The configurator
 #                                   and bootstrap keys are generated on the
-#                                   box once and kept in /etc/hostapd/dpp
-#                                   (saved with /etc/hostapd), so a printed
-#                                   QR code and every Connector stay valid
+#                                   box and kept in /etc/hostapd/dpp (saved
+#                                   with /etc/hostapd): a printed QR code
+#                                   stays good until the network's name or
+#                                   password changes, its dpp=1 or the
+#                                   network goes, or gt-be98-wifi-dpp new.
+#                                   It hands out THIS network, whichever BSS
+#                                   answers (hostapd patch 0030)
 #                                   The other way round, a device's own code
 #                                   given to the router: gt-be98-wifi-dpp add
-#     dpp_akm=0|1                   with dpp=1 (lane dpp), default 0. 1: the
+#     dpp_akm=0|1                   ⛔1 IS LEFT OUT with a warning, the network
+#                                   runs and joins by password (2026-12-31):
+#                                   all networks share one configurator key
+#                                   and no group, so the Connector of one
+#                                   network (a guest's) opens every other
+#                                   network with dpp_akm=1, for good. It comes
+#                                   back with a group per network that changes
+#                                   with name and password. Only the tests
+#                                   turn it on (GT_BE98_GEN_DPP_AKM=1). It is:
+#                                   with dpp=1 (lane dpp), default 0. 1: the
 #                                   network also runs the DPP AKM (hostapd
 #                                   wpa_key_mgmt ... DPP): an enrollee gets
 #                                   a DPP Connector beside the passphrase
@@ -1664,7 +1677,7 @@ if grep -q '^[[:space:]]*extra_password[[:space:]]*=' "$NETS" 2>/dev/null; then 
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v vsta="$VSTA" -v pwmax="$PWMAX" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
+	-v dpakok="${GT_BE98_GEN_DPP_AKM:-0}" -v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v vsta="$VSTA" -v pwmax="$PWMAX" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
 	-f /proc/self/fd/3 "$S" "$NETS" 3<<'GEN-AWK-END' || exit 1
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
@@ -2588,6 +2601,9 @@ END {
 			sec[ci] = (stapsec != "") ? stapsec : stsec
 			pass[ci] = (stappass != "") ? stappass : stpass
 			vlan[ci] = stvlan; nb[ci] = 1; hasb[ci, stab] = 1
+			# it leads into the bridge of the networks with that vlan=: closed to every client one of them blocks
+			for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan)
+				for (j = 1; j <= nblk[i]; j++) if (!((ci, blk[i, j]) in blkseen)) { blkseen[ci, blk[i, j]] = 1; blk[ci, ++nblk[ci]] = blk[i, j] }
 			warn("station " stprim ": repeater=ap: the AP \"" ssid[ci] "\" on radio " stab " (network " APID "), the uplink channel, bridged with the station (vlan " stvlan ")")
 		}
 	} else if (nsta && !stap && (stapssid != "" || stapsec != "" || stappass != ""))
@@ -2689,6 +2705,10 @@ END {
 			if (mld[i]) nerrf(i, tag ": dpp=1 refused with mld_ap=1 (the driver carries DPP frames on a plain BSS only)")
 			if (bh[i]) nerrf(i, tag ": dpp=1 refused on the backhaul")
 		}
+		if (dpak[i] && !(dpakok + 0)) {
+			warn(tag ": dpp_akm=1 ignored: a login key of one network would open the others too; devices join with the password")
+			dpak[i] = 0
+		}
 		if (dpak[i]) {
 			if (!dpp[i]) nerrf(i, tag ": dpp_akm=1 needs dpp=1")
 			else if (s != "psk2sae" && s != "sae") nerrf(i, tag ": dpp_akm=1 refused with security " s ": the DPP AKM runs beside SAE (psk2sae, sae): the configurator of hostapd has no DPP+PSK credential")
@@ -2696,6 +2716,11 @@ END {
 		if (dpk[i] != "") {
 			if (!dpp[i]) nerrf(i, tag ": dpp_pkex= needs dpp=1")
 			else if (dpk[i] !~ /^[A-Za-z0-9]+$/ || length(dpk[i]) < 8 || length(dpk[i]) > 64) nerrf(i, tag ": dpp_pkex= must be 8 to 64 letters and digits")
+			# hostapd takes the first BSS that knows the word: with -S the second network runs without it
+			else if (dpk[i] in dpkof) {
+				if (skipbad) { warn(tag ": its dpp_pkex= is the code word of network " dpkof[dpk[i]] " too: left out here"); dpk[i] = "" }
+				else nerrf(i, tag ": its dpp_pkex= is the code word of network " dpkof[dpk[i]] " too: a word opens one network")
+			} else dpkof[dpk[i]] = net[i]
 		}
 		# [open-wifi MC2UC] (header): not on the MLO network (its mld0 transmits per link, unconverted;
 		# proxy ARP there is unmeasured), proxy ARP not with 4-address clients (their AP_VLAN ports

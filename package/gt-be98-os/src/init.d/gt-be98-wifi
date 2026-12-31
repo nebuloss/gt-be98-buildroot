@@ -2760,13 +2760,26 @@ dpp_netkey() {
 	was=$(cat "$f.of" 2>/dev/null)
 	is=$(echo "$k $3" | sha256sum | cut -d' ' -f1)
 	[ "$was" = "$is" ] && [ -n "$k" ] && { echo "$k"; return 0; }
-	if [ -n "$k" ] && [ -n "$was" ]; then
+	if [ -n "$k" ]; then	# (or nobody knows what it was made for: no record)
 		rm -f "$f.key" "$f.of"
 		slog "dpp: network $1 has another name or password: its old code is worth nothing now"
 	fi
 	k=$(dpp_key "net-$1" "$2") || return 1
 	(umask 077; echo "$k $3" | sha256sum | cut -d' ' -f1 > "$f.of")
 	echo "$k"
+}
+# may code word $2 of network $1 be used with name and password $3? Whoever was told a word before they changed would be
+# given the new password, so a word is good for the ones it was first used with (net-<id>.pkex: the word, the word with
+# them; both hashed). The state for the web page: $STATE/dpp/<id>.pkex says on, or old (another word is needed)
+dpp_word() {
+	local f="$DPP_DIR/net-$1.pkex" w all st=on
+	w=$(echo "word $2" | sha256sum | cut -d' ' -f1)
+	all=$(echo "$2 $3" | sha256sum | cut -d' ' -f1)
+	if [ "$(sed -n 1p "$f" 2>/dev/null)" != "$w" ]; then
+		(umask 077; mkdir -p "$DPP_DIR" && printf '%s\n%s\n' "$w" "$all" > "$f.new" && mv -f "$f.new" "$f") || st=old	# not recorded: not used
+	elif [ "$(sed -n 2p "$f")" != "$all" ]; then st=old; fi
+	echo "$st" > "$STATE/dpp/$1.pkex"
+	[ "$st" = on ]
 }
 # the codes of networks that left the list, or their dpp=1
 dpp_forget() {
@@ -2776,8 +2789,8 @@ dpp_forget() {
 	for k in "$DPP_DIR"/net-*.key; do
 		[ -f "$k" ] || continue
 		id=${k##*/net-}; id=${id%.key}
-		awk -v n="network=$id" '{ gsub(/^[ \t]+|[ \t]+$/, "") } /^(network|radio|station)=/ { c = ($0 == n) } c && /^dpp=/ { d = $0 } END { exit d != "dpp=1" }' "$f" && continue
-		rm -f "$k" "${k%.key}.of"
+		awk -v n="network=$id" '{ gsub(/^[ \t]+|[ \t]+$/, ""); sub(/[ \t]*=[ \t]*/, "=") } /^(network|radio|station)=/ { c = ($0 == n) } c && /^dpp=/ { d = $0 } END { exit d != "dpp=1" }' "$f" && continue
+		rm -f "$k" "${k%.key}.of" "${k%.key}.pkex"
 		slog "dpp: network $id is gone or has no dpp=1 any more: its code is forgotten"
 	done
 }
@@ -2847,7 +2860,9 @@ dpp_apply() {
 		dpp_bind "$ifn" "$bid" "$obj" || { ewarn "dpp: network $id: hostapd did not bind the code to the network: no code"; continue; }
 		uri=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GET_URI $bid")
 		case $uri in DPP:*) echo "$uri" > "$STATE/dpp/$id.uri"; echo "$ifn" > "$STATE/dpp/$id.bss"; echo "$bid" > "$STATE/dpp/$id.bid" ;; esac
-		if [ "$pkex" != - ]; then	# a code word has a key of its own kind, a new one each time
+		if [ "$pkex" != - ] && ! dpp_word "$id" "$pkex" "$ssid $cred"; then
+			ewarn "dpp: network $id has another name or password than its code word was made for: the word is off, choose another (dpp_pkex=)"
+		elif [ "$pkex" != - ]; then	# a code word has a key of its own kind, a new one each time
 			bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=pkex")
 			dpp_bind "$ifn" "$bid" "$obj" || { ewarn "dpp: network $id: hostapd did not bind the PKEX code to the network: no PKEX"; bid=x; }
 			[ "$bid" = x ] || case $(dpp_cmd "$ifn" "DPP_PKEX_ADD own=$bid code=$pkex") in ''|*[!0-9]*) ewarn "dpp: network $id: hostapd refused the PKEX code" ;; esac

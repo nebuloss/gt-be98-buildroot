@@ -5,6 +5,7 @@
 # On a Linux BUILD host with mac80211_hwsim, as root; everything runs in two network namespaces, the radios are virtual.
 # hwsim is own-MLME (mac80211): never our driver or its firmware.
 #   sudo sh test/dpp-hwsim-test.sh HOSTAPD_SRC WPAS_SRC WORKDIR     (as ft-hwsim-test.sh; about a minute after the builds)
+# AKM=1: with the login by Connector, which gt-be98-wifi-gen leaves out in every system (dpp_akm=); without it as shipped.
 # Networks: 1 "dpp-one" (WPA3, 2.4 + 5 GHz), 2 "dpp-two" (WPA2/WPA3 with dpp_akm=1 and a PKEX code, 2.4 GHz). Cells:
 #   Q  the client scans network 1's code (the URI the service wrote): it gets the password and joins, ping
 #   G  the same with network 2's code, sent to all and then to network 1's BSS by name: network 2's credentials, never the
@@ -21,6 +22,7 @@
 #   R  what `add` refuses; a device added twice is kept once
 #   M  a code replaced and a reload while the router is asking (hostapd patch 0028; hostapd is built with AddressSanitizer)
 set -u
+AKM=${AKM:-0}; K2=SAE; [ "$AKM" = 0 ] || { K2=DPP; export GT_BE98_GEN_DPP_AKM=1; }
 hsrc=${1:?HOSTAPD_SRC}; wsrc=${2:?WPAS_SRC}; w=${3:?WORKDIR}
 here=$(cd "$(dirname "$0")" && pwd)
 S=$here/../src
@@ -119,16 +121,16 @@ check "Q a phone scans the router's code: joins network 1" "dpp-one SAE ping=3" 
 U2=$(cat "$w/run/gt-be98-wifi/dpp/2.uri")
 for v in "to all:s/M:[^;]*;//" "to network 1's BSS:s/M:[^;]*;/M:$(echo "$M2" | tr -d :);/"; do
 	new; p=$(W dpp_qr_code "$(echo "$U2" | sed "${v#*:}")" | tail -1); W dpp_auth_init "peer=$p role=enrollee" > /dev/null
-	check "G network 2's code sent ${v%%:*}: network 2's credentials" "dpp-two DPP ping=3 0" "$(joined 2) $(grep -ac 'DPP: Config Object.*dpp-one\|DPP-CONFOBJ-SSID dpp-one' "$w/wpas.log")"
+	check "G network 2's code sent ${v%%:*}: network 2's credentials" "dpp-two $K2 ping=3 0" "$(joined 2) $(grep -ac 'DPP: Config Object.*dpp-one\|DPP-CONFOBJ-SSID dpp-one' "$w/wpas.log")"
 done
 new; u=$(mycode chan=81/6)
 check "C a plug's code added to network 2: waiting or asked" "OK asking" "$(D add 2 "$u")"
 W dpp_listen 2437 role=enrollee > /dev/null
-check "B the plug only listens, on our channel: asked, joins network 2" "dpp-two DPP ping=3" "$(joined 2)"
+check "B the plug only listens, on our channel: asked, joins network 2" "dpp-two $K2 ping=3" "$(joined 2)"
 new; u=$(mycode chan=81/1)
 check "C another plug's code (channel 1), from stdin: waiting" "OK waiting" "$(echo "$u" | D add 2)"
 W dpp_chirp own=1 iter=3 > /dev/null
-check "C it announces itself: joins network 2, not the BSS that heard it first" "dpp-two DPP ping=3" "$(joined 2 20)"
+check "C it announces itself: joins network 2, not the BSS that heard it first" "dpp-two $K2 ping=3" "$(joined 2 20)"
 new; u=$(mycode)
 D add 2 "$u" > /dev/null; check "R added again, to network 1: kept once" "OK 1 1" "$(D add 1 "$u" | cut -d' ' -f1) $(D list | grep -c "$(echo "$u" | sed 's/.*K:[^;]*\(.\{16\}\);;$/\1/')") $(D list | tail -1 | cut -d' ' -f1)"
 W dpp_chirp own=1 iter=3 > /dev/null
@@ -138,7 +140,7 @@ check "M a code replaced, then a reload, while the router asks: hostapd uses no 
 new; mycode > /dev/null; W dpp_chirp own=1 iter=2 > /dev/null
 check "U a plug nobody added gets nothing" "  ping=0 heard" "$(joined 1 8 | sed 's/ping=$/ping=0/') $(grep -aq 'DPP: No matching bootstrapping information found' "$w/hapd.log" && echo heard)"
 new; i=$(W dpp_bootstrap_gen type=pkex | tail -1); W dpp_pkex_add own="$i" init=1 role=enrollee code=Code1234 > /dev/null
-check "P the code word: joins network 2" "dpp-two DPP ping=3" "$(joined 2 15)"
+check "P the code word: joins network 2" "dpp-two $K2 ping=3" "$(joined 2 15)"
 l=$(D list | wc -l)
 check "N a new code for network 1: another URI, the devices added stay" "OK yes $l" "$(D new 1) $([ "$(cat "$w/run/gt-be98-wifi/dpp/1.uri")" != "$U1" ] && echo yes) $(D list | wc -l)"
 new; p=$(W dpp_qr_code "$U1" | tail -1); W dpp_auth_init "peer=$p role=enrollee" > /dev/null
@@ -153,11 +155,13 @@ k1=$(cat "$w/keys/"*.key | md5sum); ap || echo "FAIL the access point does not c
 check "A hostapd started again: the same codes and keys" "$U1 $k1" "$(cat "$w/run/gt-be98-wifi/dpp/1.uri") $(cat "$w/keys/"*.key | md5sum)"
 # the client keeps its old key for good (header of gt-be98-wifi-gen, dpp_akm=): it is made to forget it
 W pmksa_flush > /dev/null; W reassociate > /dev/null
-check "A the Connector it was given before is still good" "dpp-two DPP ping=3" "$(joined 2 15)"
+check "A what it was given before (AKM=1: its Connector) is still good" "dpp-two $K2 ping=3" "$(joined 2 15)"
+if [ "$AKM" != 0 ]; then	# only a client with a Connector can ask
 : > "$w/wpas.log"; h=$(grep -ac 'DPP: Reconfig Announcement from' "$w/hapd.log")
 W raw DPP_RECONFIG "$(W list_networks | awk '/CURRENT/ { print $1 }')" iter=2 > "$w/reconfig.out"; sleep 9
 check "F a client of network 2 asks for a new configuration: heard, and no other network's" "OK yes 0" \
 	"$(tail -1 "$w/reconfig.out") $([ "$(grep -ac 'DPP: Reconfig Announcement from' "$w/hapd.log")" -gt "$h" ] && echo yes) $(W list_networks | grep -c dpp-one)"
+fi
 for x in "2 http://x" "2 DPP:C:81/1;;" "2 DPP:K:MDkw;" "2 DPP:K:MD kw;;" "7 $u" "x $u" "1 DPP:K:MDkwEwYH;;"; do
 	check "R refused: add $(echo "$x" | cut -c1-24)" "$(case "$x" in 7*|x*) echo "ERR network" ;; *YH*) echo "ERR refused" ;; *) echo "ERR uri" ;; esac) 1" "$(D add "${x%% *}" "${x#* }" | tr '\n' ' '; D add "${x%% *}" "${x#* }" > /dev/null; echo $?)"
 done

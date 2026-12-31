@@ -57,6 +57,7 @@ one 1 "$d2" password-main; want "D clients" "$(cross)" "$N"; want "D broadcasts"
 ctl() { $A python3 -I -c 'import os, socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); p = sys.argv[1] + "-t"; s.bind(p); s.settimeout(10); s.connect(sys.argv[1]); s.send(sys.argv[2].encode()); print(s.recv(99).decode().strip()); os.unlink(p)' "$w/hctl/$d1" "$1"; }
 want "F stopped and started" "$(ctl DISABLE) $(ctl ENABLE)" "OK OK"; sleep 1
+n=0; for d in "$d1" nfbr5 nfbr6; do $A ip neigh replace 10.78.$((n ? n + 4 : 0)).2 lladdr ff:ff:ff:ff:ff:ff nud permanent dev $d; n=$((n + 1)); done	# (a link that went down lost them)
 one 1 "$d2" password-five; one 2 "$d3" password-main
 want "F clients" "$(cross)" "$N"; want "F broadcasts" "$(casts)" "main1=0 main2=100 five1=100 five2=0 six1=0 six2=0"
 kill "$(cat "$w/hapd.pid")"; j=0; while [ $j -lt 20 ] && kill -0 "$(cat "$w/hapd.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.3; j=$((j + 1)); done
