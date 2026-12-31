@@ -530,6 +530,23 @@ check "extra password: conf_check: its bridge has to be one of the service's" "0
 a="$T/run/gt-be98-wifi"; rm -rf "$a/cand/bcawl3"; ( cand_save bcawl3 ) >> "$T/out" 2>&1
 check "extra password: the kept settings have their own copy, for root alone, and point at it" "1 -rw------- 1 $a/good/bcawl3/psk-$I" \
 	"$(grep -c otherpassword "$a/cand/bcawl3/psk-$I") $(ls -l "$a/cand/bcawl3/psk-$I" | cut -c1-10) $(grep -c "brwifi100002" "$a/cand/bcawl3/vlan-$I") $(sed -n 's/^wpa_psk_file=//p' "$a/cand/bcawl3/bss-$I.conf")"
+# no bridge for its network: that password alone goes; the BSS, the radio and the other SSID stay, and it comes back
+net_up() { echo "$1" >> "$T/brlog"; echo "up $*" >> "$T/l2log"; [ "$1" != "${NOBR:-}" ]; }
+NOBR=brwifi100002; pn otherpassword > "$T/nets"; apply
+check "extra password, no bridge: said, an error of the service, its BSS alone again" "1 1 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf|" \
+	"$rc $(grep -c "BSS $I: its extra passwords for VLAN 20 are left out" "$T/out") $(echo "$cmds" | tr '\n' '|')"
+check "extra password, no bridge: neither file has it, both SSIDs run, the file is for root alone" "0 0 2 -rw-------" \
+	"$(grep -c otherpassword "$G/psk-$I") $(grep -c brwifi "$G/vlan-$I") $(hapd | tr ' ' '\n' | grep -c '^bcawl3') $(ls -l "$G/psk-$I" | cut -c1-10)"
+apply; check "extra password, no bridge: the next apply restarts nothing" "1 -" "$rc -$cmds"
+NOBR=; apply
+check "extra password: the bridge is there again: the BSS with its password" "0 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-$I")"
+net_up() { echo "$1" >> "$T/brlog"; echo "up $*" >> "$T/l2log"; return 0; }
+# on the FIRST access point of a radio
+{ net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|kidpassword"; } > "$T/nets"; rm -f "$T/slots"; apply
+{ net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|otherpassword"; } > "$T/nets"; apply
+check "extra password on a radio's first BSS: another one starts the radio again, with it" "0 REMOVE bcawl3|ADD bss_config=phy3:$G/hostapd-bcawl3.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-bcawl3")"
+sed -i 's/vlan=20/vlan=20 x=/; s/^network=2 /network=7 /' "$T/objs"; apply
+check "extra password: the same VLAN, another bridge: started again" "0 REMOVE bcawl3|ADD bss_config=phy3:$G/hostapd-bcawl3.conf| 20 bcawl3.v20 brwifi100007" "$rc $(echo "$cmds" | tr '\n' '|') $(cat "$G/vlan-bcawl3")"
 check "extra password: in no message" 0 "$(grep -cE 'kidpassword|otherpassword' "$T/out")"
 unset GT_BE98_VSTA; rm -f "$T/objs"; : > "$T/nets"; apply
 # 15d. [DPP] Wi-Fi Easy Connect: hostapd the configurator (dpp_apply after
@@ -1036,6 +1053,27 @@ check "R1 status: the previous-settings line, non-zero" "yes 1" \
 	"$(grep -q ' E radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed: ' "$T/out" && echo yes || echo no) $src"
 : > "$T/out"; ( prev_report ) >> "$T/out" 2>&1
 check "R1 prev_report outside the apply that restored: the same line, a warning" "1" "$(grep -c '! radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed' "$T/out")"
+# R1a: the previous settings come back with the passwords of NOW: one that was taken out stays out, a kept one works
+rm -rf "$T/slots" "$T"/state-* "$T/fail" "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"; export GT_BE98_VSTA=1
+printf 'network=2 name=kids vlan=20\nnetwork=3 name=work vlan=30\n' > "$T/objs"
+xn() { net 1 a psk2 password1 "2g 5gl" 1; for x in "$@"; do echo "extra_password=$x"; done; }
+for c in "both gone" "one gone" "WPA3 now"; do
+	rm -f "$T/fail"; : > "$T/nets"; at 3990	# (nothing of the round before)
+	rm -rf "$T/slots" "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+	xn "20|kid|kidpassword" "30|work|workpassword" > "$T/nets"; at 4000; at 4001
+	case $c in
+	both*) xn > "$T/nets"; w="0 0|" ;;
+	one*) xn "30|work|workpassword" > "$T/nets"; w="0 1|30 bcawl0.v30 brwifi100003" ;;
+	*) xn | sed 's/=psk2$/=sae/' > "$T/nets"; w="0 0|" ;;
+	esac
+	sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4002
+	check "R1a previous settings, extra passwords, $c: put back, with the passwords of now" "ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf $w 1 -rw-------" \
+		"$(echo "$cmds" | tail -n1) $(grep -c kidpassword "$GD/bcawl0/psk-bcawl0") $(grep -c workpassword "$GD/bcawl0/psk-bcawl0")|$(grep . "$GD/bcawl0/vlan-bcawl0") $(grep -c '^wpa_passphrase=password1$' "$GD/bcawl0/hostapd-bcawl0.conf") $(ls -l "$GD/bcawl0/psk-bcawl0" | cut -c1-10)"
+done
+rm -f "$T/fail"; : > "$T/nets"; at 3991; rm -rf "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+unset GT_BE98_VSTA; rm -rf "$T/objs" "$T/slots" "$T/fail"
+{ net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"; at 3000; at 3001
+sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 3002
 # R1b: another new save that fails too: tried once, the previous ones back again, a new record
 sed -i 's/^channel=44$/channel=48/' "$T/nets"; at 3300
 check "R1b another new save (48): tried, failed, previous back; the record names 48" \

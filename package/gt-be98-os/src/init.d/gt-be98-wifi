@@ -795,6 +795,26 @@ br_prune() {
 	done
 }
 
+# extra passwords whose network has no bridge (not in $1: net_up refused it, said there): those passwords alone are
+# left out, not the radio. The BSS gets another sum, so it starts again once the bridge is there
+pw_bridges() {
+	local f i v b bad rc=0
+	for f in "$STATE"/gen/vlan-*; do
+		[ -f "$f" ] || continue
+		i=${f##*/vlan-}; bad=
+		while read -r v _ b; do case " $1 " in *" $b "*) ;; *) bad="$bad $v" ;; esac; done < "$f"
+		for v in $bad; do
+			eerror "BSS $i: its extra passwords for VLAN $v are left out: that network has no bridge"
+			rc=1
+			# (contents replaced, not the files: they are for root alone)
+			b=$(grep -v "^$v " "$f"); echo "$b" > "$f"
+			b=$(grep -v "^vlanid=$v " "$STATE/gen/psk-$i"); echo "$b" > "$STATE/gen/psk-$i"
+			sed -i "s/^\(bss [^ ]* $i .*\)\$/\1-no$v/" "$STATE/gen/plan"
+		done
+	done
+	return $rc
+}
+
 # a config may only name bcawl* netdevs (bss= also mld<k>) and listed bridges
 conf_check() {
 	local c=$1 brs=$2 v w
@@ -1250,6 +1270,31 @@ prev_restorable() {
 	return 0
 }
 
+# the network of BSS $2 in the generated configs of directory $1
+bss_net() {
+	awk -v i="$2" '/^(interface|bss)=/ { c = substr($0, index($0, "=") + 1) } c == i && /^# network / { print $3; exit }' "$1/hostapd-${2%%-*}.conf" 2>/dev/null
+}
+
+# extra passwords (extra_password=) are no setting that fails a radio: the previous settings run with those of the
+# wanted list, or with none where that network has none any more. So a password that was taken out stays out, and no
+# port goes into a bridge that this service has let go or no longer isolates. Empty files: hostapd reads no password
+prev_passwords() {
+	local g f i
+	for g in "$STATE"/good/*; do
+		for f in "$g"/psk-*; do
+			[ -f "$f" ] || continue
+			i=${f##*/psk-}
+			if [ -f "$STATE/gen/psk-$i" ] && [ "$(bss_net "$g" "$i")" = "$(bss_net "$STATE/gen" "$i")" ]; then
+				cat "$STATE/gen/psk-$i" > "$f"
+				cat "$STATE/gen/vlan-$i" > "$g/vlan-$i" 2>/dev/null
+			else
+				: > "$f"; : > "$g/vlan-$i"
+			fi
+		done
+	done
+	return 0
+}
+
 # the previous-settings record of radio $1: failed state $2, reason $3, the
 # automatic retry $4 (pending|running|failed|skipped), due at $5, note $6
 prev_write() {
@@ -1292,6 +1337,7 @@ restore_radio() {
 prev_restore() {
 	local d=$1 rs=pending ra note=''
 	prev_restorable "$d" || return 1
+	prev_passwords
 	rm -rf "$STATE/cand/$d"
 	# the ONE automatic retry of the failed settings (owner/coordinator
 	# 2026-12-07): after WIFI_PREV_RETRY_S (600) s; it failed: none more; an
@@ -2318,6 +2364,7 @@ apply_hostapd() {
 	2) gen_networks again || rc=1 ;;
 	*) rc=1 ;;
 	esac
+	pw_bridges "$brs" || rc=1
 	# the units: generated radios, then ready-made configs
 	rm -rf "$STATE/want"; mkdir -p "$STATE/want"
 	if [ -f "$plan" ]; then

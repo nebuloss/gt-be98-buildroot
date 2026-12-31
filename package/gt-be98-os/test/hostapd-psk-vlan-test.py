@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-# hostapd-psk-vlan-test.py HOSTAPD_SRC: patch hostapd/0030, the real hostapd_wpa_auth_update_vlan cut out of the tree
+# hostapd-psk-vlan-test.py HOSTAPD_SRC: patch hostapd/0032, the real hostapd_wpa_auth_update_vlan cut out of the tree
 # over a model of ap_sta_set_vlan / ap_sta_bind_vlan. Exit 0 = the table is right and each mutant is refused.
 import re,subprocess,sys,tempfile
 s=open(sys.argv[1]+'/src/ap/wpa_auth_glue.c').read()

@@ -1,0 +1,58 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] The entries of vlan_file stay when the access point stops
+
+With CONFIG_FULL_DYNAMIC_VLAN, vlan_deinit() takes every VLAN interface away
+through vlan_dellink(), which also freed its entry. For one that
+vlan_add_dynamic() made from a wildcard that is right. An entry of vlan_file is
+configuration, and nobody reads the file again: after hostapd_disable_iface()
+and hostapd_enable_iface() (a radar whose new channel needs its own check, a
+failed channel switch, the control interface) the BSS had no VLAN, and every
+station with a password of one (wpa_psk_file, vlanid=) was refused: "Invalid
+VLAN ID 5 in wpa_psk_file". RADIUS VLANs with a vlan_file: the same.
+
+Now an entry of the file is only marked as not configured.
+Test: package/gt-be98-os/test/multipsk-hwsim-test.sh, cell F (red before).
+
+diff -ru a/src/ap/ap_config.h b/src/ap/ap_config.h
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -141,6 +141,7 @@
+ 	char bridge[IFNAMSIZ + 1];
+ 	int configured;
+ 	int dynamic_vlan;
++	bool runtime; /* made by vlan_add_dynamic(), not read from the config */
+ #ifdef CONFIG_FULL_DYNAMIC_VLAN
+ 
+ #define DVLAN_CLEAN_WLAN_PORT	0x8
+diff -ru a/src/ap/vlan_full.c b/src/ap/vlan_full.c
+--- a/src/ap/vlan_full.c
++++ b/src/ap/vlan_full.c
+@@ -640,6 +640,17 @@
+ 			   "VLAN: Could not remove VLAN iface: %s: %s",
+ 			   vlan->ifname, strerror(errno));
+ 
++	if (!vlan->runtime) {
++		/*
++		 * An entry of vlan_file is configuration: the BSS needs it
++		 * again when the interface is enabled again (DFS, CSA, control
++		 * interface), and the file is not read a second time.
++		 */
++		vlan->configured = 0;
++		vlan->clean = 0;
++		return;
++	}
++
+ 	if (vlan == first)
+ 		hapd->conf->vlan = vlan->next;
+ 	else
+diff -ru a/src/ap/vlan_init.c b/src/ap/vlan_init.c
+--- a/src/ap/vlan_init.c
++++ b/src/ap/vlan_init.c
+@@ -211,6 +211,7 @@
+ 	if (vlan_desc)
+ 		n->vlan_desc = *vlan_desc;
+ 	n->dynamic_vlan = 1;
++	n->runtime = true;
+ 
+ 	ret = os_snprintf(n->ifname, sizeof(n->ifname), "%s%d%s",
+ 			  ifname, vlan_id, pos);

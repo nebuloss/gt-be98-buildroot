@@ -4026,9 +4026,9 @@ while read -r t a b c d e f g h; do
 			{ echo; echo "bss=$b"; cat "$sf"; } >> "$OUT/hostapd-$a.conf"
 		fi
 		{ echo "$H"; echo "interface=$b"; cat "$OUT/hdr-$a"; echo; cat "$sf"; } > "$h"
-		# a changed extra password changes the BSS: hostapd reads its file only at the start
+		# a changed extra password, or the bridge of one, changes the BSS: hostapd reads the files only at the start
 		s=$(sum "$sf")
-		if [ -f "$OUT/psk-$b" ]; then s=$({ echo "$s"; cat "$OUT/psk-$b"; } | sha256sum | cut -d' ' -f1); fi
+		if [ -f "$OUT/psk-$b" ]; then s=$({ echo "$s"; cat "$OUT/psk-$b" "$OUT/vlan-$b" 2>/dev/null; } | sha256sum | cut -d' ' -f1); fi
 		echo "bss $a $b $c $d $e $f $g $h $s" >> "$OUT/plan" ;;
 	mld)	echo "$t $a $b $c $d $e${f:+ $f}" >> "$OUT/plan" ;;	# [MLO-3LINK-2G4] $f: the 2.4 GHz link dev
 	net|pwnet|routed) echo "$t $a $b $c $d" >> "$OUT/plan" ;;

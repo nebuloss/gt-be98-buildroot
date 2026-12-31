@@ -12,6 +12,7 @@
 #   B  both password 5: broadcast and unicast arrive both ways
 #   C  client 2 password 6: nothing crosses
 #   D  client 1 the main password: it is on the main network again
+#   F  hostapd stops and starts the access point by itself (radar): as A again
 #   E  hostapd stopped: the bridges that it did not make are still there, its own interfaces are not
 set -u
 H=${1:?HOSTAPD}; S=${2:?WPA_SUPPLICANT}; w=${3:?WORKDIR}; here=$(cd "$(dirname "$0")" && pwd); PATH=$PATH:/sbin:/usr/sbin
@@ -52,6 +53,12 @@ want "A clients" "$(cross)" "$N"; want "A broadcasts" "$(casts)" "main1=0 main2=
 one 2 "$d3" password-five; want "B clients" "$(cross)" "$F"
 one 2 "$d3" password-six; want "C clients" "$(cross)" "$N"; want "C broadcasts" "$(casts)" "main1=0 main2=0 five1=100 five2=0 six1=0 six2=100"
 one 1 "$d2" password-main; want "D clients" "$(cross)" "$N"; want "D broadcasts" "$(casts)" "main1=100 main2=0 five1=0 five2=0 six1=0 six2=100"
+# F: hostapd stops and starts the access point by itself (a radar, a failed channel switch: the same two steps)
+ctl() { $A python3 -I -c 'import os, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); p = sys.argv[1] + "-t"; s.bind(p); s.settimeout(10); s.connect(sys.argv[1]); s.send(sys.argv[2].encode()); print(s.recv(99).decode().strip()); os.unlink(p)' "$w/hctl/$d1" "$1"; }
+want "F stopped and started" "$(ctl DISABLE) $(ctl ENABLE)" "OK OK"; sleep 1
+one 1 "$d2" password-five; one 2 "$d3" password-main
+want "F clients" "$(cross)" "$N"; want "F broadcasts" "$(casts)" "main1=0 main2=100 five1=100 five2=0 six1=0 six2=0"
 kill "$(cat "$w/hapd.pid")"; j=0; while [ $j -lt 20 ] && kill -0 "$(cat "$w/hapd.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.3; j=$((j + 1)); done
 want "E bridges after its stop" "$(for d in nfbr5 nfbr6 nfv5 nfv6; do $A ip link show $d > /dev/null 2>&1 && printf "$d "; done)" "nfbr5 nfbr6 "
 exit $bad

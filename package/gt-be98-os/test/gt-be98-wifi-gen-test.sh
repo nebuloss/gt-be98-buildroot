@@ -1196,6 +1196,8 @@ sums() { awk '$1 == "bss" { printf "%s=%s ", $3, $NF }' "$1"; }
 sums "$T/o/plan" > "$T/pws1"; sed 's/^extra_password=30|work|password3$/extra_password=30|work|password5/' "$T/pw1" > "$T/pw2"; pw "$T/pw2"; sums "$T/o/plan" > "$T/pws2"
 check "extra_password: another password: the BSSes of that network change, the others do not" "bcawl0 bcawl3 " "$(tr ' ' '\n' < "$T/pws1" > "$T/pwa"; tr ' ' '\n' < "$T/pws2" | diff "$T/pwa" - | sed -n 's/^> \(.*\)=.*/\1/p' | sort | tr '\n' ' ')"
 pw "$T/pw1"; sums "$T/o/plan" | cmp -s - "$T/pws1"; check "extra_password: the same list, the same sums" 0 $?
+sed 's/^network=2 name=kids/network=9 name=kids/' "$T/pwo" > "$T/pwo2"; rm -f "$T/slots"; GT_BE98_VSTA=1 gen "$T/pw1" -L "$T/pwo2"; sums "$T/o/plan" | tr ' ' '\n' > "$T/pws2"
+check "extra_password: another bridge for its VLAN: the BSSes change too" "bcawl0 bcawl3 " "$(diff "$T/pwa" "$T/pws2" | sed -n 's/^> \(.*\)=.*/\1/p' | sort | tr '\n' ' ')"
 sed '1,/^vlan=5$/s/^vlan=5$/vlan=5\nisolate=1/' "$T/pw1" > "$T/pw2"; pw "$T/pw2"; check "extra_password: isolate=1 goes into the plan's lines" "pwnet 1 brwifi100002 20 1/pwnet 1 brwifi100003 30 1/" "$(grep '^pwnet' "$T/o/plan" | tr '\n' /)"
 V=0 pw "$T/pw1"
 check "extra_password: a driver without AP_VLAN: the own VLAN's stays, the three others are left out, said" "0 00:00:00:00:00:00 password4/ no 1" \
