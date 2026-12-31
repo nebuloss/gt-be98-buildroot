@@ -1,0 +1,78 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] FT: the BSSs of one network in one process are one R0KH
+
+A roaming client names the key holder of its first login (R0KH-ID). When that
+login happened on another band of the same router, hostapd asks over the
+R0KH/R1KH protocol, with keys to configure and an answer that comes later: on
+the GT-BE98 120 ms, after the client had asked a second time.
+
+The firmware of the GT-BE98 has one R0KH-ID for each BSS and writes it into
+every (Re)Association Response, so all bands of a network have to use the same
+one, and the protocol cannot tell them apart any more.
+
+Take the PMK-R0 from the BSS of the same process that has it, when SSID, mobility
+domain and R0KH-ID are the same. No message, no key to configure, the answer is
+sent at once.
+Test: package/gt-be98-os/test/ft-hwsim-test.sh, cells S, M and K.
+
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -3137,6 +3137,35 @@
+ }
+ 
+ 
++struct wpa_ft_local_r0 {
++	const struct wpa_authenticator *own;
++	const u8 *spa;
++	const u8 *pmk_r0_name;
++	const struct wpa_ft_pmk_r0_sa *r0;
++};
++
++/* gt-be98: the BSSs of one network on the bands of one router are one R0KH:
++ * same SSID, mobility domain and R0KH-ID, one process. A key that another of
++ * them holds is taken from there, without a message. */
++static int wpa_ft_local_r0_cb(struct wpa_authenticator *a, void *ctx)
++{
++	struct wpa_ft_local_r0 *d = ctx;
++	const struct wpa_auth_config *own = &d->own->conf;
++
++	if (a == d->own || !a->ft_pmk_cache ||
++	    !wpa_key_mgmt_ft(a->conf.wpa_key_mgmt) ||
++	    a->conf.r0_key_holder_len != own->r0_key_holder_len ||
++	    os_memcmp(a->conf.r0_key_holder, own->r0_key_holder,
++		      own->r0_key_holder_len) != 0 ||
++	    os_memcmp(a->conf.mobility_domain, own->mobility_domain,
++		      MOBILITY_DOMAIN_ID_LEN) != 0 ||
++	    a->conf.ssid_len != own->ssid_len ||
++	    os_memcmp(a->conf.ssid, own->ssid, own->ssid_len) != 0)
++		return 0;
++	return wpa_ft_fetch_pmk_r0(a, d->spa, d->pmk_r0_name, &d->r0) == 0;
++}
++
++
+ static int wpa_ft_local_derive_pmk_r1(struct wpa_authenticator *wpa_auth,
+ 				      struct wpa_state_machine *sm,
+ 				      const u8 *r0kh_id, size_t r0kh_id_len,
+@@ -3163,8 +3192,20 @@
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: STA R0KH-ID matching local configuration");
+ 	if (wpa_ft_fetch_pmk_r0(sm->wpa_auth, sm->addr, req_pmk_r0_name, &r0) <
+-	    0)
+-		return -1; /* no matching PMKR0Name in local cache */
++	    0) {
++		struct wpa_ft_local_r0 d = {
++			.own = wpa_auth, .spa = sm->addr,
++			.pmk_r0_name = req_pmk_r0_name, .r0 = NULL
++		};
++
++		wpa_auth_for_each_auth(wpa_auth, wpa_ft_local_r0_cb, &d);
++		if (!d.r0)
++			return -1; /* no matching PMKR0Name in local cache */
++		r0 = d.r0;
++		wpa_printf(MSG_DEBUG,
++			   "FT: PMK-R0 taken from another BSS of this network");
++		sm->pairwise = r0->pairwise;
++	}
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: Requested PMKR0Name found in local cache");
+ 

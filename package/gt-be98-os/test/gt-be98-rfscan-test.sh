@@ -21,7 +21,7 @@ trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT
 fail=0 n=0
 check() {
 	n=$((n + 1))
-	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want [$2] got [$3]"; fail=1; fi
+	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want [$2] got [$3]"; fail=1; [ -z "${STOP:-}" ] || exit 1; fi	# STOP=1 (the mutants): the first failure ends it
 }
 PY=0; command -v python3 > /dev/null 2>&1 && PY=1
 # jq-like: jget <json file> <python expression on j>

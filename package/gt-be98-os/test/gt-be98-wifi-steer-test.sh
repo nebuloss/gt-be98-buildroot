@@ -50,7 +50,9 @@ case "$1" in
 SHOW_NEIGHBOR) cat "$FAKE/hap/$ifn.own" "$db" ;;
 SET_NEIGHBOR) grep -v "^$2 " "$db" > "$db.n"; shift; echo "$*" >> "$db.n"; mv "$db.n" "$db"; echo OK ;;
 REMOVE_NEIGHBOR) if grep -q "^$2 " "$db"; then grep -v "^$2 " "$db" > "$db.n"; mv "$db.n" "$db"; echo OK; else echo FAIL; fi ;;
-STA) if grep -qx "$2" "$FAKE/hap/$ifn.not" 2>/dev/null; then echo FAIL; elif [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
+STA) if grep -qx "$2" "$FAKE/hap/$ifn.not" 2>/dev/null; then echo FAIL
+	elif [ -f "$FAKE/hap/$ifn.$2" ]; then read -r f t < "$FAKE/hap/$ifn.$2"; echo "$2"; echo "flags=$f"; echo ext_capab=000008; echo AKMSuiteSelector=00-0f-ac-8; [ -z "$t" ] || echo "connected_time=$t"
+	elif [ -f "$FAKE/hap/sta.$2" ]; then echo "$2"; echo "flags=$(cat "$FAKE/hap/sta.$2.flags" 2>/dev/null || echo '[AUTH][ASSOC][AUTHORIZED]')"
 	echo "ext_capab=$(cat "$FAKE/hap/sta.$2")"; cat "$FAKE/hap/sta.$2.x" 2>/dev/null; else echo FAIL; fi ;;
 STA) ;;
 STA-FIRST|STA-NEXT) l=$FAKE/hap/$ifn.stas; [ -f "$l" ] || exit 0
@@ -314,7 +316,7 @@ check "never a disconnect of an associated station: no DENY_ACL ADD of C; no dea
 printf '%s 2 -60\n' $HB > "$T/hap/$A5.track"; echo $HB > "$T/hap/$A2.deny"; echo 1 > "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"
 timeout 10 $SH "$S" run; r=$?
 check "run: a leftover 2.4 GHz deny list is cleared at start (and the run exits: pid file)" "0 1 0" \
-	"$r $(grep -c "^STEER-HOLD clear if=$A2 rc=OK" "$T/log") $(wc -l < "$T/hap/$A2.deny" | tr -d ' ')"
+	"$r $(grep -c "^STEER-HOLD clear if=$A2 sta=$HB rc=OK" "$T/log") $(wc -l < "$T/hap/$A2.deny" | tr -d ' ')"
 rm -f "$T/hap/$A5.track" "$T/hap/$A6.track" "$T/run/gt-be98-wifi-steer.pid"
 
 # ---- 2d. never a backhaul station (q700: the leaf's backhaul radio held at
@@ -393,6 +395,17 @@ check "MLO result: V moved from the MLD to 5gl, U stayed" "1 1" "$(grep -c "^STE
 SY=00:00:5e:00:53:7d; echo 000008 > "$T/hap/sta.$SY"; printf '%s 1 -50\n%s 1 -50\n' $SY $SW > "$T/hap/$L0.track"
 tick; check "MLO hold: X heard on the 6 GHz link is held on 2.4 GHz, W on the MLD is not" "$SY" "$(cat "$T/hap/$M2.deny")"
 sta $SY -50 1000 1000 >> "$T/iw/mld0"; tick; check "MLO release: X joined the MLD" "1 0" "$(grep -c "^STEER-HOLD release reason=joined if=$M2 sta=$SY " "$T/log") $(grep -c . "$T/hap/$M2.deny")"
+# move by hand (2g.): from the 2.4 GHz BSS to a link; a station of the MLD to a plain BSS, never to a link of its own MLD
+for x in $M2 $M5 $N2 $N5; do printf '%s\n' "$SW" >> "$T/hap/$x.not"; done; : > "$T/cmds"
+check "MLO move: U from 2.4 GHz to 6 GHz: the 6 GHz link" "OK $BL0" "$($SH "$S" move $SU 6g)"
+check "MLO move: W on the MLD to 5 GHz-low" "OK $(bid "$M5")" "$($SH "$S" move $SW 5gl)"
+check "MLO move: W on the MLD to 5 GHz-high or 6 GHz: it is there" "ERR same-band ERR same-band" "$($SH "$S" move $SW 5gh) $($SH "$S" move $SW 6g)"
+check "MLO move: two requests in all" 2 "$(grep -c BSS_TM_REQ "$T/cmds")"
+rm -f "$T/hap/$M2.not" "$T/hap/$N2.not" "$T/hap/$N5.not"; printf '%s\n%s\n' "$SU" "$SV2" > "$T/hap/$M5.not"
+# a blocked client of the MLD's network (deny-mld0) is known by the name of each link
+echo $SW > "$T/run/gt-be98-wifi/gen/deny-mld0"
+check "MLO blocked: known by a link's name" "yes no" "$(sh -c "$(sed -n '/^ndev()/p;/^blocked()/p' "$S"); STATE=$T/run/gt-be98-wifi; blocked $L1 $SW && echo yes; blocked $M2 $SW || echo no" | tr '\n' ' ' | sed 's/ $//')"
+: > "$T/run/gt-be98-wifi/gen/deny-mld0"
 # a leaf's 4-address station on the MLD (AP_VLAN mld0.sta1) is found in the link's list and never touched
 W5=00:00:5e:00:53:7e; mkdir -p "$T/sysnet"; touch "$T/sysnet/mld0.sta1"; echo $W5 > "$T/hap/$L0.stas"; echo '[AUTH][ASSOC][AUTHORIZED][WDS]' > "$T/hap/sta.$W5.flags"; tick
 check "MLO 4addr: the 4-address station of the MLD is marked" 1 "$(grep -c "^STEER-SKIP reason=backhaul by=4addr sta=$W5$" "$T/log")"
@@ -404,6 +417,52 @@ check "MLO alone: the links name each other, nothing else" "$(lb bcawl1)|$(lb bc
 check "MLO: never a disconnect" 0 "$(cat "$T/cmds.a" "$T/log" | grep -ciE 'deauth|disassoc')"
 rm -rf "$T/run/gt-be98-wifi-steer" "$T"/iw/* "$T"/hap/*.deny "$T"/hap/*.db "$T/slots"
 mkplan "2g 5gl 6g"; own "$A2" one 510107; own "$A5" one 802409; own "$A6" one 83250e; own "$B2" two 510107; own "$B5" two 802409; tick
+# ---- 2f. blocked clients (block= of the list: the generator's deny-<if>,
+# lane clients) share the deny list: never cleared, held nor released ----
+BK=00:00:5e:00:53:5b
+grep -c . "$T/run/gt-be98-wifi/gen/deny-$A2" > "$T/x" 2>&1; check "blocked: the generator wrote an empty deny-$A2" "0" "$(cat "$T/x")"
+echo $BK > "$T/run/gt-be98-wifi/gen/deny-$A2"
+printf '%s\n%s\n' $BK $HB > "$T/hap/$A2.deny"; echo 1 > "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"
+timeout 10 $SH "$S" run
+check "blocked: run clears the leftover hold, keeps the blocked client" "$BK 1 0" \
+	"$(cat "$T/hap/$A2.deny") $(grep -c "^STEER-HOLD clear if=$A2 sta=$HB " "$T/log") $(grep -c "sta=$BK" "$T/log")"
+rm -f "$T/run/gt-be98-wifi-steer.pid"
+printf '%s 2 -60\n' $BK > "$T/hap/$A5.track"; : > "$T/log"; fill; tick
+check "blocked: heard on 5 GHz: never held (no ADD, no STEER-HOLD), still denied" "0 0 $BK" \
+	"$(grep -c "DENY_ACL ADD_MAC $BK" "$T/cmds") $(grep -c "sta=$BK" "$T/log") $(cat "$T/hap/$A2.deny")"
+# a station held, then blocked: its release leaves it on the list
+rm -f "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A2.deny"; fill; tick
+echo $BK > "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A5.track"; : > "$T/log"; fill; tick
+check "blocked: a hold released (unseen) after the block: rc=blocked, no DEL, still denied" "1 0 $BK" \
+	"$(grep -c "^STEER-HOLD release reason=unseen if=$A2 sta=$BK .* rc=blocked" "$T/log") $(grep -c "DEL_MAC $BK" "$T/cmds") $(cat "$T/hap/$A2.deny")"
+: > "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A2.deny"; rm -f "$T/hap/$A5.track"
+
+# ---- 2g. move MAC BAND (the web UI's Clients page): one BTM request ----
+MV=00:00:5e:00:53:6a MP=00:00:5e:00:53:6b MN=00:00:5e:00:53:6c
+echo 000008 > "$T/hap/sta.$MV"; echo '[AUTH][ASSOC][AUTHORIZED][MFP]' > "$T/hap/sta.$MV.flags"; echo 'AKMSuiteSelector=00-0f-ac-8' > "$T/hap/sta.$MV.x"
+echo 000008 > "$T/hap/sta.$MP"; echo 'AKMSuiteSelector=00-0f-ac-2' > "$T/hap/sta.$MP.x"
+echo 000000 > "$T/hap/sta.$MN"; echo 'AKMSuiteSelector=00-0f-ac-8' > "$T/hap/sta.$MN.x"
+: > "$T/cmds"; : > "$T/log"
+r=$($SH "$S" move $(echo $MV | tr a-f A-F) 6g); c=$?
+check "move: SAE + PMF station to 6g: OK, one request from its BSS to the 6g BSS alone" \
+	"0 OK $I6|$A2 BSS_TM_REQ $MV pref=1 abridged=1 valid_int=255 neighbor=$I6,0x0000008f,131,37,14,0301ff" \
+	"$c $r|$(grep "BSS_TM_REQ" "$T/cmds")"
+check "move: the STEER kind=manual line" "STEER kind=manual if=$A2 sta=$MV band=6g target=$I6 rc=OK" "$(grep "kind=manual" "$T/log")"
+: > "$T/cmds"
+mv_rc() { local o; o=$($SH "$S" move "$@"); echo "$o $?"; }
+check "move: WPA2-PSK station to 6g refused (6g-wpa3), no request" "ERR 6g-wpa3 1 0" "$(mv_rc $MP 6g) $(grep -c BSS_TM_REQ "$T/cmds")"
+check "move: no BSS Transition capability" "ERR no-btm 1" "$(mv_rc $MN 5gl)"
+check "move: already on that band" "ERR same-band 1" "$(mv_rc $MV 2g)"
+check "move: the network has no 5gh BSS" "ERR no-target 1" "$(mv_rc $MV 5gh)"
+check "move: a station not associated" "ERR not-associated 1" "$(mv_rc 00:00:5e:00:53:6f 5gl)"
+check "move: bad arguments: exit 2" "ERR usage 2|ERR usage 2" "$(mv_rc $MV 7g)|$(mv_rc nomac 5gl)"
+check "move control: no request for the refused moves" "0" "$(grep -c BSS_TM_REQ "$T/cmds")"
+# a BSS it left keeps an entry for a while (2.4 GHz is asked first): the live one counts
+two() { : > "$T/cmds"; echo "$1" > "$T/hap/$A2.$MV"; echo "$2" > "$T/hap/$A5.$MV"; $SH "$S" move $MV 6g > /dev/null; grep BSS_TM_REQ "$T/cmds" | cut -d'|' -f2 | cut -d' ' -f1; rm -f "$T/hap/$A2.$MV" "$T/hap/$A5.$MV"; }
+check "move: two entries: the one it logged in to last" "$A5" "$(two '[AUTH][ASSOC][AUTHORIZED][MFP] 900' '[AUTH][ASSOC][AUTHORIZED][MFP] 40')"
+check "move: two entries: an authorized one before one that is not" "$A5" "$(two '[AUTH][MFP] 10' '[AUTH][ASSOC][AUTHORIZED][MFP] 4000')"
+check "move: two entries: the first one when it is the live one" "$A2" "$(two '[AUTH][ASSOC][AUTHORIZED][MFP] 40' '[AUTH][ASSOC][AUTHORIZED][MFP] 900')"
+rm -f "$T"/hap/sta.$MV* "$T"/hap/sta.$MP* "$T"/hap/sta.$MN*
 
 # ---- 3. a BSS leaves the network: its entries are removed from the siblings ----
 : > "$T/log"

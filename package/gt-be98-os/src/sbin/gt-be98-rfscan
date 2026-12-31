@@ -126,6 +126,35 @@
 # After a move (or a refused one) the dwell clock restarts. The JSON's "reacs"
 # object says what the daemon is doing and why, for the page.
 #
+# PUNCTURING (the daemon, a radio whose config says "#punct=auto" only:
+# punct=auto of gt-be98-wifi-gen; off by default). A narrow neighbour (20 or 40
+# MHz) inside our 80, 160 or 320 MHz makes the radio wait for it or send
+# narrower; leaving out just its piece keeps the rest of the width. The daemon
+# asks hostapd for the channel we are on with another punct_bitmap (bit 0 = the
+# lowest 20 MHz); the driver sets it without announcing a channel switch, so no
+# client leaves.
+#  - one hole at a time: 20 MHz, or 40 MHz for a 40 MHz neighbour and always at
+#    320 MHz (802.11be Table 36-30). Never the primary 20 MHz, never the
+#    primary 80 of a 320 MHz channel (the firmware refuses it). An 80 MHz
+#    channel cannot leave out 40: such a neighbour changes nothing.
+#  - the neighbour is heard at PUNCT_DBM or more, and another network's frames
+#    fill PUNCT_BUSY_PCT of its piece in PUNCT_HOT fresh windows in a row (one
+#    per dwell there, so minutes apart). A network that only beacons is no
+#    reason to give up a piece. No split in the driver's record: no change.
+#  - the piece comes back when that network was not heard for NBR_TTL, or its
+#    piece is below PUNCT_FREE_PCT in PUNCT_HOT fresh windows in a row.
+#  - at most one change in PUNCT_DWELL s, counted from the last change of
+#    bitmap or channel. A change that was refused or did not come is not asked
+#    for again for REACS_BAD s.
+#  - NEVER ON A BLOCK WITH A RADAR CHANNEL: hostapd takes such a switch through
+#    its radar path, and after a radar it would carry the old bitmap to the
+#    new channel. The radar rules stay as they are; this leaves 6 GHz and the
+#    80 MHz blocks without radar.
+#  - a move to another channel (re-ACS, the page, a radar) ends the bitmap; the
+#    rule starts again there. A network inside the hole no longer counts
+#    against our own channel in the score.
+# The JSON's "puncture" object says what it does and why.
+#
 # STATE: $RUNDIR/gt-be98-rfscan/<band>/ (tmpfs). One lock per band: a scan
 # and the daemon's step never overlap.
 set -u
@@ -143,6 +172,11 @@ REACS_MAX_AGE=900
 REACS_BACKOFF=3
 REACS_HOLD=10
 REACS_BAD=7200
+PUNCT_DBM=-75
+PUNCT_BUSY_PCT=10
+PUNCT_FREE_PCT=5
+PUNCT_HOT=2
+PUNCT_DWELL=900
 # (the offline test only: run exits after this many ticks; 0 = forever)
 TICKS=${GT_BE98_TICKS:-0}
 
@@ -207,7 +241,13 @@ dev_dom() {
 
 # our own operating channel on $1: "<freq> <width> <center1>", empty when the
 # netdev is not an AP on a channel
-op_read() {
+op_read() { op_full "$1" | cut -d' ' -f1-3; }
+# the same and the puncturing in force, as a number: "<freq> <width> <center1> <bitmap>"
+op_full() {
+	local o
+	o=$(op_raw "$1"); [ -n "$o" ] && echo "${o% *} $((${o##* }))"
+}
+op_raw() {
 	$IW dev "$1" info 2>/dev/null | awk '
 		/^[[:space:]]*type / { t = $2 }
 		/^[[:space:]]*channel [0-9]+ \(/ {
@@ -215,9 +255,10 @@ op_read() {
 			for (i = 1; i <= NF; i++) {
 				if ($i == "width:") w = $(i + 1)
 				if ($i == "center1:") c = $(i + 1)
+				if ($i == "punctured:" && $(i + 1) ~ /^0x[0-9a-f]+$/) p = $(i + 1)
 			}
 		}
-		END { if (t == "AP" && f > 0) print f, (w > 0 ? w : 20), (c > 0 ? c : f) }'
+		END { if (t == "AP" && f > 0) print f, (w > 0 ? w : 20), (c > 0 ? c : f), (p != "" ? p : 0) }'
 }
 
 # the radio's channel table: "<freq> <ch> <disabled> <radar> <dfs state> <cac ms>"
@@ -448,14 +489,14 @@ do_scan() {	# <band> <dev> <freq list> <kind: scan|step>
 # ---- the view ----
 render() {	# <band> <dev>
 	local b=$1 d=$2 sd=$ST/$1 op serving=0 conf
-	op=$(op_read "$d")
+	op=$(op_full "$d")
 	[ -n "$op" ] && serving=1
 	conf=$(band_conf "$b")
 	phy_channels "$d" > "$sd/phych"
 	touch "$sd/cum" "$sd/win" "$sd/nbr" "$sd/meta"
 	awk -v band="$b" -v dev="$d" -v now="$(now)" -v op="$op" -v serving="$serving" -v margin="$MARGIN_PCT" \
 		-v chl="$(conf_get "$conf" chanlist)" -v fql="$(conf_get "$conf" freqlist)" -v modes="$(conf_modes "$conf")" \
-		-v maxage="$REACS_MAX_AGE" -v pol="$sd/reacs.n" '
+		-v maxage="$REACS_MAX_AGE" -v pol="$sd/reacs.n" -v ppol="$sd/punct.n" -v pdbm="$PUNCT_DBM" '
 		function clamp(v) { return v < 0 ? 0 : (v > 1 ? 1 : v) }
 		# a JSON string, escaped one character at a time (gsub replacement backslashes are not
 		# portable: busybox awk and gawk/mawk disagree); control characters are dropped
@@ -480,7 +521,7 @@ render() {	# <band> <dev>
 		FILENAME ~ /\/nbr$/ { m++; NB[m] = $1; NF_[m] = $2; NC[m] = $3; NW[m] = $4; NCT[m] = $5; NS[m] = $6; NSEEN[m] = $7; NH[m] = $8; NX[m] = ($9 == "-") ? "" : $9; next }
 		FILENAME ~ /\/meta$/ { k = $0; sub(/=.*/, "", k); v = $0; sub(/^[^=]*=/, "", v); META[k] = v; next }
 		END {
-			split(op, o, " "); of = o[1] + 0; ow = o[2] + 0; oc = o[3] + 0
+			split(op, o, " "); of = o[1] + 0; ow = o[2] + 0; oc = o[3] + 0; op_ = o[4] + 0
 			# per-neighbour overlap with our channel
 			for (i = 1; i <= m; i++) {
 				if (!serving) { NOV[i] = "unknown"; continue }
@@ -497,6 +538,9 @@ render() {	# <band> <dev>
 			printf ",\"split\":%s", (META["split"] == "1") ? "true" : "false"
 			# the automatic move (the daemon): what it is doing, how often it moved, how often a switch was not made
 			printf ",\"reacs\":{\"on\":%s,\"state\":%s,\"moves\":%d,\"not_made\":%d,\"refused\":%d,\"on_channel_s\":%s}", (("reacs" in META) && META["reacs"] !~ /^off/) ? "true" : "false", js(("reacs" in META) ? META["reacs"] : "not running yet"), META["reacs_moves"] + 0, META["reacs_failed"] + 0, META["reacs_refused"] + 0, ("reacs_since" in META) ? now - META["reacs_since"] : "null"
+			# leaving out the piece of a narrow neighbour (the daemon)
+			printf ",\"puncture\":{\"on\":%s,\"state\":%s,\"bitmap\":%d,\"changes\":%d,\"not_made\":%d}", (("punct" in META) && META["punct"] !~ /^off$/) ? "true" : "false", js(("punct" in META) ? META["punct"] : "not running yet"), op_, META["punct_changes"] + 0, META["punct_failed"] + 0
+			puncture()
 			# channels
 			printf ",\"channels\":["
 			for (i = 1; i <= n; i++) {
@@ -559,6 +603,7 @@ render() {	# <band> <dev>
 				# 2.4 GHz: 20 MHz channels 5 MHz apart; each mask is ~22 MHz wide
 				if (band == "2g") { x = ovl(lo(NCT[i], NW[i]) - 1, hi(NCT[i], NW[i]) + 1, c - w / 2 - 1, c + w / 2 + 1); pw = x / (NW[i] + 2) }
 				if (x <= 0) continue
+				if (mine && op_ && inhole(i, op_)) continue
 				if (pw > 1) pw = 1
 				keep = keep * (1 - pw * clamp((sg(i) + 90) / 40))
 			}
@@ -626,6 +671,63 @@ render() {	# <band> <dev>
 			for (i = 1; i <= m; i++) if (split(t[i], r, "@") == 2 && r[1] == KP[k] "/" KW[k] && r[2] + 0 > now) return 1
 			return 0
 		}
+		# puncturing. bit(m, k): bit k of bitmap m. hole(i): the bitmap that leaves out neighbour i, 0 when none may
+		function bit(m, k) { return int(m / 2 ^ k) % 2 }
+		function hole(i,   a, n, k, sb, pb, h) {
+			if (NW[i] != 20 && NW[i] != 40) return 0
+			if (lo(NCT[i], NW[i]) < lo(oc, ow) || hi(NCT[i], NW[i]) > hi(oc, ow)) return 0
+			sb = (lo(NCT[i], NW[i]) - lo(oc, ow)) / 20; pb = (of - 10 - lo(oc, ow)) / 20; n = NW[i] / 20
+			if (sb != int(sb)) return 0
+			if (ow == 320 && n == 1) { sb = int(sb / 2) * 2; n = 2 }	# 320 MHz leaves out 40 at least
+			if (n == 2 && (ow == 80 || sb % 2)) return 0
+			if (pb >= sb && pb < sb + n) return 0				# never the primary 20 MHz
+			if (ow == 320 && int(sb / 4) == int(pb / 4)) return 0		# nor the primary 80 of 320
+			return (n == 2 ? 3 : 1) * 2 ^ sb
+		}
+		# is every piece of neighbour i left out by bitmap m?
+		function inhole(i, m,   k, a, b) {
+			a = (lo(NCT[i], NW[i]) - lo(oc, ow)) / 20; b = (hi(NCT[i], NW[i]) - lo(oc, ow)) / 20
+			if (a != int(a) || a < 0 || b > ow / 20) return 0
+			for (k = a; k < b; k++) if (!bit(m, k)) return 0
+			return 1
+		}
+		# the airtime of other networks (percent) on the pieces of bitmap m, the busiest one; HW = the newest window
+		function holebusy(m,   k, f, p, v) {
+			p = "-"; HW = 0
+			for (k = 0; k < ow / 20; k++) {
+				f = lo(oc, ow) + 20 * k + 10
+				if (!bit(m, k) || !(f in WT) || WT[f] <= 0 || WO[f] == "-") continue
+				v = 100 * WO[f] / WT[f]; if (p == "-" || v > p) p = v
+				if (WAT[f] > HW) HW = WAT[f]
+			}
+			return p
+		}
+		# the inputs of the daemon (file ppol): why not here; the hole in force, whether a neighbour that made it is still
+		# heard, and its airtime; the best new hole. Airtimes in tenths of a percent
+		function puncture(   i, f, h, p, w, best, bp, bw, bi, heard, why) {
+			printf "" > ppol
+			why = ""
+			if (!serving) why = "not serving"
+			else if (band == "2g" || ow < 80) why = "narrower than 80 MHz"
+			else if (modes !~ / eht/) why = "no Wi-Fi 7 on this radio"
+			else for (f = lo(oc, ow) + 10; f < hi(oc, ow); f += 20) if (RAD[f]) why = "a radar channel in our block"
+			print "why=" why > ppol
+			if (why != "") { close(ppol); return }
+			best = 0; bp = -1; heard = 0
+			for (i = 1; i <= m; i++) {
+				h = hole(i); if (!h) continue
+				if (op_ && inhole(i, op_)) heard = 1
+				if (sg(i) < pdbm) continue
+				p = holebusy(h); if (p == "-") continue
+				if (p > bp) { bp = p; best = h; bw = HW; bi = i }
+			}
+			if (op_) { p = holebusy(op_); printf "cur=%d\nheard=%d\ncur_busy=%s\ncur_win=%d\n", op_, heard, (p == "-") ? "-" : int(10 * p), HW > ppol }
+			else print "cur=0" > ppol
+			if (best) printf "hole=%d\nbusy=%d\nwin=%d\nnbr=%d MHz on %d\n", best, int(10 * bp), bw, NW[bi], NC[bi] > ppol
+			KP[0] = of; KC[0] = oc; KW[0] = ow
+			print "args=" csargs(0) > ppol
+			close(ppol)
+		}
 		# the re-ACS inputs of the daemon (file pol): the airtime of others on a fresh, split window, and the
 		# best CAC-free allowed block beating ours by the margin (action move), else stay / none
 		function policy(act, why, k, cs, bs) {
@@ -679,6 +781,7 @@ render() {	# <band> <dev>
 	' "$sd/phych" "$sd/cum" "$sd/win" "$sd/nbr" "$sd/meta" > "$sd/json.n"
 	mv "$sd/json.n" "$sd/json"
 	[ -f "$sd/reacs.n" ] && mv "$sd/reacs.n" "$sd/reacs"
+	[ -f "$sd/punct.n" ] && mv "$sd/punct.n" "$sd/punct"
 	cat "$sd/json"
 }
 
@@ -766,6 +869,79 @@ reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey 
 	fi
 }
 
+# ---- puncturing: a narrow neighbour's piece left out (header) ----
+pun_get() { sed -n "s/^$2=//p" "$ST/$1/punct" 2>/dev/null | tail -n1; }
+puncture() {	# <band> <dev>, after this tick's render and re-ACS
+	local b=$1 d=$2 conf t cur want op since why hole busy win n bss0 ctrl st args r to what
+	conf=$(band_conf "$b")
+	if [ "$(conf_get "$conf" '#punct')" != auto ]; then meta_set "$b" punct off; return 0; fi
+	t=$(now); op=$(op_full "$d"); cur=${op##* }; op=${op% *}
+	[ -n "$op" ] || return 0
+	# the change asked for at an earlier tick: does the radio have it?
+	want=$(meta_get "$b" punct_want)
+	if [ -n "$want" ]; then
+		meta_set "$b" punct_want ''
+		if [ "$want" = "$op $cur" ]; then
+			meta_set "$b" punct_changes "$(($(meta_get "$b" punct_changes) + 1))"
+			log "PUNCT band=$b dev=$d: the radio leaves out $(printf 0x%04x "$cur") of $op"
+		else
+			meta_set "$b" punct_failed "$(($(meta_get "$b" punct_failed) + 1))"
+			meta_set "$b" punct_bad "$want@$((t + REACS_BAD))"
+			log "PUNCT band=$b dev=$d: asked for $want, the radio is on $op $cur: NOT made"
+		fi
+	fi
+	if [ "$(meta_get "$b" punct_op)" != "$op $cur" ]; then
+		meta_set "$b" punct_op "$op $cur"; meta_set "$b" punct_since "$t"; meta_set "$b" punct_n 0; meta_set "$b" punct_seen ''
+	fi
+	since=$(meta_get "$b" punct_since); since=${since:-$t}
+	[ -z "$(meta_get "$b" reacs_want)" ] || { meta_set "$b" punct "waits: the radio is changing its channel"; return 0; }
+	why=$(pun_get "$b" why)
+	if [ -n "$why" ]; then meta_set "$b" punct "not here: $why"; return 0; fi
+	n=$(meta_get "$b" punct_n); n=${n:-0}
+	if [ "$cur" != 0 ]; then
+		# back when nobody is there any more, or the piece stayed free
+		to=0; what="$(printf 0x%04x "$cur") left out"
+		busy=$(pun_get "$b" cur_busy); win=$(pun_get "$b" cur_win)
+		if [ "$(pun_get "$b" heard)" != 1 ]; then n=$PUNCT_HOT
+		elif [ "${busy:--}" != - ] && [ "$win" != "$(meta_get "$b" punct_seen)" ]; then
+			if [ "$busy" -lt $((PUNCT_FREE_PCT * 10)) ]; then n=$((n + 1)); else n=0; fi
+			meta_set "$b" punct_seen "$win"
+		fi
+	else
+		to=$(pun_get "$b" hole)
+		if [ -z "$to" ]; then meta_set "$b" punct_n 0; meta_set "$b" punct "watching: no narrow network in our channel"; return 0; fi
+		busy=$(pun_get "$b" busy); win=$(pun_get "$b" win); what="$(pun_get "$b" nbr): busy $((busy / 10)) %"
+		# the windows of one piece are counted, not those of two
+		[ "$(meta_get "$b" punct_to)" = "$to" ] || { n=0; meta_set "$b" punct_to "$to"; meta_set "$b" punct_seen ''; }
+		if [ "$win" != "$(meta_get "$b" punct_seen)" ]; then
+			if [ "$busy" -ge $((PUNCT_BUSY_PCT * 10)) ]; then n=$((n + 1)); else n=0; fi
+			meta_set "$b" punct_seen "$win"
+		fi
+	fi
+	meta_set "$b" punct_n "$n"
+	if [ "$n" -lt "$PUNCT_HOT" ]; then meta_set "$b" punct "$what"; return 0; fi
+	if [ $((t - since)) -lt "$PUNCT_DWELL" ]; then meta_set "$b" punct "$what, waits $((t - since))/$PUNCT_DWELL s"; return 0; fi
+	r=$(meta_get "$b" punct_bad)
+	if [ -n "$r" ] && [ "${r%@*}" = "$op $to" ] && [ "${r##*@}" -gt "$t" ]; then meta_set "$b" punct "$what, the radio did not take the change"; return 0; fi
+	bss0=$(band_bss0 "$b"); ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
+	[ -n "$bss0" ] || return 0
+	st=$($HAPCLI -p "$ctrl" -i "$bss0" status 2>/dev/null)
+	# hostapd serves, and answers for this radio (a multi-link network has several behind one name)
+	if [ "$(echo "$st" | sed -n 's/^state=//p' | head -n1)/$(echo "$st" | sed -n 's/^freq=//p' | head -n1)" != "ENABLED/${op%% *}" ]; then meta_set "$b" punct "$what, hostapd is busy"; return 0; fi
+	args=$(pun_get "$b" args)
+	# shellcheck disable=SC2086 # the chan_switch words
+	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $args punct_bitmap="$to" 2>&1)
+	meta_set "$b" punct_since "$t"; meta_set "$b" punct_n 0
+	if [ "$r" = OK ]; then
+		meta_set "$b" punct_want "$op $to"; meta_set "$b" punct "changing to $(printf 0x%04x "$to")"
+		log "PUNCT band=$b dev=$d $what: chan_switch 5 $args punct_bitmap=$to OK"
+	else
+		meta_set "$b" punct_failed "$(($(meta_get "$b" punct_failed) + 1))"; meta_set "$b" punct_bad "$op $to@$((t + REACS_BAD))"
+		meta_set "$b" punct "refused by hostapd"
+		log "PUNCT band=$b dev=$d chan_switch 5 $args punct_bitmap=$to refused: $(echo "$r" | head -n1)"
+	fi
+}
+
 # ---- the daemon's traffic gate ----
 radio_bytes() {	# <dev>: rx + tx bytes of every BSS netdev of the radio
 	local s=0 i v
@@ -812,6 +988,7 @@ tick() {	# one daemon pass over every serving radio
 		survey_refresh "$b" "$d"
 		render "$b" "$d" > /dev/null
 		reacs "$b" "$d" "$kbps"
+		puncture "$b" "$d"
 		unlock_band "$b"
 	done
 }

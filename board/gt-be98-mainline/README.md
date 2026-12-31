@@ -698,6 +698,16 @@ dhcpcd, exactly as before; every other mode is opt-in.
   PPPoE WAN on `rnr0` leaves its DHCP lease alone, only a static WAN on
   the bare port replaces the management lease (bench: never; product:
   through the trial).
+- **Upload limit** (`WAN_SHAPE_UP=500..2500000` kbit/s, off by default):
+  an HTB class with CAKE inside on the WAN's netdev (`rnr0`, `rnr0.<vid>`
+  or `pppoe-wan`), so that the queue forms in the router and not in the
+  modem. On untagged `rnr0` the tagged networks of the same port are not
+  limited. The flow offload leaves everything that goes out through such a
+  netdev on the CPU (`fc_tc_check`), tagged networks included. A change of
+  the limit alone starts no new session and asks no new lease. `status`:
+  `shape` (the kernel has CAKE), `shape_up`, `shape_max` (0: not measured),
+  `shape_err`. Tests: `test/gt-be98-wan-shape-test.sh` (also on a real
+  kernel, in a network namespace), `test/gt-be98-wan-shape-mutants.sh`.
 - **Runner offload**: the flow cache learns routed flows only between
   Runner ports or bridges over them (open-ethernet `flowcache.c`
   `fc_dev_candidate`, `fc_l3_resolve_devs` "ingress is not a Runner
@@ -881,3 +891,19 @@ Buildroot packages under their own licences (`make legal-info`). The kernel
 patches and drivers are GPL-2.0. The vendor firmware is proprietary and not
 redistributable: it is copied from local directories into the image only, and
 the image must not be published.
+
+## Wi-Fi Easy Connect (join by QR code)
+
+Network key `dpp=1` (off by default; psk2, psk2sae, sae; not a multi-link
+network, not the backhaul):
+- a phone scans the ROUTER's code: `/run/gt-be98-wifi/dpp/<id>.uri`, written
+  by `gt-be98-wifi` at every start and reload; its keys are kept in
+  `/etc/hostapd/dpp`, so a printed code stays good;
+- the router takes a DEVICE's code (printer, plug): `gt-be98-wifi-dpp add ID
+  URI`. The device gets the credentials of network ID when it announces
+  itself, or at once when it listens on our channel;
+- `dpp_pkex=CODE`: a code word instead of a QR code.
+`dpp_akm=1` (login by Connector) stays off for devices: see its note in
+`gt-be98-wifi-gen`. hostapd patches 0027 (own Connector) and 0028 (a removed
+code ends its exchange: without it a code scanned twice ends hostapd).
+Test: `test/dpp-hwsim-test.sh`, on virtual radios. Not yet run on a router.

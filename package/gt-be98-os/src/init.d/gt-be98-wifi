@@ -1169,7 +1169,7 @@ cand_save() {
 		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
 	done
 	# shellcheck disable=SC2013 # generated paths: no whitespace
-	for f in $(sed -n 's/^accept_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	for f in $(sed -n 's/^\(accept\|deny\)_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
 	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
 	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
 	f=$(band_of "$d"); echo "$f" > "$t/band"
@@ -1625,10 +1625,11 @@ gen_networks() {
 	mv "$STATE/gen.new" "$STATE/gen"
 	# the generator wrote the configs under gen.new: point the plan at gen
 	sed -i "s#$STATE/gen.new/#$STATE/gen/#g" "$STATE/gen/plan"
-	# the backhaul BSS's leaf list (accept_mac_file=) names a file of gen too
+	# the backhaul BSS's leaf list (accept_mac_file=) and every BSS's
+	# blocked clients (deny_mac_file=) name a file of gen too
 	for t in "$STATE"/gen/hostapd-*.conf "$STATE"/gen/bss-*.conf; do
-		[ -f "$t" ] && grep -q "^accept_mac_file=$STATE/gen.new/" "$t" &&
-			sed -i "s#^accept_mac_file=$STATE/gen.new/#accept_mac_file=$STATE/gen/#" "$t"
+		[ -f "$t" ] && grep -q "^\(accept\|deny\)_mac_file=$STATE/gen.new/" "$t" &&
+			sed -i "s#^\(accept\|deny\)_mac_file=$STATE/gen.new/#\1_mac_file=$STATE/gen/#" "$t"
 	done
 	[ "${1:-}" = again ] && return 0
 	while read -r t a b c d; do
@@ -2515,6 +2516,59 @@ hap_bss() {
 	hostapd_cli -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -i "$i" "$@" 2>&1
 }
 
+# [clients] the blocked clients (block= of the list): the generator writes
+# every BSS's list to $STATE/gen/deny-<ifname> (deny_mac_file=, read by
+# hostapd whenever it starts or reloads the BSS; the BSS config itself does
+# not change with it). A list that changed while the BSS runs is pushed
+# live: DENY_ACL ADD_MAC (hostapd disconnects a blocked station that is
+# associated; then the firmware refuses its probes and association, open-wifi's
+# MAC ACL offload, or, on a multi-link network, hostapd its login) and DEL_MAC
+# for what this service pushed before and the list no longer holds. Entries it
+# never pushed (the steer daemon's band holds) are left alone.
+# $STATE/deny/<ifname>: what hostapd holds of this service.
+deny_apply() {
+	local plan="$STATE/gen/plan" ctrl="${HOSTAPD_CTRL:-$RUNDIR/hostapd}" live i f s k n bad
+	[ -f "$plan" ] || return 0
+	live=$(hap_live)
+	mkdir -p "$STATE/deny"
+	for i in $(awk '$1 == "bss" && !x[$3]++ { print $3 }' "$plan"); do
+		f="$STATE/gen/deny-$i"
+		[ -f "$f" ] && in_list "$live" "$i" || { rm -f "$STATE/deny/$i"; continue; }
+		# nobody blocked, now or before: the usual case costs no command. Else hostapd is asked each time: a
+		# radio put back on its last good config has that config's list
+		[ -s "$f" ] || [ -s "$STATE/deny/$i" ] || { : > "$STATE/deny/$i"; continue; }
+		# a multi-link device: one list per link, each behind its own socket
+		k=
+		for s in "$ctrl/${i}_link"*; do [ -e "$s" ] && k="$k ${s##*/}"; done
+		n=0 bad=0
+		for s in ${k:-$i}; do deny_push "$s" "$f" "$STATE/deny/$i"; done
+		[ "$n" = 0 ] || slog "clients: BSS $i blocked-client list updated live ($n change(s))"
+		# not all taken: the record stays as it was, the next apply looks again
+		if [ "$bad" = 0 ]; then cp "$f" "$STATE/deny/$i"
+		else ewarn "BSS $i: hostapd refused $bad change(s) of the blocked-client list"; fi
+	done
+	for f in "$STATE"/deny/*; do
+		[ -f "$f" ] || continue
+		awk -v i="${f##*/}" '$1 == "bss" && $3 == i { x = 1 } END { exit !x }' "$plan" || rm -f "$f"
+	done
+	return 0
+}
+
+# deny_push SOCKET WANTED PUSHED: bring one deny list from PUSHED to WANTED; counts in n and bad
+deny_push() {
+	local m shown
+	shown=" $(hap_bss "$1" raw DENY_ACL SHOW | awk '{ print tolower($1) }' | tr '\n' ' ') "
+	while read -r m; do
+		[ -n "$m" ] && ! in_list "$shown" "$m" || continue
+		if [ "$(hap_bss "$1" raw DENY_ACL ADD_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done < "$2"
+	[ -f "$3" ] || return 0
+	while read -r m; do
+		[ -n "$m" ] && ! grep -qxF "$m" "$2" && in_list "$shown" "$m" || continue
+		if [ "$(hap_bss "$1" raw DENY_ACL DEL_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done < "$3"
+}
+
 # [wifisched] THE PARKED ANCHORS (plan: park <band> <dev> <ifname> <id>): a
 # network scheduled off that is its radio's first BSS while another network
 # of the radio runs. Its BSS stops ALONE: every station deauthenticated
@@ -2561,6 +2615,109 @@ park_apply() {
 	done
 	mkdir -p "$STATE"
 	echo "$want" > "$STATE/parked"
+}
+
+# [DPP] Wi-Fi Easy Connect (plan: dpp <ifname> <id> <conf> <ssid hex> <cred>
+# <akm> <anchor> <pkex|->, gt-be98-wifi-gen dpp=): hostapd is the
+# configurator of each dpp=1 network. Run after every apply, the hostapd
+# process kept: its DPP state is cleared (configurators, bootstraps, PKEX)
+# and built again from the plan.
+#  - ONE configurator for the process, its private key kept in
+#    $DPP_DIR/configurator.key (generated by hostapd on first use and saved
+#    with /etc/hostapd), so every Connector it signed stays valid;
+#  - every BSS of the network: dpp_configurator_params (the configuration
+#    object an enrollee is given: SSID + passphrase/PSK, + a Connector with
+#    the DPP AKM) and, with dpp_akm=1, the AP's own Connector (hostapd
+#    patch 0027 applies it to the BSS);
+#  - the anchor BSS (the first band of the network): the QR bootstrap with
+#    the network's kept key ($DPP_DIR/net-<id>.key), its MAC address and
+#    its channel; the URI goes to $STATE/dpp/<id>.uri (the web UI's Wi-Fi QR
+#    page); and the PKEX code (dpp_pkex=).
+DPP_DIR=${GT_BE98_DPP_DIR:-/etc/hostapd/dpp}
+# hostapd control command $2.. on BSS $1: its last line
+dpp_cmd() {
+	local i=$1
+	shift
+	hap_bss "$i" raw "$*" | tail -n1
+}
+# the private key (hex DER) named $1, made by hostapd through BSS $2 once
+dpp_key() {
+	local f="$DPP_DIR/$1.key" i=$2 id k
+	if [ -s "$f" ] && grep -qxE '[0-9a-f]{64,512}' "$f"; then cat "$f"; return 0; fi
+	id=$(dpp_cmd "$i" DPP_CONFIGURATOR_ADD)
+	case $id in ''|*[!0-9]*) return 1 ;; esac
+	k=$(dpp_cmd "$i" "DPP_CONFIGURATOR_GET_KEY $id")
+	dpp_cmd "$i" "DPP_CONFIGURATOR_REMOVE $id" > /dev/null
+	echo "$k" | grep -qxE '[0-9a-f]{64,512}' || return 1
+	(umask 077; mkdir -p "$DPP_DIR" && echo "$k" > "$f.new" && mv -f "$f.new" "$f") || return 1
+	slog "dpp: new key $1 kept in $DPP_DIR"
+	echo "$k"
+}
+# the DPP channel list entry (operating class/channel) of BSS $1, from its frequency
+dpp_chan() {
+	local f
+	f=$(hap_bss "$1" status | sed -n 's/^freq=\([0-9]*\)$/\1/p' | head -n1)
+	[ -n "$f" ] || return 0
+	if [ "$f" -ge 2412 ] && [ "$f" -le 2472 ]; then echo "81/$(((f - 2407) / 5))"
+	elif [ "$f" = 2484 ]; then echo "82/14"
+	elif [ "$f" -ge 5180 ] && [ "$f" -le 5240 ]; then echo "115/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5260 ] && [ "$f" -le 5320 ]; then echo "118/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5500 ] && [ "$f" -le 5720 ]; then echo "121/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5745 ] && [ "$f" -le 5805 ]; then echo "124/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5825 ] && [ "$f" -le 5885 ]; then echo "125/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5955 ] && [ "$f" -le 7115 ]; then echo "131/$(((f - 5950) / 5))"
+	fi
+}
+dpp_apply() {
+	local plan="$STATE/gen/plan" live first='' cid key nk mac ch bid uri n=0 want=0 i x
+	local t ifn id conf ssid cred akm anc pkex
+	rm -rf "$STATE/dpp"
+	[ -f "$plan" ] && want=$(grep -c '^dpp ' "$plan")
+	[ "$want" -gt 0 ] || [ -f "$STATE/dpp.on" ] || return 0
+	live=$(hap_live)
+	# what an earlier apply set: every BSS's PKEX code and configuration
+	# object, the process's bootstraps and configurators
+	for i in $live; do
+		[ -n "$first" ] || first=$i
+		dpp_cmd "$i" "DPP_PKEX_REMOVE *" > /dev/null
+		dpp_cmd "$i" "SET dpp_configurator_params " > /dev/null
+	done
+	if [ -n "$first" ]; then
+		for x in DPP_BOOTSTRAP_REMOVE DPP_CONFIGURATOR_REMOVE; do dpp_cmd "$first" "$x *" > /dev/null; done
+	fi
+	rm -f "$STATE/dpp.on"
+	[ "$want" -gt 0 ] && [ -n "$first" ] || return 0
+	mkdir -p "$STATE/dpp"
+	if ! key=$(dpp_key configurator "$first"); then
+		ewarn "dpp: no configurator key (hostapd built without DPP?): Wi-Fi Easy Connect is off"
+		slog "dpp: no configurator key: Wi-Fi Easy Connect off"
+		return 0
+	fi
+	cid=$(dpp_cmd "$first" "DPP_CONFIGURATOR_ADD key=$key")
+	case $cid in ''|*[!0-9]*) ewarn "dpp: hostapd refused the configurator key ($cid)"; return 0 ;; esac
+	echo "$cid" > "$STATE/dpp.on"	# the configurator, for gt-be98-wifi-dpp add
+	while read -r t ifn id conf ssid cred akm anc pkex; do
+		[ "$t" = dpp ] || continue
+		in_list "$live" "$ifn" || continue
+		dpp_cmd "$ifn" "SET dpp_configurator_params  conf=sta-$conf ssid=$ssid $cred configurator=$cid" > /dev/null
+		if [ "$akm" = 1 ] && [ "$(dpp_cmd "$ifn" "DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=$ssid configurator=$cid")" != OK ]; then
+			ewarn "dpp: BSS $ifn: its own Connector was not signed: DPP AKM joins fail there"
+		fi
+		[ "$anc" = 1 ] || continue
+		nk=$(dpp_key "net-$id" "$ifn") || { ewarn "dpp: network $id: no bootstrap key"; continue; }
+		mac=$(cat "$SYSNET/$ifn/address" 2>/dev/null)
+		ch=$(dpp_chan "$ifn")
+		bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=qrcode${mac:+ mac=$mac}${ch:+ chan=$ch} key=$nk")
+		case $bid in ''|*[!0-9]*) ewarn "dpp: network $id: hostapd refused the bootstrap ($bid)"; continue ;; esac
+		uri=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GET_URI $bid")
+		case $uri in DPP:*) echo "$uri" > "$STATE/dpp/$id.uri"; echo "$ifn" > "$STATE/dpp/$id.bss" ;; esac
+		if [ "$pkex" != - ]; then	# a code word has a key of its own kind, a new one each time
+			bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=pkex")
+			case $(dpp_cmd "$ifn" "DPP_PKEX_ADD own=$bid code=$pkex") in ''|*[!0-9]*) ewarn "dpp: network $id: hostapd refused the PKEX code" ;; esac
+		fi
+		n=$((n + 1))
+	done < "$plan"
+	slog "dpp: Wi-Fi Easy Connect on $n network(s) (configurator $cid)"
 }
 
 sched_stop() {
@@ -2795,10 +2952,13 @@ start() {
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
 	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
+	rm -rf "${STATE:?}/deny"	# nor of an earlier blocked-client push
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
 	missing_record
 	park_apply
+	deny_apply
+	dpp_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
 		# run stop, so nothing of it may stay running
@@ -2886,6 +3046,8 @@ reload() {
 	rc=$?
 	missing_record
 	park_apply
+	deny_apply
+	dpp_apply
 	sched_start
 	reprobe_start
 	steer_apply	# a kv network added or gone
@@ -2981,6 +3143,9 @@ status() {
 	done
 	[ -s "$STATE/gen/sched" ] && einfo "schedules: $(tr '\n' ' ' < "$STATE/gen/sched")"
 	[ -n "$(tr -d ' \n' < "$STATE/parked" 2>/dev/null)" ] && einfo "parked (scheduled off, the radio's first BSS stopped alone): $(cat "$STATE/parked")"
+	for p in "$STATE"/dpp/*.uri; do
+		[ -f "$p" ] && einfo "dpp: network $(basename "$p" .uri) on $(cat "${p%.uri}.bss" 2>/dev/null): $(cat "$p")"
+	done
 	live=$(hap_live)
 	for p in "$STATE"/applied/*; do
 		[ -f "$p" ] || continue

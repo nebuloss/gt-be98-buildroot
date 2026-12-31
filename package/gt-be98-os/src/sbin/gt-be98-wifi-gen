@@ -420,6 +420,14 @@
 #                                   firmware refuses it). Dropped with a
 #                                   warning when the channel/width in force
 #                                   cannot carry it, and with channel=auto
+#     punct=auto                    5gl/5gh/6g with EHT, 80 MHz or wider: the
+#                                   radio itself leaves out the 20 or 40 MHz
+#                                   of a busy narrow neighbour inside its
+#                                   channel and takes them back later
+#                                   (gt-be98-rfscan, PUNCTURING there; the
+#                                   comment line "#punct=auto" of the radio's
+#                                   hostapd config). Not on a channel block
+#                                   with radar channels. Default: off
 #     mbssid=0|1                    6g: hostapd mbssid=1, the Multiple-BSSID
 #                                   set the firmware already beacons (the
 #                                   secondaries are nontransmitted BSSIDs of
@@ -610,6 +618,23 @@
 #     airtime_sta_weight=MAC W      one station's weight, W = 1..65535
 #                                   (airtime=1); the key repeats, at most
 #                                   64 per network
+#     block=MAC                     a blocked client (lane clients): the
+#                                   key repeats, at most 64 per network (the
+#                                   firmware list holds 96; the steer
+#                                   daemon holds up to 32 more), a unicast
+#                                   MAC. Every BSS of a network (not the
+#                                   mesh backhaul) gets deny_mac_file=
+#                                   OUTDIR/deny-<ifname>, its blocks one per
+#                                   line, empty when none, so a block never
+#                                   changes the BSS config (no restart: the
+#                                   service pushes a changed list live,
+#                                   hostapd DENY_ACL; hostapd reads the file
+#                                   whenever it starts or reloads the BSS,
+#                                   and open-wifi enforces it, MAC ACL
+#                                   offload, hostapd patch 0011). On an MLO
+#                                   network too: the kernel takes no MAC ACL
+#                                   for an AP MLD, so there hostapd itself
+#                                   refuses the login and the association
 #     multicast_to_unicast=0|1      hostapd multicast_to_unicast, default
 #                                   0: 1 sends every group ARP / IPv4 /
 #                                   IPv6 frame of the network's BSSes as one
@@ -671,26 +696,35 @@
 #                                   frames, open-wifi INV-T6) kv=1 is
 #                                   DROPPED with a warning, never written
 #     ft=0|1                        802.11r fast BSS transition, default 0.
-#                                   1: FT-PSK beside WPA-PSK (security=psk2
-#                                   or psk2sae; the SAE half and a 6 GHz
-#                                   BSS stay without FT), over the air only
-#                                   (ft_over_ds=0), each AP deriving the
-#                                   PMK-R1 from the passphrase
-#                                   (ft_psk_generate_local=1: no R0KH/R1KH
-#                                   keys). mobility_domain is derived from
-#                                   the SSID, so every BSS of the network,
-#                                   and another GT-BE98 with the same
-#                                   network, is one mobility domain.
-#                                   nas_identifier (R0KH-ID) = the BSS's
-#                                   interface. Refused on sae, owe, open,
-#                                   Enterprise (FT-SAE / FT-EAP need R0KH /
-#                                   R1KH keys) and on the MLO network.
-#                                   Needs the gt-be98 hostapd (patch 0008:
-#                                   the firmware answers the FT
-#                                   Authentication, open-wifi bca_ft.c).
-#                                   Rendered only while FT=1 (below; -F
-#                                   feature ft): dropped with a warning
-#                                   until the driver pin carries bca_ft.c
+#                                   1: FT-PSK beside WPA-PSK (security=psk2),
+#                                   FT-SAE beside SAE (psk2sae, sae), over
+#                                   the air only (ft_over_ds=0). psk2sae: a
+#                                   WPA2 client gets no fast roaming (the
+#                                   firmware protects its FT answer to a
+#                                   client without an RSNXE wrongly on a BSS
+#                                   that has one).
+#                                   mobility_domain is derived from the
+#                                   SSID: every BSS of the network is one
+#                                   mobility domain. nas_identifier
+#                                   (R0KH-ID) = ft-<mobility domain>: the same
+#                                   on every BSS of the network, because the
+#                                   firmware has one per BSS and writes it
+#                                   into every answer.
+#                                   FT-PSK: each AP derives the PMK-R1 from
+#                                   the passphrase (ft_psk_generate_local),
+#                                   so another GT-BE98 with the same network
+#                                   takes part. FT-SAE: a band takes the key
+#                                   of a login from the band where it
+#                                   happened, inside hostapd (patch 0029), so
+#                                   not across routers.
+#                                   Refused with sae_pk=, on sae-ext, owe,
+#                                   open, Enterprise and the MLO network.
+#                                   Needs hostapd patches 0008, 0024, 0025, 0029
+#                                   and open-wifi bca_ft.c: the firmware
+#                                   answers the FT Authentication. Some old
+#                                   clients do not join a network that
+#                                   offers FT: hence off by default.
+#                                   -F: feature ft, feature ft_sae
 #     wps=0|1                       Wi-Fi Protected Setup, default 0 (off).
 #                                   1: hostapd's WPS registrar on this
 #                                   network (wps_state=2, configured):
@@ -736,6 +770,48 @@
 #                                   as a WPA2-PSK credential). The agent is
 #                                   still admitted to the backhaul BSS only
 #                                   as its leaf= address
+#     dpp=0|1                       Wi-Fi Easy Connect (DPP, lane dpp 12-08),
+#                                   default 0. 1: hostapd is the DPP
+#                                   configurator of this network: a phone
+#                                   that scans the network's DPP QR code
+#                                   (the web UI's Wi-Fi QR page; the URI in
+#                                   /run/gt-be98-wifi/dpp/<id>.uri) or
+#                                   enters its dpp_pkex= code is given the
+#                                   network's credentials. Only security=
+#                                   psk2, psk2sae or sae (not SAE-PK, not a
+#                                   raw 64-hex key except on psk2), not on
+#                                   the MLO network. The bootstrap runs on
+#                                   ONE BSS of the network (2.4 GHz, else
+#                                   5 GHz low, 5 GHz high, 6 GHz): its MAC
+#                                   address and channel are in the URI;
+#                                   every BSS of the network hands out the
+#                                   same configuration. The configurator
+#                                   and bootstrap keys are generated on the
+#                                   box once and kept in /etc/hostapd/dpp
+#                                   (saved with /etc/hostapd), so a printed
+#                                   QR code and every Connector stay valid
+#                                   The other way round, a device's own code
+#                                   given to the router: gt-be98-wifi-dpp add
+#     dpp_akm=0|1                   with dpp=1 (lane dpp), default 0. 1: the
+#                                   network also runs the DPP AKM (hostapd
+#                                   wpa_key_mgmt ... DPP): an enrollee gets
+#                                   a DPP Connector beside the passphrase
+#                                   (psk-sae-dpp / sae-dpp) and joins with
+#                                   the DPP Network Introduction; the AP
+#                                   signs its own Connector at every start
+#                                   (hostapd patch 0027). Only on psk2sae
+#                                   and sae (hostapd's configurator has no
+#                                   DPP+PSK credential)
+#                                   LEAVE IT OFF for devices: wpa_supplicant
+#                                   (2.12 and master of 12-2026) that was given
+#                                   both kinds of login keeps its old key when
+#                                   the restarted router refuses it (status 53),
+#                                   and stays out until it is restarted itself
+#     dpp_pkex=CODE                 with dpp=1 (lane dpp): a PKEX code (8-64
+#                                   letters and digits) that bootstraps an
+#                                   enrollee without the QR code (hostapd
+#                                   dpp_pkex_add on the bootstrap BSS). A
+#                                   secret: never echoed in an error
 #     steer=0|1                     client steering by 802.11v BSS
 #                                   transition requests (gt-be98-wifi-steer:
 #                                   2.4 GHz -> 5/6 GHz band upgrade of
@@ -1273,6 +1349,13 @@
 #   park <band> <dev> <ifname> <id>            (a scheduled-off network kept as
 #                                               its radio's anchor: the service
 #                                               stops that BSS alone, see Schedules)
+#   dpp <ifname> <id> <conf> <ssid hex> <cred> <akm> <anchor> <pkex|->
+#                                              (a BSS of a dpp=1 network: hostapd's
+#                                               configurator parameters, conf
+#                                               psk|psk-sae|sae|psk-sae-dpp|sae-dpp,
+#                                               cred pass=<hex> or psk=<hex>; akm 1 =
+#                                               sign its own Connector; anchor 1 = the
+#                                               bootstrap (QR URI, PKEX) BSS)
 # and sched (also -Q's output), one line per network/radio that has a
 # schedule, in list/band order: net <id> on|off, radio <band> on|off
 # Exit 1 with the reasons on stderr when the list is refused: then nothing
@@ -1301,13 +1384,10 @@ HT40_2G=${GT_BE98_HT40_2G:-0}
 # -F: feature kv 0|1, feature steer 0|1 (the web UI offers them only on 1).
 # (GT_BE98_KV: the offline test harness only)
 KV=${GT_BE98_KV:-1}
-# [open-wifi bca_ft.c] THE switch of 802.11r (network ft=1). 0 (prepared,
-# disabled): the pinned driver refuses an FT AKM at .start_ap (its AKM table)
-# and does not arm the firmware's FBT engine, so a BSS with FT-PSK would not
-# start: ft=1 is accepted and dropped with a warning. 1 once the pin carries
-# bca_ft.c (open-wifi branch om-fastroam-2026-12-08) — hostapd patch 0008 is
-# already in this tree. -F: feature ft 0|1. (GT_BE98_FT: the test harness only)
-FT=${GT_BE98_FT:-0}
+# [open-wifi bca_ft.c] 802.11r (network ft=1). 0 (a build whose driver has no
+# bca_ft.c: it refuses an FT AKM at .start_ap): ft=1 is accepted and dropped
+# with a warning. -F: feature ft 0|1. (GT_BE98_FT: the test harness only)
+FT=${GT_BE98_FT:-1}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 # -G: the firmware MLO group's members in the loaded module (2 or 3)
@@ -1399,6 +1479,9 @@ features() {
 	feature schedule 1
 	feature schedule_default 1
 	feature schedule_park 1
+	feature block 1
+	feature block_mlo 1
+	feature client_move 1
 	feature enterprise 1
 	feature width320 1
 	feature airtime 1
@@ -1415,6 +1498,7 @@ features() {
 	feature txpower 1
 	txpower 1 31
 	feature punct 1
+	feature punct_auto 1
 	feature mbssid 1
 	feature bssid 1
 	feature twt 0
@@ -1436,6 +1520,7 @@ features() {
 	feature shared_vlan 1
 	acs 2g 5gl 5gh
 	feature wps 1
+	feature dpp 1
 	station_security psk2 psk2sae sae
 	feature station_fallback 1
 	feature station_roam 1
@@ -1455,6 +1540,7 @@ features() {
 	echo "feature dtim_period 1"
 	echo "feature steer $KV"
 	echo "feature ft $FT"
+	echo "feature ft_sae $FT"
 	echo "feature reg_pwr_type 1"
 	echo "feature afc $(afc_cap)"
 }
@@ -1500,7 +1586,7 @@ fi
 umask 077
 if [ "$QUERY" = 0 ]; then
 	mkdir -p "$OUT" || exit 1
-	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* \
+	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* "$OUT"/deny-* \
 		"$OUT"/plan "$OUT"/plan.raw "$OUT"/slots.new "$OUT"/sched
 fi
 S=${SLOTS:-/dev/null}
@@ -1719,6 +1805,14 @@ function hexs(s,    i, h) {
 	h = ""
 	for (i = 1; i <= length(s); i++) h = h hex2(ord[substr(s, i, 1)])
 	return h
+}
+# [DPP] the configuration object the configurator of hostapd hands out for network i
+# (dpp_configurator_params conf=sta-<this>)
+function dppconf(i,    s) {
+	s = sec[i]
+	if (s == "psk2") return "psk"
+	if (s == "psk2sae") return dpak[i] ? "psk-sae-dpp" : "psk-sae"
+	return dpak[i] ? "sae-dpp" : "sae"
 }
 # [802.11r] the mobility domain of an SSID: a 16-bit polynomial hash of its bytes,
 # four hex digits (the same SSID gives the same MDID on every radio and every box;
@@ -2141,13 +2235,14 @@ function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
 	sec[ci] = ""; ssid[ci] = ""; pass[ci] = ""; vlan[ci] = ""; hid[ci] = 0; iso[ci] = 0; maxc[ci] = ""
 	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0; mloff[ci] = ""; mlif[ci] = ""
-	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0
+	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
 	owett[ci] = 0; owetp[ci] = 0
+	dpp[ci] = 0; dpak[ci] = 0; dpk[ci] = ""
 }
 k == "network" {
 	if (!isnum(v) || v + 0 < 1 || v + 0 > 99999) { err("line " FNR ": network id 1..99999"); cur = "x"; next }
@@ -2264,6 +2359,7 @@ cur == "r" {
 	else if (k == "txpower" && v ~ /^[1-9][0-9]?$/ && v + 0 <= 31) rtxp[cr] = v + 0
 	# [WIFI7] punct=0xHHHH (hostapd punct_bitmap), mbssid=0|1 (6g, hostapd mbssid)
 	else if (k == "punct" && v ~ /^0x[0-9a-fA-F]{1,4}$/) rpunct[cr] = hexval(substr(v, 3))
+	else if (k == "punct" && v == "auto") rpunctauto[cr] = 1
 	else if (k == "mbssid" && (v == "0" || v == "1")) rmbs[cr] = v + 0
 	# [QOS] EDCA: wmm_<ac> (advertised, hostapd wmm_ac_*), txq_<ac> (own, tx_queue_*)
 	else if (k ~ /^wmm_(be|bk|vi|vo)$/ && wmmok(v)) rwmm[cr, substr(k, 5)] = v
@@ -2313,6 +2409,10 @@ cur == "n" {
 	else if (k == "kv" && (v == "0" || v == "1")) kv[ci] = v + 0
 	else if (k == "ft" && (v == "0" || v == "1")) ft[ci] = v + 0
 	else if (k == "wps" && (v == "0" || v == "1")) wps[ci] = v + 0
+	# [DPP] Wi-Fi Easy Connect (header dpp=); dpp_pkex is a secret: checked in END
+	else if (k == "dpp" && (v == "0" || v == "1")) dpp[ci] = v + 0
+	else if (k == "dpp_akm" && (v == "0" || v == "1")) dpak[ci] = v + 0
+	else if (k == "dpp_pkex") dpk[ci] = v
 	# [open-wifi MC2UC] airtime: multicast to unicast, proxy ARP / ND, DTIM (the hostapd names)
 	else if (k == "multicast_to_unicast" && (v == "0" || v == "1")) mcu[ci] = v + 0
 	else if (k == "proxy_arp" && (v == "0" || v == "1")) parp[ci] = v + 0
@@ -2344,6 +2444,12 @@ cur == "n" {
 		if ((ci, AMAC) in aswseen) nerrf(ci, "network " net[ci] ": airtime_sta_weight " AMAC " listed twice")
 		else { aswseen[ci, AMAC] = 1; asw[ci, ++nasw[ci]] = AMAC " " AW }
 	}
+	# [clients] a blocked client: the BSS deny list (deny_mac_file)
+	else if (k == "block" && parsemac(v, tmo) && tmo[0] % 2 == 0 && nblk[ci] < 64) {
+		v = tolower(v)
+		if ((ci, v) in blkseen) nerrf(ci, "network " net[ci] ": block " v " listed twice")
+		else { blkseen[ci, v] = 1; blk[ci, ++nblk[ci]] = v }
+	}
 	else if (k == "rate_down" && rateok(v)) rdn[ci] = v + 0
 	else if (k == "rate_up" && rateok(v)) rup[ci] = v + 0
 	else if (k == "rate_sta" && ratesta(v) && nrs[ci] < 64) {
@@ -2355,7 +2461,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
 	next
 }
@@ -2491,6 +2597,22 @@ END {
 			else if (nb[i] == 1 && ((i, "6g") in hasb)) nerrf(i, tag ": wps=1 refused: the network is on 6 GHz only, which is WPA3-only (no WPS)")
 			if (hid[i]) nerrf(i, tag ": wps=1 refused with hidden=1 (hostapd turns WPS off on a hidden SSID)")
 		}
+		# [DPP] Wi-Fi Easy Connect (header dpp=, dpp_akm=, dpp_pkex=)
+		if (dpp[i]) {
+			if (s != "psk2" && s != "psk2sae" && s != "sae") nerrf(i, tag ": dpp=1 refused with security " s ": the configurator hands out a passphrase (psk2, psk2sae, sae)")
+			else if (sepk[i] != "") nerrf(i, tag ": dpp=1 refused with sae_pk= (an SAE-PK password needs its key, which a DPP configuration object does not carry)")
+			else if (s != "psk2" && ishex64(pass[i])) nerrf(i, tag ": dpp=1 with a raw 64-hex key needs security=psk2 (SAE needs the passphrase)")
+			if (mld[i]) nerrf(i, tag ": dpp=1 refused with mld_ap=1 (the driver carries DPP frames on a plain BSS only)")
+			if (bh[i]) nerrf(i, tag ": dpp=1 refused on the backhaul")
+		}
+		if (dpak[i]) {
+			if (!dpp[i]) nerrf(i, tag ": dpp_akm=1 needs dpp=1")
+			else if (s != "psk2sae" && s != "sae") nerrf(i, tag ": dpp_akm=1 refused with security " s ": the DPP AKM runs beside SAE (psk2sae, sae): the configurator of hostapd has no DPP+PSK credential")
+		}
+		if (dpk[i] != "") {
+			if (!dpp[i]) nerrf(i, tag ": dpp_pkex= needs dpp=1")
+			else if (dpk[i] !~ /^[A-Za-z0-9]+$/ || length(dpk[i]) < 8 || length(dpk[i]) > 64) nerrf(i, tag ": dpp_pkex= must be 8 to 64 letters and digits")
+		}
 		# [open-wifi MC2UC] (header): not on the MLO network (its mld0 transmits per link, unconverted;
 		# proxy ARP there is unmeasured), proxy ARP not with 4-address clients (their AP_VLAN ports
 		# get no proxyarp_wifi / hairpin from hostapd), na_mcast_to_ucast needs proxy ARP
@@ -2544,9 +2666,11 @@ END {
 		# skipped SSIDs are known
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
-		# 802.11r (header ft=): FT-PSK only — FT-SAE / FT-EAP need R0KH/R1KH keys
-		if (ft[i] && sec[i] != "psk2" && sec[i] != "psk2sae")
-			nerrf(i, tag ": ft=1 (802.11r) needs security=psk2 or psk2sae (FT-PSK; FT-SAE and FT-EAP need R0KH/R1KH keys this generator does not write)")
+		# 802.11r (header ft=): FT-PSK and FT-SAE. FT-SAE-EXT-KEY: the firmware has no such answer
+		# (16-byte KCK and KEK only); FT-EAP: never tried
+		if (ft[i] && sec[i] != "psk2" && sec[i] != "psk2sae" && sec[i] != "sae")
+			nerrf(i, tag ": ft=1 (802.11r) needs security=psk2, psk2sae or sae")
+		if (ft[i] && sepk[i] != "") nerrf(i, tag ": ft=1 (802.11r) and sae_pk= exclude each other")
 		if (ft[i] && mld[i]) nerrf(i, tag ": ft=1 is not supported on the MLO network (mld_ap=1)")
 		if (mld[i]) mldcheck(i, tag)
 		else if (ml2[i]) nerrf(i, tag ": mld_2g=1 needs mld_ap=1 (the 2.4 GHz link of the multi-link device)")
@@ -2671,6 +2795,9 @@ END {
 	for (i = 1; i <= nnet; i++) if (ft[i] && !(fton + 0) && !(i in bad)) {
 		warn("network " net[i] ": ft=1 ignored: 802.11r waits for a Wi-Fi driver that arms the firmware FBT engine (open-wifi bca_ft.c); FT-PSK is not written")
 		ft[i] = 0
+	}
+	for (i = 1; i <= nnet; i++) if (ft[i] && !(i in bad)) {
+		if (ocv[i]) warn("network " net[i] ": ft=1 with ocv=1: a client that uses OCV logs in again in full when it roams (the firmware writes no operating channel into its FT answer)")
 	}
 	# [OWE-TM] the hidden OWE BSS of each owe-transition network (header): a network of its own
 	# (sticky slot and BSSID index, like the MLD links) on its 2.4/5 GHz bands, with every
@@ -3327,6 +3454,15 @@ END {
 			if (pw == "") print "punct_bitmap=" sprintf("0x%04x", rpunct[b]) > hdr
 			else warn("radio " b ": punct=" sprintf("0x%04x", rpunct[b]) " ignored: " pw)
 		} else if (rpunct[b]) warn("radio " b ": punct= ignored with channel=auto (the bitmap is tied to a channel)")
+		# read by gt-be98-rfscan, a comment for hostapd (header punct=auto)
+		if (b in rpunctauto) {
+			if (b == "2g") pw = "no puncturing on 2.4 GHz"
+			else if (w < 80) pw = "puncturing needs 80 MHz or wider (the radio runs " w ")"
+			else pw = (w == 320 || rbe[b]) ? "" : "puncturing is EHT: be=1 needed"
+			if (rpunct[b]) pw = "a fixed bitmap is set too"
+			if (pw == "") print "#punct=auto" > hdr
+			else warn("radio " b ": punct=auto ignored: " pw)
+		}
 		# [WIFI7-MBSSID] 6 GHz: hostapd describes the firmware Multiple-
 		# BSSID set (mbssid=1; open-wifi advertises it on the 6 GHz radio and
 		# checks the hostapd index against the firmware one: index = bsscfg =
@@ -3434,6 +3570,15 @@ END {
 			# port: the driver then leaves client-to-client frames to the bridge, whose isolated flag
 			# (isolate=1, the net line of the plan) still blocks them (open-wifi MC2UC)
 			if (iso[i] || parp[i]) print "ap_isolate=1" > f
+			# [clients] the blocked clients (block=), on every BSS but the backhaul (its accept list)
+			if (!bh[i]) {
+				# (a link of an MLD: the list of its network; every link writes the same file)
+				df = out "/deny-" ifn; di = mlk[i] ? mlof[i] : i
+				printf "" > df
+				for (dj = 1; dj <= nblk[di]; dj++) print blk[di, dj] > df
+				close(df)
+				print "deny_mac_file=" df > f
+			}
 			if (parp[i]) { print "proxy_arp=1" > f; print "bridge_hairpin=1" > f }
 			if (parp[i] && namc[i]) print "na_mcast_to_ucast=1" > f
 			if (mcu[i]) print "multicast_to_unicast=1" > f
@@ -3533,7 +3678,7 @@ END {
 				# hostapd takes an SAE client that offers no PMF. The backhaul= block too: a leaf's
 				# station= writes ieee80211w=2 with sae and 1 with psk2sae, never 0 with an SAE AKM.
 				# [MLO-SEC] the SAE of an MLD link is H2E only (as sae below): sae_pwe=1 there
-				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK " (ft[i] ? "FT-PSK " : "") "SAE" > f; print "ieee80211w=1" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
+				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK SAE" (ft[i] ? " FT-SAE" : "") (dpak[i] ? " DPP" : "") > f; print "ieee80211w=1" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
 				# [MLO-SEC] SAE-EXT-KEY (AKM 24, 802.11-2024 12.4): H2E only; groups 19 (P-256) and
 				# 20 (P-384), whose longer key the AKM exists for; the driver maps AKM 24 to the
 				# firmware wpa_auth bit 23 (bca_cfg80211_ap_crypto.c AP AKM table)
@@ -3541,14 +3686,13 @@ END {
 				# sae-ext-only: BIP-GMAC-256 as the group-management cipher (the driver stamps it as the
 				# firmware `bip`, so the beacon RSN element names it as M3 of hostapd does)
 				else if (s == "sae-ext-only") { print "wpa_key_mgmt=SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
-				else { print "wpa_key_mgmt=SAE" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i] || h2e[i] || sepk[i] != "") ? 1 : 2) > f }
-				# 802.11r (ft=1, header): FT-PSK over the air, the PMK-R1 derived
-				# locally from the passphrase; one mobility domain per SSID
-				if (ft[i] && (s == "psk2" || s == "psk2sae")) {
+				else { print "wpa_key_mgmt=SAE" (ft[i] ? " FT-SAE" : "") (dpak[i] ? " DPP" : "") > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i] || h2e[i] || sepk[i] != "") ? 1 : 2) > f }
+				# 802.11r (ft=1, header): one mobility domain per SSID, one key holder per network
+				if (ft[i]) {
 					print "mobility_domain=" mdid(ssid[i]) > f
 					print "ft_over_ds=0" > f
-					print "ft_psk_generate_local=1" > f
-					print "nas_identifier=" ifn > f
+					if (s == "psk2") print "ft_psk_generate_local=1" > f
+					print "nas_identifier=" "ft-" mdid(ssid[i]) > f
 				}
 				# beacon protection (-B: the driver advertises it): SAE and
 				# OWE BSSes, PMF on in each (stock: bcnprot 1 on SAE, 0 on WPA2)
@@ -3616,6 +3760,8 @@ END {
 			}
 			close(f)
 			print "bss " d " " ifn " " k " " id " " mi[b, id] " " a " " br " " out "/bss-" (mlk[i] ? d "-" : "") ifn ".conf" > plan
+			# [DPP] the configurator parameters of the BSS for hostapd (gt-be98-wifi dpp_apply)
+			if (dpp[i] && !mlk[i]) print "dpp " ifn " " id " " dppconf(i) " " hexs(ssid[i]) " " (ishex64(pass[i]) ? "psk=" tolower(pass[i]) : "pass=" hexs(pass[i])) " " dpak[i] " " (dpdone[i]++ ? 0 : 1) " " (dpk[i] != "" ? dpk[i] : "-") > plan
 			# rate limits of the network, on this BSS netdev (gt-be98-wifi rate_apply)
 			if (rdn[i] || rup[i] || nrs[i]) {
 				print "rate " ifn " " (rdn[i] + 0) " " (rup[i] + 0) > plan
@@ -3782,6 +3928,7 @@ while read -r t a b c d e f g h; do
 	rate)	echo "$t $a $b $c" >> "$OUT/plan" ;;
 	ratesta) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	park)	echo "$t $a $b $c $d" >> "$OUT/plan" ;;	# [wifisched] park <band> <dev> <ifname> <id>
+	dpp)	echo "$t $a $b $c $d $e $f $g $h" >> "$OUT/plan" ;;	# [DPP] dpp <ifname> <id> <conf> <ssid> <cred> <akm> <anchor> <pkex>
 	esac
 done < "$OUT/plan.raw"
 rm -f "$OUT/plan.raw"

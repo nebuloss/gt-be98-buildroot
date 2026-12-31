@@ -38,6 +38,9 @@ bssid_of() { awk -v i="$1" '$1 == "bss" && $3 == i { print $7 }' "$T/o/plan"; }
 has() { grep -qx "$2" "$T/o/sec-$1" && echo yes || echo no; }
 # the number of sae_require_mfp=1 lines in the section of each ifname, "-" for none (another value shows as it is)
 mfpl() { for x in "$@"; do awk '/^sae_require_mfp/ { n++; if ($0 != "sae_require_mfp=1") bad = bad $0 } END { printf "%s ", bad != "" ? bad : n ? n : "-" }' "$T/o/sec-$x"; done | sed 's/ $//'; }
+# cpconf SRC DST: a generated config kept beyond the next run, its deny file
+# (deny_mac_file=, lane clients; the next run removes OUTDIR/deny-*) with it
+cpconf() { : > "$2.deny"; sed "s#^deny_mac_file=.*#deny_mac_file=$2.deny#" "$1" > "$2"; }
 conf_ok() {	# every generated config parses with hostapd (when available)
 	[ -n "$CONFCHECK" ] || { echo "skip $1 (no hostapd-confcheck)"; return 0; }
 	if "$CONFCHECK" "$T"/o/hostapd-*.conf "$T"/o/bss-*.conf > "$T/cc" 2>&1; then
@@ -579,6 +582,38 @@ refuse "one station weighted twice" "$T/r"
 { net 1 a sae password1 2g 1; i=0; while [ $i -lt 65 ]; do printf 'airtime_sta_weight=02:00:5e:00:%02x:%02x 5\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/r"
 refuse "65 station weights in one network" "$T/r"
 
+# ---- 10a2. blocked clients (block=, lane clients): every BSS gets its deny file ----
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=02:00:5E:00:53:01\nblock=02:00:5e:00:53:02\n'; net 2 b sae password2 2g 2; } > "$T/b1"
+rm -f "$T/slots"; gen "$T/b1"; check "block: two blocked clients: accepted" 0 $?
+check "block: deny_mac_file on every BSS of both networks (OUTDIR/deny-<if>)" "yes yes yes" \
+	"$(has bcawl3 "deny_mac_file=$T/o/deny-bcawl3") $(has bcawl0 "deny_mac_file=$T/o/deny-bcawl0") $(has bcawl3-1 "deny_mac_file=$T/o/deny-bcawl3-1")"
+check "block: the lists, lower case, in order; network 2's empty" "02:00:5e:00:53:01|02:00:5e:00:53:02 02:00:5e:00:53:01|02:00:5e:00:53:02 0" \
+	"$(tr '\n' '|' < "$T/o/deny-bcawl3" | sed 's/|$//') $(tr '\n' '|' < "$T/o/deny-bcawl0" | sed 's/|$//') $(wc -c < "$T/o/deny-bcawl3-1" | tr -d ' ')"
+check "block: macaddr_acl stays 0 (no line): deny mode" "" "$(grep '^macaddr_acl' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0")"
+check "block: the single-BSS config carries it too" "1" "$(grep -c "^deny_mac_file=$T/o/deny-bcawl3-1$" "$T/o/bss-bcawl3-1.conf")"
+s1=$(grep -v '^#' "$T/o/sec-bcawl3" | cksum)
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=02:00:5e:00:53:03\n'; net 2 b sae password2 2g 2; } > "$T/b2"
+gen "$T/b2"
+check "block: another list changes the file, never the BSS config (no restart)" "same 02:00:5e:00:53:03" \
+	"$([ "$(grep -v '^#' "$T/o/sec-bcawl3" | cksum)" = "$s1" ] && echo same || echo changed) $(cat "$T/o/deny-bcawl3")"
+check "block: the plan's BSS checksums do not move with the list" "same" \
+	"$(gen "$T/b1"; awk '$1 == "bss" { print $10 }' "$T/o/plan" > "$T/ck1"; gen "$T/b2"; awk '$1 == "bss" { print $10 }' "$T/o/plan" | cmp -s - "$T/ck1" && echo same || echo changed)"
+check "block: feature block, block_mlo, client_move 1 (gt-be98-wifi-steer move)" "3" "$($SH "$G" -F | grep -c '^feature \(block\|block_mlo\|client_move\) 1$')"
+{ printf 'country=DE\n'; net 1 a sae password1 "2g 5gh 6g" 1; printf 'mld_ap=1\nblock=02:00:5e:00:53:01\n'; } > "$T/b4"; rm -f "$T/slots"; gen "$T/b4" -c -M 1
+check "block: on a multi-link network every link names the one list of its MLD, the plain BSS its own" "0 2 yes 02:00:5e:00:53:01 02:00:5e:00:53:01" \
+	"$? $(cat "$T"/o/sec-*-mld0 | grep -cxF "deny_mac_file=$T/o/deny-mld0") $(has bcawl3 "deny_mac_file=$T/o/deny-bcawl3") $(cat "$T/o/deny-mld0") $(cat "$T/o/deny-bcawl3")"
+conf_ok "block"
+rm -f "$T/slots"; gen "$T/a0"
+for v in "03:00:5e:00:53:01" "02:00:5e:00:53" "nomac" "02:00:5e:00:53:01 x"; do
+	{ net 1 a sae password1 2g 1; printf 'block=%s\n' "$v"; } > "$T/r"; refuse "block=$v" "$T/r"
+done
+{ net 1 a sae password1 2g 1; printf 'block=02:00:5e:00:53:01\nblock=02:00:5E:00:53:01\n'; } > "$T/r"; refuse "one client blocked twice" "$T/r"
+{ net 1 a sae password1 2g 1; i=0; while [ $i -lt 65 ]; do printf 'block=02:00:5e:00:%02x:%02x\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/r"
+refuse "65 blocked clients in one network" "$T/r"
+{ net 1 a sae password1 2g 1; i=0; while [ $i -lt 64 ]; do printf 'block=02:00:5e:00:%02x:%02x\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; } > "$T/b3"
+rm -f "$T/slots"; gen "$T/b3"; check "64 blocked clients: accepted, 64 lines" "0 64" "$? $(wc -l < "$T/o/deny-bcawl3" | tr -d ' ')"
+rm -f "$T/slots"; gen "$T/a0"
+
 # ---- 10b1. rate limits (rate_down/rate_up/rate_sta -> plan rate/ratesta, per BSS) ----
 plan_rate() { awk '$1 == "rate" || $1 == "ratesta"' "$T/o/plan" | tr '\n' '|' | sed 's/|$//'; }
 { net 1 a sae password1 "2g 5gl" 1; printf 'rate_down=20000\nrate_up=5000\nrate_sta=02:00:5E:00:53:01 4000 0\nrate_sta=02:00:5e:00:53:02 0 1000\n'
@@ -1097,29 +1132,41 @@ rm -f "$T/slots"; GT_BE98_KV=1 gen "$T/kv" -S; check "KV=1 -S: the same" "0 1@bc
 { net 1 a sae password1 2g 1; printf 'kv=2\n'; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"
 check "kv=2: refused, said why" "1 yes" "$? $(grep -q 'network 1: kv=2 refused' "$T/err" && echo yes || echo no)"
 check "KV=x: refused" "1" "$(GT_BE98_KV=x $SH "$G" -n "$T/kv" -o "$T/o" -s "$T/slots" -m "$M" > /dev/null 2>&1; echo $?)"
-# ---- 10b8. 802.11r (network ft=1, lane fastroam): FT-PSK beside WPA-PSK on
-# psk2 / psk2sae (not on the 6 GHz SAE BSS), mobility domain from the SSID,
-# over the air, local PMK-R1; refused on sae / Enterprise / MLO ----
+# ---- 10b8. 802.11r (network ft=1): FT-PSK beside WPA-PSK, FT-SAE beside SAE, mobility
+# domain from the SSID, one key holder per network, over the air; refused on sae-ext / sae_pk / owe / Enterprise / MLO ----
 { net 1 a psk2 password1 "2g 5gl" 1; printf 'ft=1\n'; net 2 b psk2sae password2 "2g 6g" 2; printf 'ft=1\n'; net 3 c psk2 password3 2g 3; } > "$T/ft"
-check "-F: feature ft 0 (the default) | 1 with FT=1" "feature ft 0|feature ft 1" \
-	"$($SH "$G" -F | grep '^feature ft ')|$(GT_BE98_FT=1 $SH "$G" -F | grep '^feature ft ')"
-rm -f "$T/slots"; gen "$T/ft"
+check "-F: feature ft and ft_sae 1 (the default) | 0 with FT=0" "feature ft 1 feature ft_sae 1 |feature ft 0 feature ft_sae 0 " \
+	"$($SH "$G" -F | grep '^feature ft' | tr '\n' ' ')|$(GT_BE98_FT=0 $SH "$G" -F | grep '^feature ft' | tr '\n' ' ')"
+rm -f "$T/slots"; GT_BE98_FT=0 gen "$T/ft"
 check "FT=0: ft=1 accepted, dropped, one warning per network, no FT line" "0 2 0" \
-	"$? $(grep -c 'ft=1 ignored: 802.11r' "$T/err") $(cat "$T"/o/sec-* | grep -cE '^(mobility_domain|ft_)')"
-rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/ft"; check "FT=1 ft=1: accepted" 0 $?
-check "ft=1 psk2: FT-PSK beside WPA-PSK, MDID, over the air, local, R0KH-ID = the interface" "yes yes yes yes yes" \
-	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK FT-PSK') $(grep -qE '^mobility_domain=[0-9a-f]{4}$' "$T/o/sec-bcawl3" && echo yes || echo no) $(has bcawl3 ft_over_ds=0) $(has bcawl3 ft_psk_generate_local=1) $(has bcawl3 nas_identifier=bcawl3)"
-check "ft=1: one mobility domain per network, on every radio of it" "1" \
-	"$(grep -h '^mobility_domain=' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0" | sort -u | wc -l | tr -d ' ')"
-check "ft=1 psk2sae: FT-PSK on 2.4 GHz, none on the 6 GHz SAE BSS" "yes no" \
-	"$(has bcawl3-1 'wpa_key_mgmt=WPA-PSK FT-PSK SAE') $(grep -q '^mobility_domain=' "$T/o/sec-bcawl2" && echo yes || echo no)"
+	"$? $(grep -c 'ft=1 ignored: 802.11r' "$T/err") $(cat "$T"/o/sec-* | grep -cE '^(mobility_domain|ft_|r[01]kh|wpa_key_mgmt=.*FT)')"
+rm -f "$T/slots"; gen "$T/ft"; check "ft=1: accepted, no warning" "0 0" "$? $(grep -c 'ft=1' "$T/err")"
+nid() { sed -n 's/^nas_identifier=//p' "$T/o/sec-$1"; }
+check "ft=1 psk2: FT-PSK beside WPA-PSK, MDID, over the air, local, no key holder list" "yes yes yes yes 0" \
+	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK FT-PSK') $(grep -qE '^mobility_domain=[0-9a-f]{4}$' "$T/o/sec-bcawl3" && echo yes || echo no) $(has bcawl3 ft_over_ds=0) $(has bcawl3 ft_psk_generate_local=1) $(cat "$T"/o/sec-* | grep -c '^r[01]kh=')"
+check "ft=1: the R0KH-ID is the mobility domain's, the same on every band of a network" "ft-$(sed -n 's/^mobility_domain=//p' "$T/o/sec-bcawl3") yes yes" \
+	"$(nid bcawl3) $([ "$(nid bcawl3)" = "$(nid bcawl0)" ] && echo yes || echo no) $([ -n "$(nid bcawl2)" ] && [ "$(nid bcawl3-1)" = "$(nid bcawl2)" ] && echo yes || echo no)"
+check "ft=1: one mobility domain per network, on every radio of it" "1 1" \
+	"$(grep -h '^mobility_domain=' "$T/o/sec-bcawl3" "$T/o/sec-bcawl0" | sort -u | wc -l | tr -d ' ') $(grep -h '^mobility_domain=' "$T/o/sec-bcawl3-1" "$T/o/sec-bcawl2" | sort -u | wc -l | tr -d ' ')"
+check "ft=1 psk2sae: FT-SAE and no FT-PSK on 2.4 GHz, FT-SAE on the 6 GHz SAE BSS" "yes yes" \
+	"$(has bcawl3-1 'wpa_key_mgmt=WPA-PSK SAE FT-SAE') $(has bcawl2 'wpa_key_mgmt=SAE FT-SAE')"
+check "ft=1 with SAE: no local PMK-R1" "no no" "$(has bcawl3-1 ft_psk_generate_local=1) $(has bcawl2 ft_psk_generate_local=1)"
 check "ft=1: sae_require_mfp=1 on the psk2sae BSS, none on the two WPA2 networks (FT or not)" "1 - -" "$(mfpl bcawl3-1 bcawl3 bcawl3-2)"
-check "ft=0 (network 3): no FT line" "" "$(grep -hE '^(mobility_domain|ft_|nas_identifier)' "$T/o/sec-bcawl3-2")"
+check "ft=0 (network 3): no FT line" "" "$(grep -hE '^(mobility_domain|ft_|nas_identifier|r[01]kh)|FT' "$T/o/sec-bcawl3-2")"
 check "ft=1: the MDID is the SSID's (networks a and b differ)" "2" "$(grep -h '^mobility_domain=' "$T"/o/sec-* | sort -u | wc -l | tr -d ' ')"
 conf_ok "ft"
-{ net 1 a sae password1 2g 1; printf 'ft=1\n'; } > "$T/fts"
-rm -f "$T/slots"; GT_BE98_FT=1 gen "$T/fts"
-check "ft=1 on sae: refused, naming FT-PSK" "1" "$(grep -c 'network 1: ft=1 (802.11r) needs security=psk2 or psk2sae' "$T/err")"
+cp "$T/o/plan" "$T/ftplan"; gen "$T/ft"; check "ft=1: the same list, the same plan (no BSS is made again)" "" "$(diff "$T/ftplan" "$T/o/plan")"
+{ net 1 a sae password1 "2g 5gh 6g" 1; printf 'ft=1\nocv=1\n'; } > "$T/fts"
+rm -f "$T/slots"; gen "$T/fts"
+check "ft=1 on sae: FT-SAE on its three bands, PMF required, OCV said" "0 3 3 1" \
+	"$? $(cat "$T"/o/sec-* | grep -cx 'wpa_key_mgmt=SAE FT-SAE') $(cat "$T"/o/sec-* | grep -cx 'ieee80211w=2') $(grep -c 'ft=1 with ocv=1' "$T/err")"
+conf_ok "ft on sae"
+for x in "sae-ext password1" "sae-ext-only password1" "owe -" "open -"; do
+	{ net 1 a ${x% *} "${x#* }" 6g 1; printf 'ft=1\n'; } | sed '/passphrase=-$/d' > "$T/ftx"; rm -f "$T/slots"; gen "$T/ftx"
+	check "ft=1 on ${x% *}: refused, naming the securities" "1" "$(grep -c 'network 1: ft=1 (802.11r) needs security=psk2, psk2sae or sae' "$T/err")"
+done
+{ net 1 a sae password1 2g 1; printf 'ft=1\nsae_pk=00112233445566778899aabbccddeeff:AAAA\n'; } > "$T/ftx"; rm -f "$T/slots"; gen "$T/ftx"
+check "ft=1 with sae_pk=: refused" "1" "$(grep -c 'network 1: ft=1 (802.11r) and sae_pk= exclude each other' "$T/err")"
 # steer=1 (gt-be98-wifi-steer): only with kv=1; the BSS sections do not
 # change: the plan's kv line, and hostapd's station tracking on its radios
 check "-F: feature steer follows KV (0 | 1)" "feature steer 0|feature steer 1" \
@@ -1470,7 +1517,7 @@ for w in 20 40 80 160 320; do
 		{ printf 'radio=6g\nchannel=%s\nwidth=%s\n' "$c" "$w"; net 1 a sae password1 6g 1; } > "$T/w6"
 		rm -f "$T/slots"
 		if gen "$T/w6" -6 233; then
-			k=$((k + 1)); cp "$T/o/hostapd-bcawl2.conf" "$T/w6all/c$c-w$w.conf"
+			k=$((k + 1)); cpconf "$T/o/hostapd-bcawl2.conf" "$T/w6all/c$c-w$w.conf"
 		fi
 		c=$((c + 4))
 	done
@@ -1575,7 +1622,7 @@ check "6g be=0, no width: 160 (no EHT: centre line absent)" "134  -" "$(w6d 37 '
 check "6g width=20 kept: op_class 131" "131  -" "$(w6d 37 'width=20
 ')"
 check "-6 300: refused" "1" "$(printf 'radio=6g\n' > "$T/r6"; net 1 a sae password1 6g 1 >> "$T/r6"; gen "$T/r6" -6 300; echo $?)"
-for c in 1 33 61 65 93; do w6d $c > /dev/null; cp "$T/o/hostapd-bcawl2.conf" "$T/w6de-$c.conf" 2>/dev/null; done
+for c in 1 33 61 65 93; do w6d $c > /dev/null; [ -f "$T/o/hostapd-bcawl2.conf" ] && cpconf "$T/o/hostapd-bcawl2.conf" "$T/w6de-$c.conf"; done
 if [ -n "$CONFCHECK" ]; then
 	check "hostapd parses the DE 320 configs (ch 1 33 61 65 93)" "5" "$("$CONFCHECK" "$T"/w6de-*.conf 2>/dev/null | grep -c '^OK ')"
 fi
@@ -1880,7 +1927,7 @@ check "-U 5660 (ch 132), US: lowered to 80 (centre 138)" "channel=132 vht_oper_c
 rm -f "$T/slots"; gen "$T/w5m"
 check "monitor 5gl 36 at 160: centre 5250 MHz" "monitor 5gl bcawl0 5180 160 5250" "$(grep '^monitor ' "$T/o/plan")"
 if [ -n "$CONFCHECK" ]; then
-	for c in 5gl:36 5gh:100; do w5 "${c%%:*}" "${c#*:}" 160 > /dev/null; cp "$T/o/hostapd-bcawl$( [ "${c%%:*}" = 5gl ] && echo 0 || echo 1).conf" "$T/w5-${c%%:*}.conf"; done
+	for c in 5gl:36 5gh:100; do w5 "${c%%:*}" "${c#*:}" 160 > /dev/null; cpconf "$T/o/hostapd-bcawl$( [ "${c%%:*}" = 5gl ] && echo 0 || echo 1).conf" "$T/w5-${c%%:*}.conf"; done
 	"$CONFCHECK" "$T/w5-5gl.conf" "$T/w5-5gh.conf" > "$T/cc5" 2>&1
 	check "hostapd reads 5 GHz 160 (EHT width 2, centre 50 / 114)" "be=1/2/50 be=1/2/114" \
 		"$(grep -o 'be=1/2/[0-9]*' "$T/cc5" | tr '\n' ' ' | sed 's/ $//')"
@@ -2125,6 +2172,7 @@ check "backhaul: hidden, multi_ap=1 wds_sta=1 profile 2 vlanid 0, no bridge=, no
 	"$(has bcawl0-1 ignore_broadcast_ssid=1) $(has bcawl0-1 multi_ap=1) $(has bcawl0-1 wds_sta=1) $(has bcawl0-1 multi_ap_profile=2) $(has bcawl0-1 multi_ap_vlanid=0) $(grep -q '^bridge=' "$T/o/sec-bcawl0-1" && echo yes || echo no) $(has bcawl0-1 rnr=1)"
 check "backhaul: ONE leaf: max_num_sta=1, macaddr_acl=1, the accept file holds the leaf (lower case)" "yes yes yes 02:00:00:00:00:0a" \
 	"$(has bcawl0-1 max_num_sta=1) $(has bcawl0-1 macaddr_acl=1) $(has bcawl0-1 "accept_mac_file=$T/o/accept-bcawl0-1") $(cat "$T/o/accept-bcawl0-1")"
+check "backhaul: no deny_mac_file (its accept list alone)" "0" "$(grep -c '^deny_mac_file' "$T/o/sec-bcawl0-1")"
 check "backhaul: SAE only, PMF required (default security=sae)" "yes yes yes" \
 	"$(has bcawl0-1 wpa_key_mgmt=SAE) $(has bcawl0-1 ieee80211w=2) $(has bcawl0-1 sae_require_mfp=1)"
 check "control: the fronthaul BSS of 5gl keeps its bridge and rnr, no multi_ap, no ACL" "yes yes no no" \
@@ -2778,6 +2826,17 @@ rm -f "$T/slots"; gen "$T/m3"; check "mbssid=0 (and the default): not written" "
 rm -f "$T/slots"; gen "$T/m4"; check "mbssid: 5gl dropped (6 GHz only)" "0 no 1" "$? $(hdr_has bcawl0 mbssid=1) $(grep -c 'radio 5gl: mbssid=1 ignored: 6 GHz only' "$T/err")"
 { printf 'radio=6g\nmbssid=1\n'; net 1 a sae password1 "6g" 1; net 2 b sae password2 "6g" 2; printf 'mac.6g=3\n'; } > "$T/m5"
 rm -f "$T/slots"; gen "$T/m5"; check "mbssid: a BSSID index that is not the rank -> dropped" "0 no 1" "$? $(hdr_has bcawl2 mbssid=1) $(grep -c 'radio 6g: mbssid=1 ignored: network 2 has BSSID index 3, not its rank 1' "$T/err")"
+# punct=auto (gt-be98-rfscan decides at run time): a comment for hostapd, only where a radio can do it
+{ printf 'country=US\nradio=6g\nchannel=37\nwidth=320\npunct=auto\nradio=5gl\nchannel=auto\nwidth=80\nbe=1\npunct=auto\nradio=5gh\nchannel=149\nwidth=80\nbe=1\n'; net 1 a sae password1 "5gl 5gh 6g" 1; } > "$T/pa"
+rm -f "$T/slots"; gen "$T/pa" -c
+check "punct=auto: 6g 320 and 5gl 80 (also with channel=auto) get the comment, 5gh without it none, no bitmap, no warning" "0 1 1 0 0 0" \
+	"$? $(grep -c '^#punct=auto$' "$T/o/hdr-bcawl2") $(grep -c '^#punct=auto$' "$T/o/hdr-bcawl0") $(grep -c 'punct' "$T/o/hdr-bcawl1") $(cat "$T"/o/hdr-* | grep -c '^punct_bitmap') $(grep -c punct "$T/err")"
+conf_ok "punct=auto"
+pauto() { { printf 'country=US\nradio=%s\nchannel=%s\n%bpunct=auto\n' "$1" "$2" "$3"; net 1 a sae password1 "$1" 1; } > "$T/pa2"; rm -f "$T/slots"; gen "$T/pa2"; echo "$? $(cat "$T"/o/hdr-* | grep -c 'punct') $(grep -c "radio $1: punct=auto ignored: $4" "$T/err")"; }
+check "punct=auto on 2g: dropped" "0 0 1" "$(pauto 2g 1 '' 'no puncturing on 2.4 GHz')"
+check "punct=auto at 40 MHz: dropped" "0 0 1" "$(pauto 5gl 36 'width=40\nbe=1\n' 'puncturing needs 80 MHz')"
+check "punct=auto without Wi-Fi 7: dropped" "0 0 1" "$(pauto 5gl 36 'width=80\nbe=0\n' 'puncturing is EHT')"
+check "features: punct_auto offered" "1" "$($SH "$G" -F | grep -c '^feature punct_auto 1$')"
 check "features: punct and mbssid offered" "2" "$($SH "$G" -F | grep -c '^feature \(punct\|mbssid\) 1$')"
 
 # ---- [STA-BRIDGE] the CLIENT Wi-Fi bridge (owner plan client bridge): psk2sae, roaming, the band order ----
@@ -3106,6 +3165,46 @@ for bad in muedca_be=1,15,15,255 muedca_be=0,15,14,255 muedca_be=0,15,16,255 mue
 	check "refused: radio $bad (named)" "1 yes" "$? $(grep -q "radio 5gl: $bad refused" "$T/err" && echo yes || echo no)"
 done
 check "-F: feature muedca 1" "1" "$($SH "$G" -F | awk '$2 == "muedca" { print $3 }')"
+
+# ---- [DPP] Wi-Fi Easy Connect (network dpp=, dpp_akm=, dpp_pkex=): hostapd the
+# configurator; plan dpp lines (gt-be98-wifi dpp_apply), DPP in wpa_key_mgmt ----
+check "-F: feature dpp 1" "1" "$($SH "$G" -F | awk '$2 == "dpp" { print $3 }')"
+rm -f "$T/slots"
+{ net 1 w psk2sae 'pass word1' "2g 5gl 6g" 10; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; net 2 x psk2 password2 5gl 20; printf 'dpp=1\n'; } > "$T/dpp"
+gen "$T/dpp"; check "dpp=1 dpp_akm=1 on psk2sae, dpp=1 on psk2: accepted" 0 $?
+dppl() { awk '$1 == "dpp" { printf "%s|", $0 }' "$T/o/plan"; }
+check "dpp: one plan line per BSS, the 2.4 GHz BSS the bootstrap (anchor) of network 1, network 2's 5 GHz its own" \
+	"dpp bcawl3 1 psk-sae-dpp 77 pass=7061737320776f726431 1 1 Code1234|dpp bcawl0 1 psk-sae-dpp 77 pass=7061737320776f726431 1 0 Code1234|dpp bcawl0-1 2 psk 78 pass=70617373776f726432 0 1 -|dpp bcawl2 1 psk-sae-dpp 77 pass=7061737320776f726431 1 0 Code1234|" "$(dppl)"
+check "dpp_akm=1: DPP in wpa_key_mgmt (psk2sae 2.4 GHz, its pure-SAE 6 GHz BSS)" "yes yes" \
+	"$(has bcawl3 'wpa_key_mgmt=WPA-PSK SAE DPP') $(has bcawl2 'wpa_key_mgmt=SAE DPP')"
+check "dpp=1 without dpp_akm: no DPP AKM (network 2)" "yes" "$(has bcawl0-1 'wpa_key_mgmt=WPA-PSK')"
+conf_ok "dpp=1 dpp_akm=1"
+{ net 1 w sae password1 5gl 10; printf 'dpp=1\ndpp_akm=1\n'; } > "$T/dpp2"
+rm -f "$T/slots"; gen "$T/dpp2"; check "dpp_akm=1 on sae: sae-dpp, SAE DPP" "0 dpp bcawl0 1 sae-dpp 77 pass=70617373776f726431 1 1 - yes" \
+	"$? $(grep '^dpp ' "$T/o/plan") $(has bcawl0 'wpa_key_mgmt=SAE DPP')"
+{ net 1 w psk2 0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF 2g 10; printf 'dpp=1\n'; } > "$T/dpp3"
+rm -f "$T/slots"; gen "$T/dpp3"; check "dpp=1 on psk2 with a raw 64-hex key: psk= (lower case)" "0 psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+	"$? $(awk '$1 == "dpp" { print $6 }' "$T/o/plan")"
+net 1 w psk2sae password1 "2g 5gl" 10 > "$T/dpp0"
+rm -f "$T/slots"; gen "$T/dpp0"; check "control: no dpp= key = no dpp line, no DPP AKM" "0 0 0" "$? $(grep -c '^dpp ' "$T/o/plan") $(cat "$T"/o/sec-* | grep -c 'DPP')"
+dppref() {	# name expected-message list-lines
+	dn=$1 dm=$2; shift 2
+	printf '%s\n' "$@" > "$T/dr"
+	rm -f "$T/slots"; gen "$T/dr"
+	check "dpp refused: $dn" "1 yes" "$? $(grep -qF "$dm" "$T/err" && echo yes || echo no)"
+}
+dppref "owe" "dpp=1 refused with security owe" network=1 ssid=a security=owe bands=2g vlan=1 dpp=1
+dppref "open" "dpp=1 refused with security open" network=1 ssid=a security=open bands=2g vlan=1 dpp=1
+dppref "Enterprise" "dpp=1 refused with security wpa2-eap" network=1 ssid=a security=wpa2-eap radius_server=192.0.2.1 radius_secret=s bands=2g vlan=1 dpp=1
+dppref "sae-ext" "dpp=1 refused with security sae-ext" network=1 ssid=a security=sae-ext passphrase=password1 bands=5gl vlan=1 dpp=1
+dppref "dpp_akm on psk2" "dpp_akm=1 refused with security psk2" network=1 ssid=a security=psk2 passphrase=password1 bands=2g vlan=1 dpp=1 dpp_akm=1
+dppref "dpp_akm without dpp" "dpp_akm=1 needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_akm=1
+dppref "pkex without dpp" "dpp_pkex= needs dpp=1" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp_pkex=Code1234
+dppref "pkex too short" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 dpp_pkex=short1
+dppref "pkex with a space-free symbol" "dpp_pkex= must be 8 to 64 letters and digits" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=1 'dpp_pkex=Code;1234'
+check "dpp refused: the PKEX code is never echoed" "0" "$(grep -c 'Code;1234' "$T/err")"
+dppref "dpp=2" "network 1: dpp=2 refused" network=1 ssid=a security=sae passphrase=password1 bands=2g vlan=1 dpp=2
+dppref "raw key on psk2sae" "dpp=1 with a raw 64-hex key needs security=psk2" network=1 ssid=a security=psk2sae passphrase=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef bands=2g vlan=1 dpp=1
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail
