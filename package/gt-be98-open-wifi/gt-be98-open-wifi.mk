@@ -173,7 +173,9 @@
 #  now every one changed 5 GHz low, the per-band power of the web UI too. Run on the router as a module. Number 10, as 461ce2e3.
 # 2026-12-31 f8d7c3f6 (ow-22q-bcast-2026-12-31, imgint22q2) = 27e923d5 + broadcast and multicast of a radio's first network are sent
 #  again: since 3fc7dbf4 (imgint22n, 22o, 22p) every such frame was dropped. Number 10, as 27e923d5.
-GT_BE98_OPEN_WIFI_VERSION = f8d7c3f6d858d473a2281b41eb4401e4bac8f284
+# 2026-12-31 27205319 (ow-23k-2026-12-31, imgint23k on Linux 7.3) = f8d7c3f6 + the multi-link wrappers of the 7.3 interface (aa273cc2):
+#  without them a multi-link network answers no SAE frame on 7.3. The code for 7.2 is the same byte for byte. Number 10.
+GT_BE98_OPEN_WIFI_VERSION = 27205319b1c20b98d8a637df5544606e4ea55f78
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

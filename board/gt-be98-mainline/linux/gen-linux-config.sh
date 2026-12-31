@@ -22,7 +22,7 @@
 # instead of overwriting it (exit 1 on a difference).
 #
 # Example (Buildroot output dir $O, after "make linux-patch"):
-#   sh gen-linux-config.sh $O/build/linux-7.2.9 \
+#   sh gen-linux-config.sh $O/build/linux-7.3.11 \
 #      $O/build/gt-be98-open-ethernet-*/tools/mainline-boot \
 #      $O/host/bin/aarch64-buildroot-linux-gnu-
 set -eu

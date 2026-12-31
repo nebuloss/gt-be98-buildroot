@@ -112,7 +112,7 @@ window is bounded at 300 s; the OS needs health after 180 s + 300 s grace).
 ```sh
 ssh root@<box-usb>                  # key only; no password prompt must appear
 gt-be98-status                      # health: healthy, both addresses, modules
-cat /etc/gt-be98-release; uname -a  # 7.2.9, versions
+cat /etc/gt-be98-release; uname -a  # 7.3.11, versions
 rc-status                           # boot + default services started
 printf '0x%08x\n' $(devmem 0xff802628 32)    # top byte fb (or fa just after boot)
 ssh -o PasswordAuthentication=yes -o PubkeyAuthentication=no root@<box-usb>   # must be refused

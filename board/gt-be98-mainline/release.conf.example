@@ -8,7 +8,7 @@
 RELEASE=1
 
 # --- build.sh: a SEPARATE output directory from the lab build ------------------
-BR2_SRC=$HOME/os-build/buildroot-2026.08
+BR2_SRC=$HOME/os-build/buildroot-2026.08.3
 # NOT under /home and not named after a person: absolute build paths end up
 # in binaries (compiler paths, __FILE__); build.sh refuses such an OUT.
 # Once, as root: install -d -o <build user> /srv/gt-be98-release

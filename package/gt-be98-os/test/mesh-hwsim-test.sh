@@ -47,6 +47,8 @@ S=$here/../src/sbin
 modinfo mac80211_hwsim > /dev/null 2>&1 || /sbin/modinfo mac80211_hwsim > /dev/null 2>&1 || { echo "no mac80211_hwsim"; exit 2; }
 PATH=$PATH:/sbin:/usr/sbin
 for c in iw nft arping tcpdump bridge busybox curl nc ssh-keygen start-stop-daemon unshare; do command -v $c > /dev/null || { echo "no $c on this host"; exit 2; }; done
+# netguard's loop probe is `arping -D`: only iputils has it. With another arping no probe leaves, T5's loop stays and disturbs T7
+arping -V 2>&1 | grep -q iputils || { echo "arping is not the one of iputils (Debian: iputils-arping)"; exit 2; }
 case "$w" in /*/*hwsim*) ;; *) echo "refusing WORKDIR '$w': an absolute scratch path whose last component contains 'hwsim'"; exit 2 ;; esac
 case "${w##*/}" in *hwsim*) ;; *) echo "refusing WORKDIR '$w': the last component must contain 'hwsim'"; exit 2 ;; esac
 lsmod | grep -q '^mac80211_hwsim ' && { echo "mac80211_hwsim is loaded already (another test?): refusing"; exit 2; }
@@ -109,7 +111,7 @@ LMAC=$(ip netns exec mleaf cat /sys/class/net/bcawl1/address)
 printf 'radio=2g\nchannel=6\nbackhaul=2g\nssid=mesh-bh\npassphrase=hwsim-mesh-1\nleaf=%s\n' "$LMAC" > "$w/root/list"
 R sh "$S/gt-be98-wifi-gen" -n "$w/root/list" -o "$w/root/run/gt-be98-wifi/gen" -d "2g=bcawl3 5gl=bcawl90 5gh=bcawl91 6g=bcawl92" -m "2g=$RMAC" \
 	-x "$w/root/run/hostapd" 2> "$w/root/gen.err" || { cat "$w/root/gen.err"; echo "root list refused"; exit 1; }
-check "generator: the backhaul line of the root, its one leaf" "backhaul 2g bcawl3 bcawl3 $RMAC|$LMAC" "$(grep '^backhaul ' "$w/root/run/gt-be98-wifi/gen/plan")|$(cat "$w/root/run/gt-be98-wifi/gen/accept-bcawl3")"
+check "generator: the backhaul line of the root, its one leaf" "backhaul 2g bcawl3 bcawl3 $RMAC all|$LMAC" "$(grep '^backhaul ' "$w/root/run/gt-be98-wifi/gen/plan")|$(cat "$w/root/run/gt-be98-wifi/gen/accept-bcawl3")"
 printf 'network=10 name=Ten vlan=10\nnetwork=20 name=Twenty vlan=20 subnet=10.20.0.1/24 mode=gateway bhvid=220\n' > "$w/root/networks.conf"
 ip netns exec mroot ip link add rnr0 type dummy
 R sh "$S/gt-be98-l2" up wifi brwifi10 rnr0 10 && R sh "$S/gt-be98-l2" up wifi brwifi20 rnr0 20 || { echo "root bridges failed"; exit 1; }
