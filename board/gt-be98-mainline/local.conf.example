@@ -9,7 +9,7 @@
 
 # --- build.sh ------------------------------------------------------------------
 # Buildroot source tree (release tarball, signature checked)
-BR2_SRC=$HOME/os-build/buildroot-2026.08
+BR2_SRC=$HOME/os-build/buildroot-2026.08.3
 # Buildroot output directory (about 15 GB)
 OUT=$HOME/os-build/out-mainline
 # shared download directory

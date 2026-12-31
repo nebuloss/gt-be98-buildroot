@@ -161,7 +161,9 @@
 #  a management frame goes to the link the client is awake on (c901b9fd), a leave the anchor radio reports is the whole
 #  station (6d83a347); a kick carries a packet number a multi-link station accepts (bd98880b). Interface number 9, as before.
 #  Its child fd0c63a2 (600 ms of wait before the group goes down) is left out: not needed (qwf135).
-GT_BE98_OPEN_WIFI_VERSION = f62d48ec26e08c1acea2fba46353b6c12987da31
+# 2026-12-31 aa273cc2 (ow-k73-2026-12-31, trial image on Linux 7.3) = f62d48ec + the multi-link wrappers of the 7.3 interface:
+#  without it a multi-link network answers no SAE frame on 7.3. The code for 7.2 is the same byte for byte.
+GT_BE98_OPEN_WIFI_VERSION = aa273cc2bdaa9fd83034e8af8eee51b0122111a8
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

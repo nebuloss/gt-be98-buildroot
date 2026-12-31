@@ -18,9 +18,9 @@ trial-booted once from the stock slot.
 
 | Part | Version | From |
 |---|---|---|
-| Buildroot | 2026.08 (latest release, 4 Sep 2026, signature checked) | buildroot.org |
+| Buildroot | 2026.08.3 (17 Dec 2026, signature checked; OpenSSL 3.5 LTS) | buildroot.org |
 | toolchain | Buildroot internal: GCC 15.3, glibc 2.44, binutils (BR default), headers = the kernel | built |
-| kernel | Linux 7.2.9 + the open-ethernet `kernel-patches/mainline` series files listed in `GT_BE98_OPEN_ETHERNET_SERIES` (README order; the build log prints the count) | kernel.org + package `gt-be98-open-ethernet` |
+| kernel | Linux 7.3.11 + the open-ethernet `kernel-patches/mainline` series files listed in `GT_BE98_OPEN_ETHERNET_SERIES` (README order; the build log prints the count) | kernel.org + package `gt-be98-open-ethernet` |
 | init | OpenRC 0.56 (`openrc-init` as PID 1 after the initramfs) | |
 | Ethernet | `bcm4916-runner.ko` (open-ethernet `driver/runner`) | package `gt-be98-open-ethernet` |
 | Wi-Fi | `bca_pcie_ipc.ko` (open-wifi `driver/`, bench parameters, `bca_barpeek.ko` never installed) | package `gt-be98-open-wifi` |
@@ -90,7 +90,7 @@ the command), commit `linux.config`. `--check` verifies the committed file.
 ```
 ml-bootfs.itb (UBI vol 3 = bootfs1, ~16 MB)   stock FIT structure, rebuilt by mkbootfs.py
  ├─ atf, uboot, fdt_uboot, vendor dtbs        unchanged from the stock bootfs
- ├─ kernel = Image.lzo                        Linux 7.2.9 + built-in initramfs:
+ ├─ kernel = Image.lzo                        Linux 7.3.11 + built-in initramfs:
  │                                              /init + static rescue BusyBox
  └─ fdt_mainline                              board DT (USB, watchdog, 4x PCIe, 256 MB MPM)
 rootfs.squashfs (+ .sha256)                   the OS: in slot 1's UBI vol 4 "rootfs1" (NAND
@@ -755,9 +755,9 @@ changes back to the stick automatically is part of that plan, not done yet).
 
 ## Driver development
 
-- Kernel tree with the series and the exact config: `$OUT/build/linux-7.2.9`.
+- Kernel tree with the series and the exact config: `$OUT/build/linux-7.3.11`.
   Out-of-tree build against it:
-  `make -C $OUT/build/linux-7.2.9 ARCH=arm64 CROSS_COMPILE=$OUT/host/bin/aarch64-buildroot-linux-gnu- M=$PWD modules`
+  `make -C $OUT/build/linux-7.3.11 ARCH=arm64 CROSS_COMPILE=$OUT/host/bin/aarch64-buildroot-linux-gnu- M=$PWD modules`
 - On the box the rootfs is a RAM overlay, so a new module can be copied
   anywhere: `scp bcm4916-runner.ko root@box:/tmp/`, then either
   `RUNNER_KO=/tmp/bcm4916-runner.ko` in `/etc/conf.d/gt-be98-drivers` and
