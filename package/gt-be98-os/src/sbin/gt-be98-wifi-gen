@@ -179,7 +179,7 @@
 #                                   bca_reg.c: E0 locale + abbrev override)
 #   radio=2g|5gl|5gh|6g             radio-wide settings of one radio
 #     enabled=1  channel=N|auto  width=20|40|80|160|320
-#                                   channel=auto (2g, 5gl, 5gh): hostapd's
+#                                   channel=auto (every radio): hostapd's
 #                                   automatic channel selection (ACS,
 #                                   channel=acs_survey, acs_num_scans=2:
 #                                   the driver's survey, box-proven runs
@@ -204,9 +204,14 @@
 #                                   20: 100-116 132-144 149-177, 40/80:
 #                                   100-112 132-144 149-177; 160 (every
 #                                   5gh 160 block holds them): 80, warned.
-#                                   6g:
-#                                   refused (the driver's survey does not
-#                                   serve 6 GHz, open-wifi ACS-1 H2-H4).
+#                                   6g: where the band ends at channel 93
+#                                   (Europe; hostapd's choice of one of the
+#                                   24 channels ran on the router with DE at
+#                                   20 MHz, 12-31), on a preferred scanning
+#                                   channel (PSC: 5, 21, 37, ...), and the
+#                                   pick stays (reacs= has no effect). Refused
+#                                   up to channel 233 (US: 59 channels, never
+#                                   tried).
 #                                   After the pick, gt-be98-rfscan's
 #                                   daemon re-optimises: a channel whose
 #                                   others' airtime stays >= 40 % moves
@@ -1530,7 +1535,7 @@ feature flow_queues 1
 	feature transition_disable 1
 	feature acs 1
 	feature shared_vlan 1
-	acs 2g 5gl 5gh
+	acs 2g 5gl 5gh 6g
 	feature wps 1
 	feature dpp 1
 	station_security psk2 psk2sae sae owe
@@ -2980,9 +2985,9 @@ END {
 		# channel=auto (ACS): the width checks below read the default
 		# channel, whose blocks hold every width the radio offers (ACS
 		# itself only takes a channel whose block fits: hostapd acs.c
-		# chan_bw_allowed); 6 GHz is refused (no survey there: open-wifi
-		# ACS-1 H2-H4), a monitor takes the default channel
-		if (racs[b] && b == "6g") err("radio 6g: channel=auto refused: automatic channel selection needs the driver survey, which does not serve 6 GHz (open-wifi ACS-1); give a channel")
+		# chan_bw_allowed); 6 GHz only up to channel 93 (the header), a
+		# monitor takes the default channel
+		if (racs[b] && b == "6g" && T6 > 93) err("radio 6g: channel=auto refused: automatic channel selection was never tried on the 59 channels of this country 6 GHz band; give a channel")
 		if (racs[b] && rmon[b]) {
 			if (renab[b] != "0") warn("radio " b ": channel=auto on a monitor radio: the monitor runs on channel " rch[b])
 			delete racs[b]
@@ -3341,31 +3346,33 @@ END {
 			# and the secondary channel from it on 6 GHz); the centre indices
 			# go into the HE (and EHT) Operation elements. 320 MHz: HE runs
 			# the 160 MHz half that holds the primary, EHT the whole block
-			print "hw_mode=a" > hdr; print "op_class=" opclass6(w) > hdr; print "channel=" ch > hdr
+			# ACS: the width comes from op_class (acs.c acs_find_ideal_chan),
+			# the centre indices from acs_adjust_center_freq
+			print "hw_mode=a" > hdr; print "op_class=" opclass6(w) > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr
+			if (acs) print "acs_exclude_6ghz_non_psc=1" > hdr
 			print "ieee80211ax=1" > hdr
 			if (w > 20) {
 				print "he_oper_chwidth=" (w == 40 ? 0 : w == 80 ? 1 : 2) > hdr
-				print "he_oper_centr_freq_seg0_idx=" c6(ch, w == 320 ? 160 : w) > hdr
+				if (!acs) print "he_oper_centr_freq_seg0_idx=" c6(ch, w == 320 ? 160 : w) > hdr
 			}
 			if (w == 320) {
 				print "ieee80211be=1" > hdr; print "eht_oper_chwidth=9" > hdr
-				print "eht_oper_centr_freq_seg0_idx=" c6(ch, 320) > hdr
+				if (!acs) print "eht_oper_centr_freq_seg0_idx=" c6(ch, 320) > hdr
 			} else if (rbe[b]) {
 				# hostapd reads the centre index from the EHT lines once be=1
 				print "ieee80211be=1" > hdr
 				if (w > 20) {
 					print "eht_oper_chwidth=" (w == 40 ? 0 : w == 80 ? 1 : 2) > hdr
-					print "eht_oper_centr_freq_seg0_idx=" c6(ch, w) > hdr
+					if (!acs) print "eht_oper_centr_freq_seg0_idx=" c6(ch, w) > hdr
 				}
 			}
 			# transmit beamformer, SU and MU: stock 6 GHz txbf_bfr_cap 255
 			print "he_su_beamformer=1" > hdr; print "he_mu_beamformer=1" > hdr
 			if (w == 320 || rbe[b]) { print "eht_su_beamformer=1" > hdr; print "eht_mu_beamformer=1" > hdr }
-			# the configured primary (as on 5 GHz, below; 6 GHz is never ACS
-			# here). hostapd 2.12 runs no 20/40 scan on 6 GHz
+			# the configured primary (as on 5 GHz, below; not for ACS). hostapd 2.12 runs no 20/40 scan on 6 GHz
 			# (hostapd_check_ht_capab returns first): written for a hostapd
 			# that does, a no-op today
-			print "no_pri_sec_switch=1" > hdr
+			if (!acs) print "no_pri_sec_switch=1" > hdr
 		} else {
 			print "hw_mode=a" > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr
 			print "ieee80211n=1" > hdr; print "ieee80211ac=1" > hdr
@@ -3445,7 +3452,8 @@ END {
 		# (1027-1233: 2.4 GHz channel 13, 5 GHz channel 48, AP-ENABLED)
 		if (acs) print "acs_num_scans=2" > hdr
 		# read by gt-be98-rfscan, a comment for hostapd (header reacs=)
-		if (acs && (b in rreacs) && !rreacs[b]) print "#reacs=0" > hdr
+		# 6 GHz: always, the later moves were never tried there
+		if (acs && (b == "6g" || ((b in rreacs) && !rreacs[b]))) print "#reacs=0" > hdr
 		# TWT responder: on by hostapd default; rtwt[] holds numbers
 		if (!rtwt[b]) print "he_twt_responder=0" > hdr
 		# [TWT-SR] HE spatial reuse: hostapd beacons the element, the driver

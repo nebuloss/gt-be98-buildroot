@@ -822,9 +822,23 @@ check "auto without -c: 5gl (default 80, 36-48 non-DFS) not warned; 5gh warned (
 rm -f "$T/slots"; gen "$T/acs6"
 check "5gl auto width=160 without -c: warned (every 160 block holds DFS channels)" "0 yes" \
 	"$? $(grep -q 'radio 5gl: channel=auto at 160 MHz: every block holds DFS (radar) channels' "$T/err" && echo yes || echo no)"
-{ printf 'radio=6g\nchannel=auto\n'; net 1 a sae password1 6g 1; } > "$T/acs7"
-rm -f "$T/slots"; gen "$T/acs7" -c
-check "6g auto: refused (no survey on 6 GHz)" "1 yes" "$? $(grep -q 'radio 6g: channel=auto refused' "$T/err" && echo yes || echo no)"
+# 6 GHz: the width from op_class, no centre index, a PSC primary, the pick stays; only where the band ends at 93
+a6() { grep -E '^(op_class|channel|acs_|he_oper|eht_oper|no_pri|#reacs)' "$T/o/hdr-bcawl2" 2>/dev/null | tr '\n' ' '; }
+for w in 20 40 80 160 320; do
+	{ printf 'country=DE\nradio=6g\nchannel=auto\nwidth=%s\n' "$w"; net 1 a sae password1 6g 1; } > "$T/acs7"
+	rm -f "$T/slots"; gen "$T/acs7" -c; echo "$w $? $(a6)"; conf_ok "6g auto $w" >&3
+done 3>&1 > "$T/acs7.out"
+check "6g auto (DE): acs_survey, op_class and widths, PSC, no centre index, no_pri_sec_switch absent, #reacs=0" \
+	"20 0 op_class=131 channel=acs_survey acs_exclude_6ghz_non_psc=1 acs_num_scans=2 #reacs=0 |40 0 op_class=132 channel=acs_survey acs_exclude_6ghz_non_psc=1 he_oper_chwidth=0 eht_oper_chwidth=0 acs_num_scans=2 #reacs=0 |80 0 op_class=133 channel=acs_survey acs_exclude_6ghz_non_psc=1 he_oper_chwidth=1 eht_oper_chwidth=1 acs_num_scans=2 #reacs=0 |160 0 op_class=134 channel=acs_survey acs_exclude_6ghz_non_psc=1 he_oper_chwidth=2 eht_oper_chwidth=2 acs_num_scans=2 #reacs=0 |320 0 op_class=137 channel=acs_survey acs_exclude_6ghz_non_psc=1 he_oper_chwidth=2 eht_oper_chwidth=9 acs_num_scans=2 #reacs=0 |" \
+	"$(tr '\n' '|' < "$T/acs7.out")"
+sed 's/^radio=6g/&\nreacs=1/' "$T/acs7" > "$T/acs7b"; rm -f "$T/slots"; gen "$T/acs7b" -c
+check "6g auto with reacs=1: the pick stays all the same" "0 1" "$? $(grep -c '^#reacs=0$' "$T/o/hdr-bcawl2")"
+sed 's/^country=DE/country=US/' "$T/acs7" > "$T/acs7c"; rm -f "$T/slots"; gen "$T/acs7c" -c
+check "6g auto (US): refused (59 channels, never tried)" "1 yes" "$? $(grep -q 'radio 6g: channel=auto refused' "$T/err" && echo yes || echo no)"
+{ printf 'country=DE\nradio=6g\nchannel=auto\n'; printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 6g 1; } > "$T/acs7d"
+rm -f "$T/slots"; gen "$T/acs7d" -c
+check "6g auto on a station radio: the default channel 37 with its centre, no ACS" "0 channel=37 0 yes" \
+	"$? $(grep '^channel=' "$T/o/hdr-bcawl2") $(grep -c acs_ "$T/o/hdr-bcawl2") $(grep -q '^he_oper_centr_freq_seg0_idx=' "$T/o/hdr-bcawl2" && echo yes || echo no)"
 for v in Auto acs 0 -1 'auto 36'; do
 	{ printf 'radio=5gl\nchannel=%s\n' "$v"; net 1 a sae password1 5gl 1; } > "$T/acs8"
 	rm -f "$T/slots"; gen "$T/acs8" -c; printf '%s ' "$?"
@@ -972,7 +986,7 @@ conf_ok "reacs"
 sed 's/^reacs=0/reacs=2/' "$T/ra" > "$T/ra2"; rm -f "$T/slots"; gen "$T/ra2" -c; check "reacs=2: refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
 check "-F: feature flow_queues 1 (WIFI_FLOW_QUEUES of the service)" "feature flow_queues 1" "$($SH "$G" -F | grep '^feature flow_queues')"
 check "-F: feature reacs 1" "feature reacs 1" "$($SH "$G" -F | grep '^feature reacs ')"
-check "-F: feature acs 1, acs 2g 5gl 5gh" "feature acs 1|acs 2g 5gl 5gh" "$($SH "$G" -F | grep -E '^(feature acs|acs) ' | tr '\n' '|' | sed 's/|$//')"
+check "-F: feature acs 1, acs 2g 5gl 5gh 6g" "feature acs 1|acs 2g 5gl 5gh 6g" "$($SH "$G" -F | grep -E '^(feature acs|acs) ' | tr '\n' '|' | sed 's/|$//')"
 
 # ---- 10b4. 6 GHz secondaries = the anchor's nontransmitted BSSIDs (soak
 # 1102-1500: OWE on bcawl2-1 unreachable) ----
