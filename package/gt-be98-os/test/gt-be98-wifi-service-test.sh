@@ -1595,14 +1595,12 @@ check "apply calls net_yield before the first net_up" yes \
 	"$(awk '/^\tnet_yield$/ { y = NR } /net_up "\$b" "\$t" "\$v"/ && !u { u = NR } END { print (y && y < u) ? "yes" : "no" }' "$here/../src/init.d/gt-be98-wifi")"
 rm -f "$T/run/gt-be98-wifi/l2nets"
 
-# ---- 802.11r on WPA3 (ft=1): the key the bands share, made once per boot, readable by root only ----
-G=$T/run/gt-be98-wifi/gen K=$T/run/gt-be98-wifi/ft.key
-three > "$T/nets"; rm -f "$K"; apply
-check "no network with ft=1: no key is made" "0 no" "$rc $([ -e "$K" ] && echo yes || echo no)"
-{ net 10 home sae "correct horse battery" "2g 5gl" 10; echo ft=1; } > "$T/nets"; apply; k=$(cat "$K" 2>/dev/null)
-check "ft=1: rc 0, a key of 64 hex digits, mode 600, in the sections of both bands" "0 yes 600 2" \
-	"$rc $(echo "$k" | grep -qxE '[0-9a-f]{64}' && echo yes || echo no) $(stat -c %a "$K") $(grep -l "^r0kh=ff:ff:ff:ff:ff:ff \\* $k\$" "$G"/sec-* | wc -l | tr -d ' ')"
-apply; check "the next apply keeps the key and sends hostapd nothing" "0 yes " "$rc $([ "$(cat "$K")" = "$k" ] && echo yes || echo no) $cmds"
+# ---- 802.11r (ft=1): the bands of a network name one key holder; no key is kept ----
+G=$T/run/gt-be98-wifi/gen
+{ net 10 home sae "correct horse battery" "2g 5gl" 10; echo ft=1; } > "$T/nets"; apply
+check "ft=1: rc 0, one key holder in the sections of both bands, no key file" "0 2 1 no" \
+	"$rc $(grep -l '^nas_identifier=ft-' "$G"/sec-* | wc -l | tr -d ' ') $(grep -h '^nas_identifier=' "$G"/sec-* | sort -u | wc -l | tr -d ' ') $([ -e "$T/run/gt-be98-wifi/ft.key" ] && echo yes || echo no)"
+apply; check "the next apply sends hostapd nothing" "0 " "$rc $cmds"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; cat "$T/out"; fi
 exit $fail

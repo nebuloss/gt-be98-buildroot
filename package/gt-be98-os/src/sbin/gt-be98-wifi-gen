@@ -17,7 +17,7 @@
 #                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
 #                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
-#                    [-G 2|3] [-k KEYFILE]
+#                    [-G 2|3]
 #                    [-Y BAND] [-W]
 #   gt-be98-wifi-gen -F
 #
@@ -137,9 +137,6 @@
 #       "Enabling beacon protection as IEEE 802.11be is enabled"), Enterprise
 #       with PMF included. So -B decides for HE-only radios (be=0, the 2g
 #       default) and states the intent; on EHT radios hostapd's own rule wins
-#   -k  a file with the key (64 lower-case hex digits) the bands of this router
-#       exchange 802.11r login keys under: FT-SAE of ft=1 (the service makes
-#       one per start). Read by the generator itself, never an argument
 #   -F  print what this generator supports (one "<what> <values>" per
 #       line: feature <name> 0|1, width <band> <MHz...>, security <modes>,
 #       station_security <modes>, max_clients <min> <max>) and exit. The web
@@ -691,25 +688,30 @@
 #                                   frames, open-wifi INV-T6) kv=1 is
 #                                   DROPPED with a warning, never written
 #     ft=0|1                        802.11r fast BSS transition, default 0.
-#                                   1: FT-PSK beside WPA-PSK, FT-SAE beside
-#                                   SAE (security=psk2, psk2sae, sae), over
-#                                   the air only (ft_over_ds=0).
+#                                   1: FT-PSK beside WPA-PSK (security=psk2),
+#                                   FT-SAE beside SAE (psk2sae, sae), over
+#                                   the air only (ft_over_ds=0). psk2sae: a
+#                                   WPA2 client gets no fast roaming (the
+#                                   firmware protects its FT answer to a
+#                                   client without an RSNXE wrongly on a BSS
+#                                   that has one).
 #                                   mobility_domain is derived from the
 #                                   SSID: every BSS of the network is one
 #                                   mobility domain. nas_identifier
-#                                   (R0KH-ID) = the BSS's interface.
+#                                   (R0KH-ID) = ft-<mobility domain>: the same
+#                                   on every BSS of the network, because the
+#                                   firmware has one per BSS and writes it
+#                                   into every answer.
 #                                   FT-PSK: each AP derives the PMK-R1 from
 #                                   the passphrase (ft_psk_generate_local),
 #                                   so another GT-BE98 with the same network
-#                                   takes part. FT-SAE: the key of a login is
-#                                   known only where it happened; the bands
-#                                   of this router ask each other for it
-#                                   inside hostapd, under the key of -k (one
-#                                   per start, so not across routers; no -k:
-#                                   no FT-SAE, a warning).
+#                                   takes part. FT-SAE: a band takes the key
+#                                   of a login from the band where it
+#                                   happened, inside hostapd (patch 0029), so
+#                                   not across routers.
 #                                   Refused with sae_pk=, on sae-ext, owe,
 #                                   open, Enterprise and the MLO network.
-#                                   Needs hostapd patches 0008, 0024, 0025
+#                                   Needs hostapd patches 0008, 0024, 0025, 0029
 #                                   and open-wifi bca_ft.c: the firmware
 #                                   answers the FT Authentication. Some old
 #                                   clients do not join a network that
@@ -1396,7 +1398,7 @@ afc_cap() {
 	if [ -n "$h" ] && grep -q afcd_sock "$h" 2>/dev/null; then echo 1; else echo 0; fi
 }
 NETS='' OUT='' SLOTS='' MACS='' DEVS='' CAP=4 CTRL=/run/hostapd CC=0 RNR=1 KEEP=0 DRY=0
-NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD='' STABAND='' STAMLO=0 FTKEYF=''
+NOW='' QUERY=0 UPF='' STACTRL=/run/wpa_supplicant SKIP=0 BPB='' SIXTOP='' NETOBJ='' LIVE='' LIVESET=0 MLDOLD='' STABAND='' STAMLO=0
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
 usage() { sed -n '/^#   gt-be98-wifi-gen -n/,/^#   -F  /p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 # what this generator supports (-F): keep it in line with the checks below
@@ -1533,14 +1535,14 @@ features() {
 	echo "feature reg_pwr_type 1"
 	echo "feature afc $(afc_cap)"
 }
-while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:G:Y:Wk: o; do
+while getopts n:o:s:m:d:C:x:cR:K:NT:QFU:X:SB:6:L:M:A:Z:G:Y:W o; do
 	case $o in
 	n) NETS=$OPTARG ;; o) OUT=$OPTARG ;; s) SLOTS=$OPTARG ;; m) MACS=$OPTARG ;;
 	d) DEVS=$OPTARG ;; C) CAP=$OPTARG ;; x) CTRL=$OPTARG ;; c) CC=1 ;;
 	R) RNR=$OPTARG ;; K) KEEP=$OPTARG ;; N) DRY=1 ;;
 	T) NOW=$OPTARG ;; Q) QUERY=1 ;; F) features; exit 0 ;;
 	U) UPF=$OPTARG ;; X) STACTRL=$OPTARG ;; S) SKIP=1 ;; B) BPB=$OPTARG ;; 6) SIXTOP=$OPTARG ;;
-	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; G) MLOMEM=$OPTARG ;; Y) STABAND=$OPTARG ;; W) STAMLO=1 ;; k) FTKEYF=$OPTARG ;; *) usage ;;
+	L) NETOBJ=$OPTARG ;; M) MLOCAP=$OPTARG ;; A) LIVE=$OPTARG LIVESET=1 ;; Z) MLDOLD=$OPTARG ;; G) MLOMEM=$OPTARG ;; Y) STABAND=$OPTARG ;; W) STAMLO=1 ;; *) usage ;;
 	esac
 done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
@@ -1589,7 +1591,7 @@ S=${SLOTS:-/dev/null}
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v ftkeyf="$FTKEYF" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
+	-v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
 	-f /proc/self/fd/3 "$S" "$NETS" 3<<'GEN-AWK-END' || exit 1
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
@@ -1806,8 +1808,6 @@ function dppconf(i,    s) {
 # [802.11r] the mobility domain of an SSID: a 16-bit polynomial hash of its bytes,
 # four hex digits (the same SSID gives the same MDID on every radio and every box;
 # integer arithmetic below 2^31 only, so every awk computes the same value)
-# FT-SAE on network i (header ft=): only with the key of -k
-function ftsae(i) { return ft[i] && ftkey != "" }
 function mdid(s,    i, h) {
 	h = 7
 	for (i = 1; i <= length(s); i++) h = (h * 257 + ord[substr(s, i, 1)]) % 65521
@@ -2134,9 +2134,6 @@ function ssidline(s,    i, h) {
 BEGIN {
 	nbands = split("2g 5gl 5gh 6g", BANDS, " ")
 	for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
-	# FT-SAE (-k): 64 hex digits, anything else is no key
-	ftkey = ""
-	if (ftkeyf != "") { if ((getline ftkey < ftkeyf) <= 0 || length(ftkey) != 64 || ftkey !~ /^[0-9a-f]+$/) ftkey = ""; close(ftkeyf) }
 	n = split(devlist, t, " ")
 	for (i = 1; i <= n; i++) {
 		split(t[i], kv, "="); b = kv[1]; d = kv[2]
@@ -2790,7 +2787,6 @@ END {
 		ft[i] = 0
 	}
 	for (i = 1; i <= nnet; i++) if (ft[i] && !(i in bad)) {
-		if (sec[i] != "psk2" && ftkey == "") warn("network " net[i] ": ft=1: no key for the exchange between the bands (-k): WPA3 clients get no fast roaming")
 		if (ocv[i]) warn("network " net[i] ": ft=1 with ocv=1: a client that uses OCV logs in again in full when it roams (the firmware writes no operating channel into its FT answer)")
 	}
 	# [OWE-TM] the hidden OWE BSS of each owe-transition network (header): a network of its own
@@ -3663,7 +3659,7 @@ END {
 				# hostapd takes an SAE client that offers no PMF. The backhaul= block too: a leaf's
 				# station= writes ieee80211w=2 with sae and 1 with psk2sae, never 0 with an SAE AKM.
 				# [MLO-SEC] the SAE of an MLD link is H2E only (as sae below): sae_pwe=1 there
-				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK " (ft[i] ? "FT-PSK " : "") "SAE" (ftsae(i) ? " FT-SAE" : "") (dpak[i] ? " DPP" : "") > f; print "ieee80211w=1" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
+				else if (s == "psk2sae") { print "wpa_key_mgmt=WPA-PSK SAE" (ft[i] ? " FT-SAE" : "") (dpak[i] ? " DPP" : "") > f; print "ieee80211w=1" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((mlk[i] || h2e[i]) ? 1 : 2) > f }
 				# [MLO-SEC] SAE-EXT-KEY (AKM 24, 802.11-2024 12.4): H2E only; groups 19 (P-256) and
 				# 20 (P-384), whose longer key the AKM exists for; the driver maps AKM 24 to the
 				# firmware wpa_auth bit 23 (bca_cfg80211_ap_crypto.c AP AKM table)
@@ -3671,19 +3667,13 @@ END {
 				# sae-ext-only: BIP-GMAC-256 as the group-management cipher (the driver stamps it as the
 				# firmware `bip`, so the beacon RSN element names it as M3 of hostapd does)
 				else if (s == "sae-ext-only") { print "wpa_key_mgmt=SAE-EXT-KEY" > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=1" > f; print "sae_groups=19 20" > f; print "group_mgmt_cipher=BIP-GMAC-256" > f }
-				else { print "wpa_key_mgmt=SAE" (ftsae(i) ? " FT-SAE" : "") (dpak[i] ? " DPP" : "") > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i] || h2e[i] || sepk[i] != "") ? 1 : 2) > f }
-				# 802.11r (ft=1, header): one mobility domain per SSID. FT-SAE: any BSS of this
-				# hostapd that has the key may give or ask (wildcard key holders; hostapd hands these
-				# messages on inside the process)
-				if (ft[i] && (s != "sae" || ftsae(i))) {
+				else { print "wpa_key_mgmt=SAE" (ft[i] ? " FT-SAE" : "") (dpak[i] ? " DPP" : "") > f; print "ieee80211w=2" > f; print "sae_require_mfp=1" > f; print "sae_pwe=" ((b == "6g" || mlk[i] || h2e[i] || sepk[i] != "") ? 1 : 2) > f }
+				# 802.11r (ft=1, header): one mobility domain per SSID, one key holder per network
+				if (ft[i]) {
 					print "mobility_domain=" mdid(ssid[i]) > f
 					print "ft_over_ds=0" > f
-					if (s != "sae") print "ft_psk_generate_local=1" > f
-					print "nas_identifier=" ifn > f
-					if (s != "psk2" && ftsae(i)) {
-						print "r0kh=ff:ff:ff:ff:ff:ff * " ftkey > f
-						print "r1kh=00:00:00:00:00:00 00:00:00:00:00:00 " ftkey > f
-					}
+					if (s == "psk2") print "ft_psk_generate_local=1" > f
+					print "nas_identifier=" "ft-" mdid(ssid[i]) > f
 				}
 				# beacon protection (-B: the driver advertises it): SAE and
 				# OWE BSSes, PMF on in each (stock: bcnprot 1 on SAE, 0 on WPA2)

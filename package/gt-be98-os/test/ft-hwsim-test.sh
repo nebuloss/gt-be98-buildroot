@@ -15,9 +15,8 @@
 #      ping and broadcast after each move; then its FT Authentication is repeated while it is connected (CVE-2026-156772,
 #      test/ft-replay.py): the connection has to stay. Red with a hostapd without patch 0024
 #   P  security=psk2: the same with FT-PSK
-#   M  security=psk2sae: an FT-SAE client and an FT-PSK client, one move each
-#   N  control: no key (-k left out): the client joins with SAE and logs in again in full when it moves
-#   K  control: the two bands hold different keys: the other band refuses FT, the client ends connected
+#   M  security=psk2sae: an FT-SAE client moves by FT; a WPA2 client is offered none and logs in again in full
+#   K  control: the two bands are different key holders: the other band refuses FT, the client ends connected
 set -u
 hsrc=${1:?HOSTAPD_SRC}; wsrc=${2:?WPAS_SRC}; w=${3:?WORKDIR}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -73,13 +72,12 @@ mv_phy() { d=$(ls "/sys/class/ieee80211/$1/device/net" | grep -m1 '^wlan'); iw p
 mv_phy "$1" ftap bcawl3 && mv_phy "$2" ftap bcawl0 && mv_phy "$3" ftsta wlan0 || { echo "phy move failed"; exit 1; }
 A ip link add brwifi1 type bridge; A ip link set brwifi1 up; A ip addr add 10.77.0.1/24 brd + dev brwifi1; C ip addr add 10.77.0.2/24 brd + dev wlan0; C sysctl -qw net.ipv4.icmp_echo_ignore_broadcasts=0
 M2=$(A cat /sys/class/net/bcawl3/address) M5=$(A cat /sys/class/net/bcawl0/address)
-od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' > "$w/ft.key"; echo >> "$w/ft.key"
 ap() {	# ap SECURITY [generator option...]
 	sec=$1; shift; stop; rm -rf "${w:?}/gen"
 	printf 'radio=2g\nchannel=6\nax=0\nradio=5gl\nchannel=36\nwidth=20\nax=0\nnetwork=1\nssid=ft-hwsim\nsecurity=%s\npassphrase=password1\nbands=2g 5gl\nvlan=1\nft=1\n' "$sec" > "$w/list"
 	sh "$G" -n "$w/list" -o "$w/gen" -d "2g=bcawl3 5gl=bcawl0 5gh=bcawl91 6g=bcawl92" -m "2g=$M2 5gl=$M5" -x "$w/hapd" "$@" 2> "$w/gen.err" || { cat "$w/gen.err"; return 1; }
 	sed -i '/^vht_capab=/d' "$w/gen/hostapd-bcawl0.conf"	# the virtual radio has no beamforming
-	[ -z "${BADKEY:-}" ] || sed -i "s/^\(r[01]kh=.* \)[0-9a-f]\{64\}$/\1$(printf '%064d' 1)/" "$w/gen/hostapd-bcawl0.conf"
+	[ -z "${OTHERID:-}" ] || sed -i "s/^nas_identifier=.*/&x/" "$w/gen/sec-bcawl0" "$w/gen/hostapd-bcawl0.conf"
 	: > "$w/hapd.log"
 	A "$HAPD" -B -P "$w/hapd.pid" -t -dd -f "$w/hapd.log" "$w/gen/hostapd-bcawl3.conf" "$w/gen/hostapd-bcawl0.conf" || { tail -5 "$w/hapd.log"; return 1; }
 	until_ 15 sh -c "[ \$(grep -c AP-ENABLED '$w/hapd.log') = 2 ]" || { grep -a 'bcawl.*\(fail\|rror\|not allowed\)' "$w/hapd.log" | tail -5; return 1; }
@@ -121,34 +119,30 @@ again() {	# again replay|open: the frame, then is the client still connected
 	echo "$r ping=$(C ping -q -c 5 -i 0.2 -W 1 10.77.0.1 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p') dis=$(($(grep -ac CTRL-EVENT-DISCONNECTED "$w/wpas.log") - d0)) ap=$(($(grep -ac 'authentication: STA=' "$w/hapd.log") - a0))"
 }
 OK="FT yes ping=3 bcast=3"
-if ap sae -k "$w/ft.key" && sta FT-SAE "ieee80211w=2"; then
+if ap sae && sta FT-SAE "ieee80211w=2"; then
 	check "S joined with FT-SAE and PMF" "FT-SAE 2" "$(sv key_mgmt) $(sv pmf)"
 	check "S 2.4 -> 5 GHz by FT" "$OK" "$(move "$B5")"; check "S back" "$OK" "$(move "$B2")"; check "S and again" "$OK" "$(move "$B5")"
 	check "S still FT-SAE" "FT-SAE" "$(sv key_mgmt)"
+	check "S the key came from the other band's BSS, without a message" "yes 0" "$(grep -aq 'PMK-R0 taken from another BSS' "$w/hapd.log" && echo yes) $(grep -ac 'PMK-R1 pull\|SEQ_REQ' "$w/hapd.log")"
 	# CVE-2026-156772: the client's own FT Authentication once more, while it is connected with PMF
 	check "S control: an Open Authentication leaves the connection alone" "sent=1 ack=1 ies=0 ping=5 dis=0 ap=1" "$(again open)"
 	check "S its last FT Authentication again leaves the connection alone" "ping=5 dis=0 ap=1" "$(again replay | sed 's/.*ies=[0-9]* //')"
 	check "S ... and it can still move by FT" "$OK" "$(move "$B2")"
 else check "S set up" up "not up"; fi
-if ap psk2 -k "$w/ft.key" && sta FT-PSK "ieee80211w=0"; then
+if ap psk2 && sta FT-PSK "ieee80211w=0"; then
 	check "P joined with FT-PSK" "FT-PSK" "$(sv key_mgmt)"
 	check "P 2.4 -> 5 GHz by FT" "$OK" "$(move "$B5")"; check "P back" "$OK" "$(move "$B2")"
 else check "P set up" up "not up"; fi
-if ap psk2sae -k "$w/ft.key"; then
+if ap psk2sae; then
 	sta "FT-SAE" "ieee80211w=2"; check "M WPA2/WPA3 network, FT-SAE client: by FT" "$OK" "$(move "$B5")"
-	sta "FT-PSK" "ieee80211w=1"; check "M ... FT-PSK client with PMF: by FT" "$OK" "$(move "$B5")"
+	sta "WPA-PSK FT-PSK" "ieee80211w=1"; check "M ... WPA2 client: no FT offered, it moves with a full login" "WPA2-PSK 4WAY yes ping=3 bcast=3" "$(sv key_mgmt) $(move "$B5")"
 else check "M set up" up "not up"; fi
-if ap sae && sta "FT-SAE SAE" "ieee80211w=2"; then
-	check "N control, no key: joined with SAE" SAE "$(sv key_mgmt)"
-	check "N ... moves with a full login" "SAE+4WAY yes ping=3 bcast=3" "$(move "$B5")"
-else check "N set up" up "not up"; fi
-BADKEY=1
-if ap sae -k "$w/ft.key"; then
-	sta "FT-SAE" "ieee80211w=2"; b=$B5 d=bcawl0; [ "$(sv bssid)" = "$B5" ] && b=$B2 d=bcawl3	# from where the client is
+OTHERID=1
+if ap sae; then
+	sta "FT-SAE" "ieee80211w=2" > /dev/null; until_ 15 st wpa_state COMPLETED; b=$B5; [ "$(sv bssid)" = "$B5" ] && b=$B2	# from where the client is
 	move "$b" > /dev/null; until_ 15 st wpa_state COMPLETED
-	# back by FT on the band whose key it has is right; the other band must refuse it (status 53)
-	check "K control, two different keys: the other band takes no FT, the client is connected in the end" "0 yes COMPLETED" \
-		"$(grep -ac " $d: STA .* authentication OK (FT)" "$w/h.new") $(grep -aq 'AUTH-REJECT .*auth_type=2 .*status_code=53' "$w/wpas.log" && echo yes) $(sv wpa_state)"
+	check "K control, the other band is another key holder: no FT there (status 53), the client is connected in the end" "0 yes COMPLETED" \
+		"$(grep -ac 'PMK-R0 taken from another BSS' "$w/h.new") $(grep -aq 'AUTH-REJECT .*auth_type=2 .*status_code=53' "$w/wpas.log" && echo yes) $(sv wpa_state)"
 else check "K set up" up "not up"; fi
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo FAILED; fi
 exit $fail
