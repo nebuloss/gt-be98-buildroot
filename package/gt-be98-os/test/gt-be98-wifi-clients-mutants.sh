@@ -47,6 +47,8 @@ mutant service "a code word not bound to its network" 's/^			dpp_bind "\$ifn" "\
 mutant service "a code that could not be bound stays" 's/^	dpp_cmd "\$1" "DPP_BOOTSTRAP_REMOVE \$2" > .*/	:/'
 mutant service "every BSS hands out its own network again" 's/^		obj="\(.*\)"$/&; dpp_cmd "$ifn" "SET dpp_configurator_params  $obj" > \/dev\/null/'
 mutant service "a code outlives another password" 's/^	\[ "\$was" = "\$is" \] && \[ -n "\$k" \] \&\&/	[ -n "$k" ] \&\&/'
+mutant service "a code word outlives another password" 's/^	elif \[ "\$(sed -n 2p "\$f")" != "\$all" \]; then st=old; fi/	fi/'
+mutant service "a word's record outlives its network" 's/ "\${k%.key}.pkex"$//'
 mutant service "a code outlives its network" 's/^	dpp_forget$/	:/'
 mutant service "a list that cannot be read forgets every code" 's/^	\[ -f "\$f" \] || return 0		# no list.*/	:/'
 mutant service "an unblock is not pushed" 's/\[ -s "\$f" \] || \[ -s "\$STATE\/deny\/\$i" \] ||/[ -s "$f" ] ||/'

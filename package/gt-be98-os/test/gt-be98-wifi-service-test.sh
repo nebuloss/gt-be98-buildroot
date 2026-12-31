@@ -538,15 +538,22 @@ gk() { echo "$dcmds" | tr '|' '\n' | grep -c GET_KEY; }; kf() { ls "$DPP_DIR" 2>
 cp "$T/nets" "$T/nets0"
 for x in 's/^passphrase=.*/passphrase=password9/' 's/^ssid=.*/ssid=other/' 's/^dpp_pkex=.*/dpp_pkex=Code5678/'; do sed -i "$x" "$T/nets"; dp; printf '%s ' "$(gk)"; dp; printf '%s ' "$(gk)"; done > "$T/dppk"
 check "dpp: a new key after another password and another name, once each, none after another code word" "1 0 1 0 0 0 " "$(cat "$T/dppk")"
+cp "$T/nets0" "$T/nets"; rm -f "$DPP_DIR/net-1.pkex"
+pk() { dp; printf '%s:%s ' "$(echo "$dcmds" | tr '|' '\n' | grep -c DPP_PKEX_ADD)" "$(cat "$T/run/gt-be98-wifi/dpp/1.pkex")"; }
+{ pk; sed -i 's/^passphrase=.*/passphrase=password9/' "$T/nets"; pk; pk; sed -i 's/^dpp_pkex=.*/dpp_pkex=Code5678/' "$T/nets"; pk; pk
+	sed -i 's/^ssid=.*/ssid=other/' "$T/nets"; pk; sed -i 's/^ssid=.*/ssid=home/' "$T/nets"; pk; } > "$T/dppw"
+check "dpp: a code word is off after another password or name, on again with another word or the old ones" \
+	"1:on 0:old 0:old 1:on 1:on 0:old 1:on " "$(cat "$T/dppw")"
+check "dpp: the word's record holds no word" "0 600" "$(grep -c Code "$DPP_DIR/net-1.pkex") $(stat -c %a "$DPP_DIR/net-1.pkex")"
 rm -f "$DPP_DIR/net-1.of"; dp
-check "dpp: a key without its record: kept, the record written" "0 configurator.key net-1.key net-1.of " "$(gk) $(kf)"
+check "dpp: a key without its record: kept, the record written" "0 configurator.key net-1.key net-1.of net-1.pkex " "$(gk) $(kf)"
 echo FAILSET > "$T/dppfail"; dp; rm -f "$T/dppfail"
 check "dpp: hostapd does not bind the code: the code goes, no URI is shown" "1 no" "$(echo "$dcmds" | tr '|' '\n' | grep -c '^bcawl3 DPP_BOOTSTRAP_REMOVE 1$' | sed 's/^2$/1/') $([ -f "$T/run/gt-be98-wifi/dpp/1.uri" ] && echo yes || echo no)"
 { cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=1; } > "$T/nets"; dp; k2=$(kf)
 { cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=0; } > "$T/nets"; dp
-check "dpp: a second network's key, forgotten with its dpp=1; network 1 keeps its own" "configurator.key net-1.key net-1.of net-2.key net-2.of |configurator.key net-1.key net-1.of " "$k2|$(kf)"
+check "dpp: a second network's key, forgotten with its dpp=1; network 1 keeps its own" "configurator.key net-1.key net-1.of net-1.pkex net-2.key net-2.of |configurator.key net-1.key net-1.of net-1.pkex " "$k2|$(kf)"
 mv "$T/nets" "$T/nets.away"; ( dpp_forget ) >> "$T/out" 2>&1; mv "$T/nets.away" "$T/nets"
-check "dpp: no list to be read: nothing is forgotten" "configurator.key net-1.key net-1.of " "$(kf)"
+check "dpp: no list to be read: nothing is forgotten" "configurator.key net-1.key net-1.of net-1.pkex " "$(kf)"
 net 1 home psk2sae password1 "2g 5gl" 1 > "$T/nets"; dp
 check "dpp: the last dpp=1 gone: only the configurator's key stays" "configurator.key " "$(kf)"
 check "dpp: dpp= removed: the earlier state is cleared once, no URI left" "bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *| no" \
