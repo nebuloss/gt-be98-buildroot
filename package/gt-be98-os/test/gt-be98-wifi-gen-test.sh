@@ -602,7 +602,12 @@ check "block: feature block, block_mlo, client_move 1 (gt-be98-wifi-steer move)"
 { printf 'country=DE\n'; net 1 a sae password1 "2g 5gh 6g" 1; printf 'mld_ap=1\nblock=02:00:5e:00:53:01\n'; } > "$T/b4"; rm -f "$T/slots"; gen "$T/b4" -c -M 1
 check "block: on a multi-link network every link names the one list of its MLD, the plain BSS its own" "0 2 yes 02:00:5e:00:53:01 02:00:5e:00:53:01" \
 	"$? $(cat "$T"/o/sec-*-mld0 | grep -cxF "deny_mac_file=$T/o/deny-mld0") $(has bcawl3 "deny_mac_file=$T/o/deny-bcawl3") $(cat "$T/o/deny-mld0") $(cat "$T/o/deny-bcawl3")"
+check "block: no BSS of the box is open to the client that the only network blocks (the placeholders have its password)" "yes 0" \
+	"$(grep -qs '^ssid=gt-be98-mlo-' "$T"/o/sec-* && echo yes || echo 'no placeholder') $(for f in "$T"/o/deny-*; do grep -qx 02:00:5e:00:53:01 "$f" || echo "$f"; done | wc -l | tr -d ' ')"
 conf_ok "block"
+{ net 1 a owe-transition - "2g 5gl" 1; printf 'block=02:00:5e:00:53:01\n'; net 2 b sae password2 2g 2; } | grep -v '^passphrase=-$' > "$T/b5"; rm -f "$T/slots"; gen "$T/b5"
+check "block: owe-transition: the hidden OWE BSS has the list too, network 2 none" "0 4 1" \
+	"$? $(grep -lx 02:00:5e:00:53:01 "$T"/o/deny-* | wc -l | tr -d ' ') $(for f in "$T"/o/deny-*; do [ -s "$f" ] || echo; done | wc -l | tr -d ' ')"
 rm -f "$T/slots"; gen "$T/a0"
 for v in "03:00:5e:00:53:01" "02:00:5e:00:53" "nomac" "02:00:5e:00:53:01 x"; do
 	{ net 1 a sae password1 2g 1; printf 'block=%s\n' "$v"; } > "$T/r"; refuse "block=$v" "$T/r"
@@ -970,6 +975,7 @@ check "reacs=0 with channel=auto: the comment line; reacs=1 and a fixed channel:
 	"$? $(grep -c '^#reacs=0$' "$T/o/hdr-bcawl3") $(grep -c 'reacs' "$T/o/hdr-bcawl0") $(grep -c 'reacs' "$T/o/hdr-bcawl1")"
 conf_ok "reacs"
 sed 's/^reacs=0/reacs=2/' "$T/ra" > "$T/ra2"; rm -f "$T/slots"; gen "$T/ra2" -c; check "reacs=2: refused" "yes" "$([ $? != 0 ] && echo yes || echo no)"
+check "-F: feature dpp_new 1 (gt-be98-wifi-dpp new)" "feature dpp_new 1" "$($SH "$G" -F | grep "^feature dpp_new")"
 check "-F: feature flow_queues 1 (WIFI_FLOW_QUEUES of the service)" "feature flow_queues 1" "$($SH "$G" -F | grep '^feature flow_queues')"
 check "-F: feature reacs 1" "feature reacs 1" "$($SH "$G" -F | grep '^feature reacs ')"
 check "-F: feature acs 1, acs 2g 5gl 5gh" "feature acs 1|acs 2g 5gl 5gh" "$($SH "$G" -F | grep -E '^(feature acs|acs) ' | tr '\n' '|' | sed 's/|$//')"

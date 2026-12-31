@@ -89,6 +89,7 @@ if [ -n "$raw" ] && [ -n "$ifn" ]; then case "$1" in DPP_*|"SET dpp"*)
 	echo "$ifn $*" >> "$FAKE/dppcmds"
 	case "$1" in
 	DPP_CONFIGURATOR_SIGN*) case "$1" in *" ssid="*) echo OK ;; *) echo FAIL ;; esac ;;	# hostapd refuses it without the SSID
+	DPP_BOOTSTRAP_SET*) [ -f "$FAKE/dppfail" ] && echo FAIL || echo OK ;;
 	DPP_CONFIGURATOR_ADD*) echo 1 ;;
 	DPP_CONFIGURATOR_GET_KEY*) echo 30770201010420aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899 ;;
 	DPP_BOOTSTRAP_GEN*|DPP_PKEX_ADD*) echo 1 ;;
@@ -558,15 +559,30 @@ dp() { apply; : > "$T/dppcmds"; ( dpp_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/
 { net 1 home psk2sae password1 "2g 5gl" 1; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; } > "$T/nets"
 rm -rf "$T/slots" "$DPP_DIR"; dp
 KEYHEX=30770201010420aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899
-check "dpp: first apply: keys made by hostapd (configurator, then the network's bootstrap), configuration object + own Connector on both BSSes, QR bootstrap + PKEX on the 2.4 GHz BSS" \
-"bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_CONFIGURATOR_ADD key=$KEYHEX|bcawl3 SET dpp_configurator_params  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl3 DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=686f6d65 configurator=1|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX|bcawl3 DPP_BOOTSTRAP_GET_URI 1|bcawl3 DPP_BOOTSTRAP_GEN type=pkex|bcawl3 DPP_PKEX_ADD own=1 code=Code1234|bcawl0 SET dpp_configurator_params  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl0 DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=686f6d65 configurator=1|" "$dcmds"
+check "dpp: first apply: keys made by hostapd (configurator, then the network's bootstrap), own Connector on both BSSes and no configuration object there, QR bootstrap + PKEX on the 2.4 GHz BSS, each bound to the network" \
+"bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_CONFIGURATOR_ADD key=$KEYHEX|bcawl3 DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=686f6d65 configurator=1|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX|bcawl3 DPP_BOOTSTRAP_SET 1  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl3 DPP_BOOTSTRAP_GET_URI 1|bcawl3 DPP_BOOTSTRAP_GEN type=pkex|bcawl3 DPP_BOOTSTRAP_SET 1  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl3 DPP_PKEX_ADD own=1 code=Code1234|bcawl0 DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=686f6d65 configurator=1|" "$dcmds"
 check "dpp: the URI of network 1 and its BSS, for the web UI" "DPP:C:81/1;M:00005e0053a0;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAD;;|bcawl3" \
 	"$(cat "$T/run/gt-be98-wifi/dpp/1.uri")|$(cat "$T/run/gt-be98-wifi/dpp/1.bss")"
 check "dpp: both keys kept, mode 600" "600 600" "$(stat -c %a "$DPP_DIR/configurator.key") $(stat -c %a "$DPP_DIR/net-1.key")"
 dp
 check "dpp: a second apply reuses the kept keys (no GET_KEY), same bootstrap" "0 1" \
 	"$(echo "$dcmds" | tr '|' '\n' | grep -c GET_KEY) $(echo "$dcmds" | tr '|' '\n' | grep -c "DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX")"
+# a code does not outlive the name and password it was shown for, nor its network
+gk() { echo "$dcmds" | tr '|' '\n' | grep -c GET_KEY; }; kf() { ls "$DPP_DIR" 2>/dev/null | tr '\n' ' '; }
+cp "$T/nets" "$T/nets0"
+for x in 's/^passphrase=.*/passphrase=password9/' 's/^ssid=.*/ssid=other/' 's/^dpp_pkex=.*/dpp_pkex=Code5678/'; do sed -i "$x" "$T/nets"; dp; printf '%s ' "$(gk)"; dp; printf '%s ' "$(gk)"; done > "$T/dppk"
+check "dpp: a new key after another password and another name, once each, none after another code word" "1 0 1 0 0 0 " "$(cat "$T/dppk")"
+rm -f "$DPP_DIR/net-1.of"; dp
+check "dpp: a key without its record: kept, the record written" "0 configurator.key net-1.key net-1.of " "$(gk) $(kf)"
+echo FAILSET > "$T/dppfail"; dp; rm -f "$T/dppfail"
+check "dpp: hostapd does not bind the code: the code goes, no URI is shown" "1 no" "$(echo "$dcmds" | tr '|' '\n' | grep -c '^bcawl3 DPP_BOOTSTRAP_REMOVE 1$' | sed 's/^2$/1/') $([ -f "$T/run/gt-be98-wifi/dpp/1.uri" ] && echo yes || echo no)"
+{ cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=1; } > "$T/nets"; dp; k2=$(kf)
+{ cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=0; } > "$T/nets"; dp
+check "dpp: a second network's key, forgotten with its dpp=1; network 1 keeps its own" "configurator.key net-1.key net-1.of net-2.key net-2.of |configurator.key net-1.key net-1.of " "$k2|$(kf)"
+mv "$T/nets" "$T/nets.away"; ( dpp_forget ) >> "$T/out" 2>&1; mv "$T/nets.away" "$T/nets"
+check "dpp: no list to be read: nothing is forgotten" "configurator.key net-1.key net-1.of " "$(kf)"
 net 1 home psk2sae password1 "2g 5gl" 1 > "$T/nets"; dp
+check "dpp: the last dpp=1 gone: only the configurator's key stays" "configurator.key " "$(kf)"
 check "dpp: dpp= removed: the earlier state is cleared once, no URI left" "bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *| no" \
 	"$dcmds $(ls "$T/run/gt-be98-wifi/dpp" > /dev/null 2>&1 && echo yes || echo no)"
 dp
@@ -1344,8 +1360,8 @@ check "MLO unchanged: no command, no restart" "|" "$(printf '%s' "$cmds" | tr '\
 # a blocked client on it: one list per link, each pushed to its own socket (hostapd refuses it there: no MAC ACL offload for an AP MLD)
 mkdir -p "$T/run/hostapd"; : > "$T/run/hostapd/mld0_link0"; : > "$T/run/hostapd/mld0_link1"
 { mlo_nets; echo block=$B1; } > "$T/nets"; apply; c0=$cmds; dn
-check "MLO block: no BSS changed; pushed on both links and on the two plain BSSes" \
-	"- bcawl0 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|mld0_link0 DENY_ACL ADD_MAC $B1|mld0_link1 DENY_ACL ADD_MAC $B1|" \
+check "MLO block: no BSS changed; pushed on both links, on the two plain BSSes and on the two placeholders (they have its password)" \
+	"- bcawl0 DENY_ACL ADD_MAC $B1|bcawl1 DENY_ACL ADD_MAC $B1|bcawl2 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|mld0_link0 DENY_ACL ADD_MAC $B1|mld0_link1 DENY_ACL ADD_MAC $B1|" \
 	"-$c0 $(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
 mlo_nets > "$T/nets"; apply; dn
 check "MLO unblock: taken off both links" 2 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^mld0_link[01] DENY_ACL DEL_MAC $B1$")"

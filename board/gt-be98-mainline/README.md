@@ -898,12 +898,25 @@ Network key `dpp=1` (off by default; psk2, psk2sae, sae; not a multi-link
 network, not the backhaul):
 - a phone scans the ROUTER's code: `/run/gt-be98-wifi/dpp/<id>.uri`, written
   by `gt-be98-wifi` at every start and reload; its keys are kept in
-  `/etc/hostapd/dpp`, so a printed code stays good;
+  `/etc/hostapd/dpp`, so a printed code stays good until the network's
+  name or password changes, its `dpp=1` or the network itself goes, or
+  `gt-be98-wifi-dpp new ID` makes another one;
 - the router takes a DEVICE's code (printer, plug): `gt-be98-wifi-dpp add ID
   URI`. The device gets the credentials of network ID when it announces
   itself, or at once when it listens on our channel;
 - `dpp_pkex=CODE`: a code word instead of a QR code.
 `dpp_akm=1` (login by Connector) stays off for devices: see its note in
 `gt-be98-wifi-gen`. hostapd patches 0027 (own Connector) and 0028 (a removed
-code ends its exchange: without it a code scanned twice ends hostapd).
-Test: `test/dpp-hwsim-test.sh`, on virtual radios. Not yet run on a router.
+code ends its exchange: without it a code scanned twice ends hostapd), 0030
+(the code decides which network is given, not the BSS that answers) and 0031
+(no private key in the log). Test: `test/dpp-hwsim-test.sh`, on virtual
+radios; both directions ran on the router on 2026-12-31, before 0030.
+
+One Wi-Fi name can take more passwords, each with the network its devices join
+(`extra_password=VLAN|NAME|PASSWORD` of a WPA2 network, `gt-be98-wifi-gen`): hostapd
+puts such a device on an AP_VLAN in that network's bridge, and the Wi-Fi driver keeps
+it apart from the main network (open-wifi `bca_vsta.c`; an older driver: those
+passwords are left out). hostapd patches 0032 (the main password takes a device out
+of the VLAN of its last one) and 0033 (the VLANs outlive a stop of the access point,
+as after a radar). Tested on virtual radios (`multipsk-hwsim-test.sh`); not tested
+against a device that tries to get around the separation.
