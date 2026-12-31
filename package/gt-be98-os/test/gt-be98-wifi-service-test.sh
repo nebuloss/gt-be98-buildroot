@@ -163,6 +163,7 @@ case "$*" in
 "phy "*" interface add "*" type monitor radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set freq "*) echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set txpower "*) echo "$*" >> "$FAKE/iwlog" ;;
+"phy "*" set txq limit "*) echo "$*" >> "$FAKE/fqlog"; [ ! -e "$FAKE/notxq-$2" ] || exit 95 ;;
 esac
 exit 0
 X
@@ -583,6 +584,31 @@ check "txpower dropped: bcawl1 back to auto, none owned" "0 dev bcawl1 set txpow
 	"$rc $(grep txpower "$T/iwlog") $(cat "$T/run/gt-be98-wifi/txpower")"
 : > "$T/iwlog"; apply
 check "no txpower anywhere: no iw txpower call" "" "$(grep txpower "$T/iwlog")"
+# WIFI_FLOW_QUEUES: off by default, said to the driver at every apply, once per wiphy; the web UI's file wins
+fqlog() { awk '{ print $2, $6 }' "$T/fqlog" | tr '\n' ' '; cat "$T/run/gt-be98-wifi/flow-queues"; }
+fqcmds() { : > "$T/fqlog"; apply; echo "$rc $(fqlog)"; }
+check "flow queues: off by default, on each wiphy" "0 phy0 1 phy1 1 phy2 1 phy3 1 off" "$(fqcmds)"
+check "WIFI_FLOW_QUEUES=1: 8192 on each wiphy" "0 phy0 8192 phy1 8192 phy2 8192 phy3 8192 on" "$(WIFI_FLOW_QUEUES=1; fqcmds)"
+WIFI_FLOW_QUEUES=1; fqcmds > /dev/null
+check "flow queues on: nothing of hostapd touched" "" "$cmds"
+WIFI_FLOW_QUEUES=
+echo phy1 > "$T/net/bcawl2/phy80211/name"
+check "two radios on one wiphy: set once there" "0 phy0 8192 phy1 8192 phy3 8192 on" "$(WIFI_FLOW_QUEUES=1; fqcmds)"
+echo phy2 > "$T/net/bcawl2/phy80211/name"
+: > "$T/notxq-phy2"
+check "a driver that refuses them: the others set, no failed apply, said" "0 phy0 8192 phy1 8192 phy2 8192 phy3 8192 refused" "$(WIFI_FLOW_QUEUES=1; fqcmds)"
+check "a driver without them, off: that is off" "0 phy0 1 phy1 1 phy2 1 phy3 1 off" "$(fqcmds)"
+rm -f "$T/notxq-phy2"
+# (the real ap_override, stubbed above for the other checks, on a file of the web UI)
+fqfile() {	# $1: its line, $2: the setting of conf.d
+	( eval "$(sed -n '/^ap_override() {/,/^}/p' "${SVC:-$here/../src/init.d/gt-be98-wifi}")"
+	printf 'WIFI_NETWORKS="%s"\n%s\n' "$T/nets" "$1" > "$T/ap-conf"
+	WIFI_AP_CONF="$T/ap-conf"; WIFI_FLOW_QUEUES=$2; ap_override; echo "$WIFI_NETWORKS $WIFI_FLOW_QUEUES" )
+}
+for v in 'WIFI_FLOW_QUEUES="1"|0|1' 'WIFI_FLOW_QUEUES=1|0|1' 'WIFI_FLOW_QUEUES="0"|1|0' '|1|1' 'WIFI_FLOW_QUEUES="2"|0|0' 'WIFI_FLOW_QUEUES="1; x"|0|0'; do
+	w=${v#*|}
+	check "the web UI's file [${v%%|*}], the settings ${w%|*}" "$T/nets ${w#*|}" "$(fqfile "${v%%|*}" "${w%|*}")"
+done
 # a monitor alone (no BSS anywhere): the process stops, the monitor is made
 { printf 'radio=5gl\nmonitor=1\n'; printf 'radio=2g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
 : > "$T/iwlog"; apply
