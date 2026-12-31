@@ -169,9 +169,11 @@
 #  on the queue its frames wait in (0d8dd7a8), the multi-link block has a device of its own (a7c75e72, 15a832d4), a reused
 #  network slot starts from what the firmware holds (695ed887), small ones (786582f7, 7c8db9b8, a49544f5) + the link to a mesh
 #  leaf gets a ring of the Runner (389ffe15). Interface number 10: only together with open-ethernet 713abe4.
-# 2026-12-31 27e923d5 (ow-txpower-vif-2026-12-31, imgint22q) = 461ce2e3 + a transmit power order reaches the radio it names; until
+# 2026-12-31 27e923d5 (ow-txpower-vif-2026-12-31, imgint22q, never flashed) = 461ce2e3 + a transmit power order reaches the radio it names; until
 #  now every one changed 5 GHz low, the per-band power of the web UI too. Run on the router as a module. Number 10, as 461ce2e3.
-GT_BE98_OPEN_WIFI_VERSION = 27e923d5b709db815f78a9be91e66f5d102fe38f
+# 2026-12-31 f8d7c3f6 (ow-22q-bcast-2026-12-31, imgint22q2) = 27e923d5 + broadcast and multicast of a radio's first network are sent
+#  again: since 3fc7dbf4 (imgint22n, 22o, 22p) every such frame was dropped. Number 10, as 27e923d5.
+GT_BE98_OPEN_WIFI_VERSION = f8d7c3f6d858d473a2281b41eb4401e4bac8f284
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
