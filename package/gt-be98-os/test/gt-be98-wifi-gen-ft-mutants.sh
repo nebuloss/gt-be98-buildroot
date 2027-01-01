@@ -41,8 +41,8 @@ mutant "ocv not said" 's/^		if (ocv\[i\]) warn(/		if (0) warn(/'
 mutant "FT beside an MLO network" 's/^	if (fm) for (i = 1/	if (0) for (i = 1/'
 mutant "a skipped MLO network does not count" 's/if (mld\[i\]) { fm = i; break }/if (mld[i] \&\& !(i in bad)) { fm = i; break }/'
 mutant "FT off without an MLO network" 's/^	fm = 0$/	fm = 1/'
-mutant "FT_MLO not read" 's/^FTMLO=\${GT_BE98_FT_MLO:-0}/FTMLO=0/'
-mutant "FT_MLO on by default" 's/^FTMLO=\${GT_BE98_FT_MLO:-0}/FTMLO=${GT_BE98_FT_MLO:-1}/'
+mutant "FT_MLO not read" 's/^FTMLO=\${GT_BE98_FT_MLO:-1}/FTMLO=1/'
+mutant "FT_MLO off by default" 's/^FTMLO=\${GT_BE98_FT_MLO:-1}/FTMLO=${GT_BE98_FT_MLO:-0}/'
 mutant "ft_mlo offered without ft" 's/echo "feature ft_mlo .*/echo "feature ft_mlo $FTMLO"/'
 wait
 bad=0

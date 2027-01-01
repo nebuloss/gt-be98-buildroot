@@ -772,15 +772,15 @@
 #                                   not across routers.
 #                                   Refused with sae_pk=, on sae-ext, owe,
 #                                   open, Enterprise and the MLO network.
-#                                   ⛔IGNORED with a warning while ANY network
-#                                   of the list has mld_ap=1, one that -S skips
-#                                   too: the service then loads the MLO build
-#                                   of the Wi-Fi module, and on it no client
-#                                   joins by 802.11r, on no radio (qwf160,
-#                                   2026-12-31: the association answer names
-#                                   no key holder). A client that prefers
-#                                   802.11r would not get in at all. The
-#                                   network stays, without 802.11r.
+#                                   Beside an MLO network (not on it) it works
+#                                   with open-wifi e361985c or later (qwf163,
+#                                   2027-01-01: join and roam both ways). With
+#                                   an older driver no client joins by 802.11r
+#                                   while ANY network of the list has mld_ap=1,
+#                                   one that -S skips too (the service then
+#                                   loads the MLO build of the module; qwf160):
+#                                   FT_MLO=0 below leaves ft=1 out there, with
+#                                   a warning; the network stays.
 #                                   Needs hostapd patches 0008, 0024, 0025, 0029
 #                                   and open-wifi bca_ft.c: the firmware
 #                                   answers the FT Authentication. Some old
@@ -1483,9 +1483,9 @@ KV=${GT_BE98_KV:-1}
 FT=${GT_BE98_FT:-1}
 # extra_password=: per network. hostapd's own reader takes any number; 8 is what the web UI offers
 PWMAX=8
-# 802.11r on the MLO build of the module (header ft=): 1 once a client has joined by it there.
-# -F: feature ft_mlo 0|1. (GT_BE98_FT_MLO=1: the bench job that looks for it)
-FTMLO=${GT_BE98_FT_MLO:-0}
+# 802.11r on the MLO build of the module (header ft=): 0 with a driver before open-wifi e361985c.
+# -F: feature ft_mlo 0|1. (GT_BE98_FT_MLO: bench jobs and the test harness)
+FTMLO=${GT_BE98_FT_MLO:-1}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 # -G: the firmware MLO group's members in the loaded module (2 or 3)
@@ -2987,7 +2987,7 @@ END {
 		warn("network " net[i] ": ft=1 ignored: 802.11r waits for a Wi-Fi driver that arms the firmware FBT engine (open-wifi bca_ft.c); FT-PSK is not written")
 		ft[i] = 0
 	}
-	# [802.11r] the MLO build of the module takes no 802.11r client (header ft=). It is loaded for any
+	# [802.11r] FT_MLO=0: a driver whose MLO build takes no 802.11r client (header ft=). That build is loaded for any
 	# mld_ap=1 line, a skipped network's too (ko_mlo_wanted() of the service reads the list, not the plan)
 	fm = 0
 	if (!(ftmlo + 0)) for (i = 1; i <= nnet; i++) if (mld[i]) { fm = i; break }

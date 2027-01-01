@@ -1179,8 +1179,8 @@ check "KV=x: refused" "1" "$(GT_BE98_KV=x $SH "$G" -n "$T/kv" -o "$T/o" -s "$T/s
 # domain from the SSID, one key holder per network, over the air; refused on sae-ext / sae_pk / owe / Enterprise / MLO ----
 { net 1 a psk2 password1 "2g 5gl" 1; printf 'ft=1\n'; net 2 b psk2sae password2 "2g 6g" 2; printf 'ft=1\n'; net 3 c psk2 password3 2g 3; } > "$T/ft"
 ftf() { $SH "$G" -F | sed -n 's/^feature \(ft[a-z_]*\) /\1=/p' | tr '\n' ' '; }
-check "-F: ft and ft_sae 1, ft_mlo 0 (the default) | FT=0: all 0 | FT_MLO=1: all 1" "ft=1 ft_sae=1 ft_mlo=0 |ft=0 ft_sae=0 ft_mlo=0 |ft=1 ft_sae=1 ft_mlo=1 " \
-	"$(ftf)|$(GT_BE98_FT=0 GT_BE98_FT_MLO=1; export GT_BE98_FT GT_BE98_FT_MLO; ftf)|$(GT_BE98_FT_MLO=1; export GT_BE98_FT_MLO; ftf)"
+check "-F: ft, ft_sae and ft_mlo 1 (the default) | FT=0: all 0 | FT_MLO=0: ft and ft_sae" "ft=1 ft_sae=1 ft_mlo=1 |ft=0 ft_sae=0 ft_mlo=0 |ft=1 ft_sae=1 ft_mlo=0 " \
+	"$(ftf)|$(GT_BE98_FT=0 GT_BE98_FT_MLO=1; export GT_BE98_FT GT_BE98_FT_MLO; ftf)|$(GT_BE98_FT_MLO=0; export GT_BE98_FT_MLO; ftf)"
 rm -f "$T/slots"; GT_BE98_FT=0 gen "$T/ft"
 check "FT=0: ft=1 accepted, dropped, one warning per network, no FT line" "0 2 0" \
 	"$? $(grep -c 'ft=1 ignored: 802.11r' "$T/err") $(cat "$T"/o/sec-* | grep -cE '^(mobility_domain|ft_|r[01]kh|wpa_key_mgmt=.*FT)')"
@@ -1282,18 +1282,18 @@ pwno "a long name" "extra_password= refused: its name must be 1-32 bytes" "$N1" 
 pwno "VLAN 0" "extra_password= refused: its VLAN must be 1..4094" "$N1" 'extra_password=0|k|password3'
 pwno "no VLAN" "extra_password= refused: its VLAN must be 1..4094" "$N1" 'extra_password=|k|password3'
 pwno "two fields" "extra_password= refused: VLAN|NAME|PASSWORD" "$N1" 'extra_password=20|password3'
-# beside a multi-link network (the MLO build of the module): ft=1 is left out, the networks stay
+# beside a multi-link network (the MLO build of the module): ft=1 is kept; FT_MLO=0 (an older driver): left out, the networks stay
 ftl() { cat "$T"/o/sec-* "$T"/o/bss-*.conf "$T"/o/hostapd-*.conf 2>/dev/null | grep -cE '^(mobility_domain|ft_|nas_identifier=ft-|wpa_key_mgmt=.*FT)'; }
 ftw() { grep -c "network $1: ft=1 ignored: network $2 is a multi-link network" "$T/err"; }
 { printf 'country=DE\n'; net 1 a psk2 password1 "2g 5gl" 1; printf 'ft=1\n'; net 2 m sae password2 "5gh 6g" 2; printf 'mld_ap=1\n'; net 3 b psk2sae password3 2g 3; printf 'ft=1\n'; net 4 c psk2 password4 2g 4; } > "$T/ftm"
+rm -f "$T/slots"; GT_BE98_FT_MLO=0 gen "$T/ftm" -M 1
+check "FT_MLO=0: ft=1 beside an MLO network: left out, one warning for each, no FT line" "0 1 1 2 0" "$? $(ftw 1 2) $(ftw 3 2) $(grep -c 'ft=1 ignored' "$T/err") $(ftl)"
+cp "$T/o/plan" "$T/ftmplan"; cat "$T"/o/sec-* > "$T/ftmsec"; sed '/^ft=1$/d' "$T/ftm" > "$T/ftm0"; rm -f "$T/slots"; GT_BE98_FT_MLO=0 gen "$T/ftm0" -M 1
+check "FT_MLO=0: ft=1 beside an MLO network: plan and security as without ft=1" "0 same same" "$? $(cmp -s "$T/ftmplan" "$T/o/plan" && echo same) $(cat "$T"/o/sec-* | cmp -s - "$T/ftmsec" && echo same)"
 rm -f "$T/slots"; gen "$T/ftm" -M 1
-check "ft=1 beside an MLO network: left out, one warning for each, no FT line" "0 1 1 2 0" "$? $(ftw 1 2) $(ftw 3 2) $(grep -c 'ft=1 ignored' "$T/err") $(ftl)"
-cp "$T/o/plan" "$T/ftmplan"; cat "$T"/o/sec-* > "$T/ftmsec"; sed '/^ft=1$/d' "$T/ftm" > "$T/ftm0"; rm -f "$T/slots"; gen "$T/ftm0" -M 1
-check "ft=1 beside an MLO network: plan and security as without ft=1" "0 same same" "$? $(cmp -s "$T/ftmplan" "$T/o/plan" && echo same) $(cat "$T"/o/sec-* | cmp -s - "$T/ftmsec" && echo same)"
-rm -f "$T/slots"; GT_BE98_FT_MLO=1 gen "$T/ftm" -M 1
-check "FT_MLO=1 (bench): ft=1 kept beside an MLO network" "0 0 yes" "$? $(grep -c 'ft=1 ignored' "$T/err") $([ "$(ftl)" -gt 0 ] && echo yes || echo no)"
-rm -f "$T/slots"; gen "$T/ftm" -S -M 0
-check "ft=1, the MLO network itself skipped (-S): left out all the same (its line loads the MLO build)" "1 1 0 yes" \
+check "ft=1 beside an MLO network: kept, on the two networks that ask for it, no warning" "0 0 2 yes" "$? $(grep -c 'ft=1 ignored' "$T/err") $(cat "$T"/o/sec-* "$T"/o/bss-*.conf "$T"/o/hostapd-*.conf 2>/dev/null | sed -n 's/^mobility_domain=//p' | sort -u | grep -c .) $([ "$(ftl)" -gt 0 ] && echo yes || echo no)"
+rm -f "$T/slots"; GT_BE98_FT_MLO=0 gen "$T/ftm" -S -M 0
+check "FT_MLO=0: ft=1, the MLO network itself skipped (-S): left out all the same (its line loads the MLO build)" "1 1 0 yes" \
 	"$(ftw 1 2) $(ftw 3 2) $(ftl) $(grep -q '^ssid=a$' "$T"/o/hostapd-*.conf "$T"/o/bss-*.conf 2>/dev/null && echo yes || echo no)"
 sed 's/^mld_ap=1$/mld_ap=0/' "$T/ftm" > "$T/ftmn"; rm -f "$T/slots"; gen "$T/ftmn" -M 1
 check "ft=1, mld_ap=0: kept, no warning (the single-radio build runs)" "0 0 yes" "$? $(grep -c 'ft=1 ignored' "$T/err") $([ "$(ftl)" -gt 0 ] && echo yes || echo no)"
