@@ -1,0 +1,335 @@
+From: GT-BE98 mainline OS <noreply@example.invalid>
+Subject: [PATCH] DEBUG: ubi: fence: change the committed slot, and nothing else
+
+GT-BE98 mainline development OS, not for upstream (NAND-PHASE2.md). Needs
+0004 (the write fence).
+
+The boot loader takes the slot it boots from a small record, kept twice (static
+volumes metadata1, metadata2). To commit a new image this OS had to restart into
+the stock firmware only to change one digit there. debugfs ubi/ubiN/slot_record
+(root, write only) does it: "<copy> <slot>" checks the record (lengths, CRC32,
+COMMITTED=, VALID=1,2), changes the digit and the CRC, and writes the copy
+to a free PEB with copy_flag set, as wear-leveling does when it moves a PEB. Only
+after it was read back is it mapped; the old PEB stays, behind the fence,
+until a UBI without a fence (stock) attaches. A power cut leaves the old or the new
+record, never none, and the other copy is not touched by the same call. No volume
+table update, no other volume, no byte from user space.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/mtd/ubi/eba.c b/drivers/mtd/ubi/eba.c
+index dc144e2..4adb10e 100644
+--- a/drivers/mtd/ubi/eba.c
++++ b/drivers/mtd/ubi/eba.c
+@@ -1185,6 +1185,85 @@ out:
+ 	return err;
+ }
+ 
++/**
++ * ubi_eba_replace_leb_st - GT-BE98: new contents for a one-LEB static volume.
++ * @ubi: UBI device description object
++ * @vol: a static volume with one used logical eraseblock
++ * @buf: the new data, padded to the minimal I/O unit
++ * @data_size: as many bytes as the volume holds now
++ *
++ * Writes the new contents to a free PEB, as wear-leveling does when it moves
++ * one (copy_flag: a reader takes it only if the CRC of the data is right), reads
++ * them back and only then maps that PEB. The PEB with the old contents stays as
++ * it is, behind the write fence; the next attach without a fence erases it. So
++ * a power cut leaves the old or the new contents, never none. The volume table
++ * is not touched: the size does not change. Only fence.c calls this, with the
++ * fence opened for this volume. An error leaves the old contents in use.
++ */
++int ubi_eba_replace_leb_st(struct ubi_device *ubi, struct ubi_volume *vol,
++			   const void *buf, int data_size)
++{
++	int err, pnum, len = ALIGN(data_size, ubi->min_io_size);
++	struct ubi_vid_io_buf *vidb;
++	struct ubi_vid_hdr *vid_hdr;
++	void *back;
++
++	if (ubi->ro_mode)
++		return -EROFS;
++	if (vol->vol_type != UBI_STATIC_VOLUME || vol->used_ebs != 1 ||
++	    vol->used_bytes != data_size || len > vol->usable_leb_size)
++		return -EINVAL;
++
++	back = kmalloc(len, GFP_KERNEL);
++	vidb = ubi_alloc_vid_buf(ubi, GFP_KERNEL);
++	if (!back || !vidb) {
++		err = -ENOMEM;
++		goto out_free;
++	}
++
++	err = leb_write_lock(ubi, vol->vol_id, 0);
++	if (err)
++		goto out_free;
++
++	vid_hdr = ubi_get_vid_hdr(vidb);
++	vid_hdr->sqnum = cpu_to_be64(ubi_next_sqnum(ubi));
++	vid_hdr->vol_id = cpu_to_be32(vol->vol_id);
++	vid_hdr->compat = ubi_get_compat(ubi, vol->vol_id);
++	vid_hdr->data_pad = cpu_to_be32(vol->data_pad);
++	vid_hdr->vol_type = UBI_VID_STATIC;
++	vid_hdr->copy_flag = 1;
++	vid_hdr->used_ebs = cpu_to_be32(1);
++	vid_hdr->data_size = cpu_to_be32(data_size);
++	vid_hdr->data_crc = cpu_to_be32(crc32(UBI_CRC32_INIT, buf, data_size));
++
++	pnum = ubi_wl_get_peb(ubi);
++	err = pnum < 0 ? pnum : ubi_io_write_vid_hdr(ubi, pnum, vidb);
++	if (!err)
++		err = ubi_io_write_data(ubi, buf, pnum, 0, len);
++	if (!err)
++		err = ubi_io_read_data(ubi, back, pnum, 0, len);
++	if (err > 0 || (!err && memcmp(buf, back, len)))
++		err = -EIO;	/* not even a bitflip right after the write */
++	if (!err) {
++		ubi_msg(ubi, "volume %d replaced: PEB %d -> %d", vol->vol_id,
++			vol->eba_tbl->entries[0].pnum, pnum);
++		vol->eba_tbl->entries[0].pnum = pnum;
++		ubi_wl_fence_peb(ubi, pnum);
++	}
++	up_read(&ubi->fm_eba_sem);
++	if (err) {
++		ubi_warn(ubi, "volume %d not replaced (PEB %d), error %d: the old contents stay",
++			 vol->vol_id, pnum, err);
++		if (pnum >= 0)
++			ubi_wl_put_peb(ubi, vol->vol_id, 0, pnum, 0);
++	}
++	leb_write_unlock(ubi, vol->vol_id, 0);
++out_free:
++	ubi_free_vid_buf(vidb);
++	kfree(back);
++	return err;
++}
++
+ /*
+  * ubi_eba_atomic_leb_change - change logical eraseblock atomically.
+  * @ubi: UBI device description object
+diff --git a/drivers/mtd/ubi/fence.c b/drivers/mtd/ubi/fence.c
+index 9b7ce0f..46577f2 100644
+--- a/drivers/mtd/ubi/fence.c
++++ b/drivers/mtd/ubi/fence.c
+@@ -29,11 +29,16 @@
+  * restore entry (debugfs ubi/fence_restore) for a detached MTD. Nothing
+  * else can write such a chip.
+  *
++ * One exception, for the boot loader's slot record (volumes metadata1 and
++ * metadata2): debugfs ubi/ubiN/slot_record takes "<copy> <slot>" and changes
++ * the one digit of COMMITTED= and the checksum in that copy, nothing else.
++ *
+  * Every allowed write/erase is logged (rate-limited) with PEB and owner
+  * volume; counters are in debugfs ubi/ubiN/fence.
+  */
+ 
+ #include <linux/capability.h>
++#include <linux/crc32.h>
+ #include <linux/debugfs.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
+@@ -175,6 +180,7 @@ int ubi_fence_attach_begin(struct ubi_device *ubi)
+ 
+ 	ubi->fence_state = UBI_FENCE_STATE_OFF;
+ 	ubi->fence_nvols = 0;
++	ubi->fence_slot_vol = -1;
+ 	strscpy(buf, ubi_fence_param, sizeof(buf));
+ 	strim(buf);
+ 	if (!buf[0])
+@@ -311,7 +317,8 @@ int ubi_fence_check_io(struct ubi_device *ubi, int pnum, int op, int vol_id,
+ 	if (owner == UBI_FENCE_OFF)
+ 		goto refuse;
+ 	if (op == UBI_FENCE_OP_VID) {
+-		if (!ubi_fence_vol_fenced(ubi, vol_id))
++		if (!ubi_fence_vol_fenced(ubi, vol_id) &&
++		    vol_id != READ_ONCE(ubi->fence_slot_vol))
+ 			goto refuse;
+ 		ubi->fence_owner[pnum] = vol_id;
+ 		owner = vol_id;
+@@ -408,8 +415,117 @@ static const struct file_operations fence_dev_fops = {
+ 	.release = single_release,
+ };
+ 
++/* ---- the boot loader's slot record ------------------------------------------- */
++
++/*
++ * Two copies, volumes metadata1 and metadata2, each: two 32-bit lengths n, the
++ * CRC32 of the n - 4 bytes after it, and those bytes: "COMMITTED=1", "VALID=1,2",
++ * "SEQ=a,b", each ending in 0. The loader takes the first copy whose CRC is right
++ * and boots the committed slot of two valid ones.
++ */
++#define SLOT_TEXT	12
++#define SLOT_DIGIT	(SLOT_TEXT + 10)
++#define SLOT_MIN_FREE	20	/* each call uses up one free PEB until an attach without a fence */
++
++static DEFINE_MUTEX(slot_mutex);
++
++static int slot_record_commit(struct ubi_device *ubi, int copy, char slot)
++{
++	char name[] = "metadata0", old;
++	struct ubi_volume_desc *desc;
++	struct ubi_volume *vol;
++	int err, len, free;
++	__le32 *w;
++	u32 n;
++	u8 *b;
++
++	if (ubi->fence_state != UBI_FENCE_STATE_ACTIVE)
++		return -EPERM;
++	name[8] = '0' + copy;
++	desc = ubi_open_volume_nm(ubi->ubi_num, name, UBI_READONLY);	/* checks the CRC of the data, too */
++	if (IS_ERR(desc))
++		return PTR_ERR(desc);
++	vol = desc->vol;
++	len = vol->used_bytes;
++	b = NULL;
++	err = -EUCLEAN;
++	if (vol->corrupted || vol->upd_marker || vol->vol_type != UBI_STATIC_VOLUME ||
++	    vol->used_ebs != 1 || len < 256 || len > SZ_4K)
++		goto out;
++	err = -ENOMEM;
++	b = kzalloc(ALIGN(len, ubi->min_io_size), GFP_KERNEL);
++	if (!b)
++		goto out;
++	err = ubi_leb_read(desc, 0, b, 0, len, 1);
++	if (err)
++		goto out;
++
++	err = -EUCLEAN;		/* not the record we know: hands off */
++	w = (__le32 *)b;
++	n = le32_to_cpu(w[1]);
++	if (w[0] != w[1] || n < 64 || n > len - 8 ||
++	    (~crc32_le(~0, b + SLOT_TEXT, n - 4)) != le32_to_cpu(w[2]) ||
++	    memcmp(b + SLOT_TEXT, "COMMITTED=", 10) || b[SLOT_DIGIT + 1] ||
++	    memcmp(b + SLOT_DIGIT + 2, "VALID=1,2", 10))
++		goto out;
++	old = b[SLOT_DIGIT];
++	err = 0;
++	if (old == slot)
++		goto out;
++	spin_lock(&ubi->wl_lock);
++	free = ubi->free_count;
++	spin_unlock(&ubi->wl_lock);
++	err = -ENOSPC;
++	if (free < SLOT_MIN_FREE)
++		goto out;
++
++	b[SLOT_DIGIT] = slot;
++	w[2] = cpu_to_le32(~crc32_le(~0, b + SLOT_TEXT, n - 4));
++	WRITE_ONCE(ubi->fence_slot_vol, vol->vol_id);
++	err = ubi_eba_replace_leb_st(ubi, vol, b, len);
++	WRITE_ONCE(ubi->fence_slot_vol, -1);
++	if (!err)
++		ubi_msg(ubi, "fence: slot record, copy %d: committed %c -> %c", copy, old, slot);
++out:
++	kfree(b);
++	ubi_close_volume(desc);
++	return err;
++}
++
++static ssize_t slot_record_write(struct file *file, const char __user *ubuf,
++				 size_t count, loff_t *ppos)
++{
++	struct ubi_device *ubi;
++	char buf[8] = "";
++	int err;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (count < 3 || count > 4 || copy_from_user(buf, ubuf, count))
++		return -EINVAL;
++	if ((buf[0] != '1' && buf[0] != '2') || buf[1] != ' ' ||
++	    (buf[2] != '1' && buf[2] != '2') || (buf[3] && buf[3] != '\n'))
++		return -EINVAL;
++	ubi = ubi_get_device((long)file->private_data);
++	if (!ubi)
++		return -ENODEV;
++	mutex_lock(&slot_mutex);
++	err = slot_record_commit(ubi, buf[0] - '0', buf[2]);
++	mutex_unlock(&slot_mutex);
++	ubi_put_device(ubi);
++	return err ? err : count;
++}
++
++static const struct file_operations slot_record_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = slot_record_write,
++};
++
+ void ubi_fence_debugfs_dev(struct ubi_device *ubi, struct dentry *dir)
+ {
++	debugfs_create_file("slot_record", 0200, dir, (void *)(long)ubi->ubi_num,
++			    &slot_record_fops);
+ 	debugfs_create_file("fence", 0400, dir, (void *)(long)ubi->ubi_num,
+ 			    &fence_dev_fops);
+ }
+diff --git a/drivers/mtd/ubi/ubi.h b/drivers/mtd/ubi/ubi.h
+index fb8821d..1347a9f 100644
+--- a/drivers/mtd/ubi/ubi.h
++++ b/drivers/mtd/ubi/ubi.h
+@@ -675,6 +675,7 @@ struct ubi_device {
+ 	int fence_nvols;
+ 	int fence_vol_ids[UBI_FENCE_MAX_VOLS];
+ 	char fence_names[UBI_FENCE_MAX_VOLS][UBI_VOL_NAME_MAX + 1];
++	int fence_slot_vol;	/* the slot record volume being replaced, or -1 */
+ 	int *fence_owner;
+ 	struct rb_root fence_off;
+ 	atomic_long_t fence_writes;
+@@ -945,6 +946,9 @@ unsigned long long ubi_next_sqnum(struct ubi_device *ubi);
+ int self_check_eba(struct ubi_device *ubi, struct ubi_attach_info *ai_fastmap,
+ 		   struct ubi_attach_info *ai_scan);
+ 
++int ubi_eba_replace_leb_st(struct ubi_device *ubi, struct ubi_volume *vol,
++			   const void *buf, int data_size);
++
+ /* fence.c */
+ int ubi_fence_attach_begin(struct ubi_device *ubi);
+ int ubi_fence_init(struct ubi_device *ubi);
+@@ -968,6 +972,7 @@ void ubi_fence_unregister(void);
+ /* wl.c */
+ int ubi_sync_erase(struct ubi_device *ubi, struct ubi_wl_entry *e, int *torture);
+ int ubi_wl_get_peb(struct ubi_device *ubi);
++void ubi_wl_fence_peb(struct ubi_device *ubi, int pnum);
+ int ubi_wl_put_peb(struct ubi_device *ubi, int vol_id, int lnum,
+ 		   int pnum, int torture);
+ int ubi_wl_flush(struct ubi_device *ubi, int vol_id, int lnum);
+diff --git a/drivers/mtd/ubi/wl.c b/drivers/mtd/ubi/wl.c
+index da57845..8ff0fbd 100644
+--- a/drivers/mtd/ubi/wl.c
++++ b/drivers/mtd/ubi/wl.c
+@@ -1346,6 +1346,34 @@ retry:
+ 	return err;
+ }
+ 
++/**
++ * ubi_wl_fence_peb - GT-BE98: put a just written PEB behind the write fence.
++ * @ubi: UBI device description object
++ * @pnum: the physical eraseblock, now mapped by a volume that is not fenced
++ *
++ * From here on it is like every other PEB of a volume this OS does not write:
++ * not moved, scrubbed or erased. The caller holds the lock of the LEB, so the
++ * wear-leveling worker cannot be moving it (it only tries that lock).
++ */
++void ubi_wl_fence_peb(struct ubi_device *ubi, int pnum)
++{
++	struct ubi_wl_entry *e;
++
++	mutex_lock(&ubi->move_mutex);
++	spin_lock(&ubi->wl_lock);
++	e = ubi->lookuptbl[pnum];
++	if (in_wl_tree(e, &ubi->used))
++		rb_erase(&e->u.rb, &ubi->used);
++	else if (in_wl_tree(e, &ubi->scrub))
++		rb_erase(&e->u.rb, &ubi->scrub);
++	else
++		prot_queue_del(ubi, pnum);
++	wl_tree_add(e, &ubi->fence_off);
++	spin_unlock(&ubi->wl_lock);
++	ubi_fence_set_owner(ubi, pnum, UBI_FENCE_OFF);
++	mutex_unlock(&ubi->move_mutex);
++}
++
+ /**
+  * ubi_wl_scrub_peb - schedule a physical eraseblock for scrubbing.
+  * @ubi: UBI device description object

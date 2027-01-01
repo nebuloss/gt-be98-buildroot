@@ -33,7 +33,7 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 		gt-be98-leds gt-be98-wifi-sta gt-be98-wifi-reprobe gt-be98-wan \
 		gt-be98-wps gt-be98-wifi-steer gt-be98-wifi-dpp gt-be98-wifi-accel gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \
 		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-capture gt-be98-lan gt-be98-coredump \
-		gt-be98-boot-other-slot; do \
+		gt-be98-boot-other-slot gt-be98-commit-slot; do \
 		$(INSTALL) -D -m 0755 $(@D)/sbin/$$f $(TARGET_DIR)/usr/sbin/$$f || exit 1; \
 	done
 	for s in $(GT_BE98_OS_SERVICES); do \

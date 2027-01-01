@@ -108,7 +108,9 @@ L=$S/initramfs.list
 	for d in /bin /sbin /tools /kit /proc /sys /tmp /mnt /data; do echo "dir $d 0755 0 0"; done
 	echo "file /bin/busybox $OUT/images/rescue/busybox 0755 0 0"
 	echo "slink /bin/sh busybox 0777 0 0"
-	echo "file /init $HERE/init 0755 0 0"
+	echo "file /init ${RH_INIT:-$HERE/init} 0755 0 0"
+	# RH_DATA: a directory with more files for /data (slot-run.sh)
+	[ -z "${RH_DATA:-}" ] || for f in "$RH_DATA"/*; do echo "file /data/$(basename "$f") $f 0644 0 0"; done
 	for f in "$T"/*; do echo "file /tools/$(basename "$f") $f 0755 0 0"; done
 	for f in "$KIT"/*; do echo "file /kit/$(basename "$f") $f 0755 0 0"; done
 	# the production service and tools, exercised as on the box
@@ -116,7 +118,7 @@ L=$S/initramfs.list
 	for d in /etc /etc/init.d /etc/conf.d /usr /usr/sbin /run; do echo "dir $d 0755 0 0"; done
 	echo "file /etc/init.d/gt-be98-jffs $P/init.d/gt-be98-jffs 0755 0 0"
 	echo "file /etc/conf.d/gt-be98-jffs $P/conf.d/gt-be98-jffs 0644 0 0"
-	for f in gt-be98-save gt-be98-nandcheck gt-be98-autosave; do
+	for f in gt-be98-save gt-be98-nandcheck gt-be98-autosave gt-be98-boot-other-slot gt-be98-commit-slot; do
 		echo "file /usr/sbin/$f $P/sbin/$f 0755 0 0"
 	done
 	echo "file /data/image.data $Dd/image.data 0644 0 0"

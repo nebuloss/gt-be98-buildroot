@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-commit-slot [--check] [--copy1]: commit the flash slot this OS runs
+# from, so that every later start boots it. For an image on its one-shot trial,
+# after it was found healthy; before, this needed a restart into stock and back.
+#
+# The loader's slot record is kept twice (UBI volumes metadata1, metadata2) and
+# the loader takes the first good copy. The kernel writes one copy per call and
+# only changes the digit of COMMITTED= and the checksum
+# (patches/linux/0006-ubi-fence-slot-record.patch); copy 2 is written only
+# after copy 1 was read back. A power cut at any point leaves a slot that boots:
+# the other one (stock), or this one.
+#   --check  say what would be done, write nothing
+#   --copy1  only the first copy (then run it again without)
+# Exit: 0 both copies name this slot, 1 refused or failed and nothing changed,
+#       2 usage, 3 only copy 1 names it (this slot boots already; run it again).
+set -u
+export LC_ALL=C	# the record has non-UTF-8 bytes before COMMITTED=
+R=${GT_BE98_ROOT:-}
+CTL=$R/sys/kernel/debug/ubi/ubi0/slot_record
+T=$(mktemp -d) || exit 1
+trap 'rm -rf "${T:?}"' EXIT
+check=0 only1=0
+for a in "$@"; do
+	case "$a" in
+	--check) check=1 ;;
+	--copy1) only1=1 ;;
+	*) echo "usage: gt-be98-commit-slot [--check] [--copy1]" >&2; exit 2 ;;
+	esac
+done
+no() { echo "gt-be98-commit-slot: refused: $*" >&2; exit 1; }
+src=$(sed -n 's/^BOOT_ROOT_SOURCE=//p' "$R/etc/gt-be98-boot-info" 2>/dev/null | head -1)
+case "$src" in
+ubi:rootfs1) me=1 ;;
+ubi:rootfs2) me=2 ;;
+*) no "booted from '${src:-unknown}', not from a flash slot (ubi:rootfs1/2)" ;;
+esac
+get() {	# copy file -> the whole record in the file, its COMMITTED= on stdout
+	local v
+	for v in "$R"/sys/class/ubi/ubi0_*; do
+		[ "$(cat "$v/name" 2>/dev/null)" = "metadata$1" ] || continue
+		cat "$R/dev/$(basename "$v")" > "$2" 2>/dev/null || return 1
+		tr '\000' '\n' < "$2" | sed -n 's/.*COMMITTED=\([0-9]\)$/\1/p' | head -n 1
+		return
+	done
+}
+c1=$(get 1 "$T/1") c2=$(get 2 "$T/2")
+echo "booted slot $me, committed: copy 1 ${c1:-unreadable}, copy 2 ${c2:-unreadable}"
+[ -n "$c1" ] || no "copy 1 is unreadable"
+[ -w "$CTL" ] || [ "$c1$c2" = "$me$me" ] || no "this kernel cannot change the slot record ($CTL)"
+put() {	# copy -> 0 = it names this slot and nothing else changed
+	local c
+	{ echo "$1 $me" > "$CTL"; } 2>/dev/null || { echo "copy $1: the kernel refused (see dmesg)" >&2; return 1; }
+	c=$(get "$1" "$T/new")
+	[ "$c" = "$me" ] || { echo "copy $1 reads '$c' after the write" >&2; return 1; }
+	# bytes 9 to 12 = the checksum, 23 = the digit; cmp counts from 1
+	[ -z "$(cmp -l "$T/$1" "$T/new" 2>&1 | awk '$1 !~ /^(9|10|11|12|23)$/')" ] || { echo "copy $1: more than the digit and the checksum changed" >&2; return 1; }
+	echo "copy $1 written and read back: committed $me"
+}
+if [ $check = 1 ]; then
+	[ "$c1" = "$me" ] || echo "check: copy 1 would be changed from $c1 to $me (nothing written)"
+	[ "$c2" = "$me" ] || echo "check: copy 2 would be changed from ${c2:-unreadable} to $me (nothing written)"
+	exit 0
+fi
+[ "$c1" = "$me" ] || put 1 || exit 1
+[ $only1 = 0 ] || [ "$c2" = "$me" ] || { echo "copy 2 left as it is"; exit 3; }
+[ "$c2" = "$me" ] || put 2 || exit 3
+echo "committed: slot $me boots from now on"

@@ -1,0 +1,148 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# Rehearsal of the slot record write (patches/linux/0006, gt-be98-commit-slot), runs as /init in QEMU on the image's
+# kernel with nandsim (see init for the chip). slot-run.sh starts it and judges the loader's side of it.
+# The flash on start: slot 2 committed, as on a one-shot trial. Every check prints "GATE <name> PASS|FAIL".
+export PATH=/usr/sbin:/tools:/bin:/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o size=90% tmpfs /tmp; mount -t debugfs debugfs /sys/kernel/debug
+say() { echo "RH: $*"; }
+pass=0; fail=0
+gate() {
+	if eval "$2" >/tmp/gate.out 2>&1; then echo "GATE $1 PASS"; pass=$((pass + 1))
+	else echo "GATE $1 FAIL ($2)"; sed 's/^/    /' /tmp/gate.out | tail -n 5; fail=$((fail + 1)); fi; }
+FW=/sys/module/nandsim/parameters/fence_writes; UF=/sys/module/ubi/parameters/fence; DBG=/sys/kernel/debug/ubi; C=$DBG/ubi0/slot_record
+EB=131072; D=/data; M=/dev/mtd1
+ours() { echo jffs2 > $UF; echo 1 > $FW; ubiattach -m 1 -d 0 -O 2048 > /dev/null; }	# as this OS attaches
+stock() { echo "" > $UF; echo 0 > $FW; ubiattach -m 1 -d 0 -O 2048 > /dev/null; }	# as the stock firmware does
+off() { ubidetach -d 0; }
+rec() { head -c 1280 /dev/ubi0_$1 2>/dev/null | tr '\000' '\n' | sed -n 's/.*COMMITTED=\([0-9]\)$/\1/p' | head -n 1; }
+both() { echo "$(rec 1)$(rec 2)"; }
+io() { sed -n 's/^writes \([0-9]*\) erases \([0-9]*\) .*/\1 \2/p' $DBG/ubi0/fence; }
+more() { set -- $(io) $1 $2; echo "$(($1 - $3)) $(($2 - $4))"; }	# program and erase operations since "$(io)"
+peb() { dmesg | sed -n "s/.*volume $1 replaced: PEB \([0-9]*\) -> \([0-9]*\).*/\1 \2/p" | tail -n 1; }
+sums() { for v in 3 5; do sha256sum /dev/ubi0_$v; done; head -c 30000000 /dev/ubi0_4 | sha256sum; head -c 30000000 /dev/ubi0_6 | sha256sum; }	# both slots
+load() { echo 0 > $FW; echo "" > $UF; flash_erase -q $M 0 0; nandwrite -q $M $D/$1.data; }	# image: erase counters as after years of use; flat: all alike, so that stock moves nothing on its own
+
+say "kernel $(uname -r)"
+load image
+gt-be98-nandtool pebmap $M > /tmp/map0
+ours
+gate fence_active "grep -q 'state active' $DBG/ubi0/fence"
+sums > /tmp/sums0
+gate start_slot_2_committed "[ $(both) = 22 ]"
+gate control_is_there "[ -e $C ]"
+
+# ---- what it must refuse: nothing but "<copy 1|2> <slot 1|2>", and no write for it
+a=$(io)
+for s in "3 1" "0 1" "1 3" "1 0" "11" "1 1 1" "1  1" "a b" "1 1x" "-1 1"; do gate "refused_'$s'" "! printf '%s\n' '$s' > $C"; done
+gate refused_reading "! cat $C"
+gate refusals_wrote_nothing "[ '$(more $a)' = '0 0' ] && [ $(both) = 22 ]"
+
+# ---- the two copies, one at a time; each is exactly two page programs and no erase
+a=$(io); b=$(cat /sys/class/ubi/ubi0_1/data_bytes)
+gate copy1 "echo '1 1' > $C"
+gate copy1_two_programs_no_erase "[ '$(more $a)' = '2 0' ]"
+gate copy1_only "[ $(both) = 12 ]"
+head -c 1280 /dev/ubi0_2 > /tmp/two; head -c 1280 /dev/ubi0_1 > /tmp/one
+gate only_digit_and_checksum "[ \"\$(cmp -l /tmp/two /tmp/one | awk '{ print \$1 }' | grep -vxE '9|10|11|12|23')\" = '' ] && ! cmp -s /tmp/two /tmp/one"
+set -- $(peb 1); A1=$1; B1=$2
+gate tool_finishes_the_half "gt-be98-commit-slot > /tmp/tool.out 2>&1; r=\$?; cat /tmp/tool.out; [ \$r = 0 ]"
+sed 's/^/RH:   /' /tmp/tool.out
+set -- $(peb 2); A2=$1; B2=$2
+gate both_copies "[ $(both) = 11 ]"
+a=$(io)
+gate again_is_nothing "echo '1 1' > $C && echo '2 1' > $C && gt-be98-commit-slot"
+gate again_wrote_nothing "[ '$(more $a)' = '0 0' ]"
+gate slots_and_sizes_unchanged "sums | cmp -s - /tmp/sums0 && [ $(cat /sys/class/ubi/ubi0_1/data_bytes) = $b ]"
+say "blocks: copy 1 $A1 -> $B1, copy 2 $A2 -> $B2"
+
+# ---- wear levelling afterwards must leave the new blocks alone
+mkdir -p /mnt; mount -t ubifs ubi0:jffs2 /mnt
+i=0; while [ $i -lt ${RH_LOOPS:-120} ]; do dd if=/dev/urandom of=/mnt/churn bs=64k count=16 2>/dev/null; sync; rm -f /mnt/churn; sync; i=$((i + 1)); done
+umount /mnt
+say "after $i MiB of writes: $(grep -E 'writes' $DBG/ubi0/fence)"
+gate record_after_churn "[ $(both) = 11 ]"
+off
+gt-be98-nandtool pebmap $M > /tmp/map1
+gate new_blocks_where_they_were "grep -qx 'PEB $B1 vol 1 lnum 0' /tmp/map1 && grep -qx 'PEB $B2 vol 2 lnum 0' /tmp/map1"
+gate old_blocks_still_there "grep -qx 'PEB $A1 vol 1 lnum 0' /tmp/map1 && grep -qx 'PEB $A2 vol 2 lnum 0' /tmp/map1"
+nanddump -q --bb=dumpbad -f /tmp/after.data $M
+gt-be98-nandtool pebdiff $D/image.data /tmp/after.data $EB /tmp/map0 > /tmp/diff
+gate only_free_and_jffs2_blocks_changed "! grep '^changed' /tmp/diff | grep -vE '\\((free|vol 13 lnum [0-9]+)\\)'"
+rm -f /tmp/after.data
+
+# ---- the pages of the new blocks, for the cut states here and for the loader's code on the build host
+for c in 1 2; do
+	eval "P=\$B$c"
+	for g in 0 1 2; do nanddump -q -s $((P * EB + g * 2048)) -l 2048 -f /tmp/b$c.$g $M; done
+	echo "PAGES $c $P $(cat /tmp/b$c.0 /tmp/b$c.1 /tmp/b$c.2 | base64 | tr -d '\n')"
+done
+
+# ---- the next start of this OS, and of stock
+dmesg -c > /dev/null; ours
+gate next_start_ours "[ $(both) = 11 ]"
+gate old_blocks_left_alone "[ \$(dmesg | grep -c 'needs erasing, left alone') -ge 2 ]"
+gate and_back_to_2 "echo '1 2' > $C && echo '2 2' > $C && [ \$(head -c 1280 /dev/ubi0_1 | sha256sum | cut -c1-16) = \$(sha256sum < /tmp/two | cut -c1-16) ]"
+off; ours; gate three_blocks_newest_wins "[ $(both) = 22 ]"; gate to_1_again "echo '1 1' > $C && echo '2 1' > $C"; off
+stock; sleep 3
+gate next_start_stock "[ $(both) = 11 ] && [ $(cat /sys/class/ubi/ubi0_1/corrupted)$(cat /sys/class/ubi/ubi0_2/corrupted) = 00 ]"
+gate stock_sees_both_slots "sums | cmp -s - /tmp/sums0"
+off; gt-be98-nandtool pebmap $M > /tmp/map2
+gate stock_erased_the_old_ones "[ \$(grep -cE ' vol [12] lnum 0$' /tmp/map2) = 2 ]"
+
+# ---- a power cut at each of the program operations, also in the middle of a page: first N bytes of it are there.
+#  v = the block header page, d = the record's page; "x" = so bad that the ECC gives up. Then a start of this OS and one of stock.
+part() { head -c $2 $1 > /tmp/part; head -c $((2048 - $2)) /dev/zero | tr '\000' '\377' >> /tmp/part; }
+F=$(sed -n 's/^PEB \([0-9]*\) free$/\1/p' /tmp/map0 | tail -n 1)	# a free block for the records further below
+again() {	# the blocks that matter as at the start: slot 2 committed, one block for each copy
+	echo 0 > $FW; echo "" > $UF
+	for P in $A1 $A2 $B1 $B2 $F; do
+		flash_erase -q $M $((P * EB)) 1 > /dev/null 2>&1
+		for g in 0 1 2; do
+			dd if=$D/flat.data of=/tmp/p bs=2048 skip=$((P * 64 + g)) count=1 2>/dev/null
+			tr -d '\377' < /tmp/p | head -c 1 | grep -q . && nandwrite -q -s $((P * EB + g * 2048)) $M /tmp/p; done; done; }
+state() {	# copy name vid-bytes data-bytes expected [x: page with too many flips, 1 or 2]
+	again
+	[ $1 = 1 ] || { flash_erase -q $M $((B1 * EB)) 1 > /dev/null 2>&1; for g in 0 1 2; do nandwrite -q -s $((B1 * EB + g * 2048)) $M /tmp/b1.$g; done; }
+	eval "P=\$B$1"
+	flash_erase -q $M $((P * EB)) 1 > /dev/null 2>&1; nandwrite -q -s $((P * EB)) $M /tmp/b$1.0
+	[ $3 = 0 ] || { part /tmp/b$1.1 $3; nandwrite -q -s $((P * EB + 2048)) $M /tmp/part; }
+	[ $4 = 0 ] || { part /tmp/b$1.2 $4; nandwrite -q -s $((P * EB + 4096)) $M /tmp/part; }
+	if [ -n "${6:-}" ]; then
+		nanddump -q -n --oob -s $((P * EB + $6 * 2048)) -l 2048 -f /tmp/raw $M
+		gt-be98-nandtool flipzero /tmp/raw /tmp/rawx 2048 $(cat /sys/class/mtd/mtd1/oobsize) 200; nandwrite -q -n -o -s $((P * EB + $6 * 2048)) $M /tmp/rawx
+		gate "state_$2_is_uncorrectable" "nanddump -s $((P * EB + $6 * 2048)) -l 2048 -f /dev/null $M 2>&1 | grep -qi 'uncorrect'"
+	fi
+	ours; o=$(both); k=$(cat /sys/class/ubi/ubi0_$1/corrupted); off
+	stock; s=$(both); k=$k$(cat /sys/class/ubi/ubi0_$1/corrupted); off
+	gate "state_$2" "[ '$o/$s/$k' = '$5/$5/00' ]"
+}
+load flat
+again; ours; gate states_start_22 "[ $(both) = 22 ]"; off
+state 1 1_nothing 0 0 22; state 1 1_v1 1 0 22; state 1 1_v40 40 0 22; state 1 1_v 2048 0 22; state 1 1_vx 2048 0 22 1
+state 1 1_d1 2048 1 22; state 1 1_d9 2048 9 22; state 1 1_d22 2048 22 22; state 1 1_d23 2048 23 22; state 1 1_d1000 2048 1000 22; state 1 1_dx 2048 2048 22 2
+state 1 1_d1280 2048 1280 12; state 1 1_all 2048 2048 12
+state 2 2_nothing 0 0 12; state 2 2_v1 1 0 12; state 2 2_v 2048 0 12; state 2 2_vx 2048 0 12 1; state 2 2_d1 2048 1 12; state 2 2_d23 2048 23 12; state 2 2_dx 2048 2048 12 2; state 2 2_all 2048 2048 11
+
+# ---- records it does not know: hands off (blocks made by slot-run.sh: right for UBI, wrong inside)
+for f in $D/bad_*.vid; do
+	n=${f##*/bad_}; n=${n%.vid}; again
+	nandwrite -q -s $((F * EB + 2048)) $M $f; nandwrite -q -s $((F * EB + 4096)) $M $D/bad_$n.data
+	ours; a=$(io); h=$(sha256sum < /dev/ubi0_1); gate "unknown_record_${n}_is_read" "cmp -s $D/bad_$n.raw /dev/ubi0_1"
+	gate "unknown_record_${n}_refused" "! echo '1 1' > $C"; gate "unknown_record_${n}_untouched" "[ '$(more $a)' = '0 0' ] && [ \"\$(sha256sum < /dev/ubi0_1)\" = '$h' ]"; off
+done
+# ---- an error in the middle (UBI's own emulation: the second block header / data write is not done): reported, old record in use
+again; ours; gate before_the_errors "[ $(both) = 22 ]"; off
+for k in 2 4; do
+	n=1; o=2; [ $k = 2 ] || { n=2; o=1; }	# first to slot 1, then back to slot 2
+	ours; echo $k > $DBG/ubi0/tst_emulate_power_cut; echo 1 > $DBG/ubi0/tst_emulate_power_cut_min; echo 1 > $DBG/ubi0/tst_emulate_power_cut_max
+	echo "1 $n" > $C; gate "cut_by_ubi_${k}_is_an_error" "! echo '2 $n' > $C"
+	gate "cut_by_ubi_${k}_old_in_use" "[ $(both) = $n$o ]"; off
+	ours; gate "cut_by_ubi_${k}_next_start" "[ $(both) = $n$o ]"; gate "cut_by_ubi_${k}_finished_later" "echo '2 $n' > $C && [ \$(rec 2) = $n ]"; off
+done
+
+dmesg | grep -iE 'BUG|WARN|Oops|assert' | head -n 5 | sed 's/^/RH: LOG /'
+gate kernel_log_clean "! dmesg | grep -iqE 'BUG:|WARNING:|Oops|assert failed'"
+echo "RH-SUMMARY pass $pass fail $fail"; echo "RH-DONE"; sync; poweroff -f; sleep 30

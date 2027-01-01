@@ -5,7 +5,7 @@
 # from a finished image, a used file system in jffs2, erase counters and a
 # shuffled block order as on a flash that has been in use. No box data in it.
 #
-#   mkflash.sh <images dir of the build> <new output directory>
+#   [COMMITTED=2] mkflash.sh <images dir of the build> <new output directory>
 #
 # Writes image.data and SHA256SUMS; run.sh takes the directory as BACKUP_DIR.
 # Needs ubinize and mkfs.ubifs of the build host (mtd-utils) and python3.
@@ -18,7 +18,11 @@ L=126976	# data bytes of an erase block: 128 KiB less the two header pages
 mkdir -p "$T/fs/mainline-os" "$T/fs/nvram"
 i=0; while [ $i -lt 60 ]; do head -c $((i * 9000 + 100)) "$I/rootfs.squashfs" | tail -c $((i * 4000 + 100)) > "$T/fs/nvram/f$i"; i=$((i + 1)); done
 mkfs.ubifs -m 2048 -e $L -c 430 -r "$T/fs" -o "$T/jffs2"
-printf 'COMMITTED=1\nVALID=1,2\nSEQ=1,2\n' > "$T/m"; head -c $((1280 - $(wc -c < "$T/m"))) /dev/zero >> "$T/m"
+# the loader's slot record: two lengths, CRC32, text (COMMITTED=<slot>, default 1)
+python3 -c '
+import struct, sys, zlib
+d = (b"COMMITTED=" + sys.argv[1].encode() + b"\0VALID=1,2\0SEQ=122,119\0\0 00 000200 0 0 \"brcmnand\"").ljust(252, b"\0")
+sys.stdout.buffer.write((struct.pack("<III", 256, 256, zlib.crc32(d)) + d).ljust(1280, b"\0"))' "${COMMITTED:-1}" > "$T/m"
 cp "$T/m" "$T/m2"
 head -c 13735420 "$I/ml-bootfs.itb" > "$T/bootfs2"
 v() { # id name type erase-blocks [file]
