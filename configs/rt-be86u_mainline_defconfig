@@ -60,6 +60,9 @@ BR2_PACKAGE_GT_BE98_OS_BOARD_RT_BE86U=y
 BR2_PACKAGE_GT_BE98_OPEN_ETHERNET=y
 # no RTL8372 on the RT-BE86U: its four 2.5G jacks are a 10G-QXGMII quad PHY on
 # SerDes 1 (no driver yet: not day-1 scope)
+# Wi-Fi acceleration "full" (the Runner writes the stations' transmit rings) is left out: this board is a client of the
+# mesh, it has no stations, and the Runner's tables for it were made for the GT-BE98's port layout only
+# BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL is not set
 # BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RTL8372 is not set
 BR2_PACKAGE_GT_BE98_OPEN_WIFI=y
 # BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH is not set
