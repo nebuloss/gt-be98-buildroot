@@ -116,7 +116,9 @@
 #  plain station, and marked flows. The kernel patches are the same. Interface number 10, as before.
 # 2027-01-01 3e179a9 (oe-feat-2026-12-31, imgint24g) = 28a4744 + a frame that the chip does not forward goes back to the network it
 #  came from (before, the sender's address decided). The kernel patches are the same. Number 10.
-GT_BE98_OPEN_ETHERNET_VERSION = 3e179a96e8a63dffd2254fe7d31ef26a943d21be
+# 2027-01-01 8697d90 (oe-24j-link-2027-01-01, imgint24j) = 3e179a9 + with "full" the chip also receives for the access points, and
+#  downloads to devices behind a mesh leaf. Interface number 13: only together with open-wifi 4ab27a64 or a child of it.
+GT_BE98_OPEN_ETHERNET_VERSION = 8697d90917bea5aefc9d1be597db918d750ffc96
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

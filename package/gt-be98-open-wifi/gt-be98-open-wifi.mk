@@ -183,7 +183,9 @@
 #  once. Without 790824f7 (several passwords: its devices still heard the main network's broadcasts). Number 10.
 # 2027-01-01 3fa1f800 (ow-24j-2027-01-01, imgint24j) = d4ed347e + a 2.4 GHz ring may hold 320 frames instead of 192, an idle ring's end
 #  leaves the station's other flows in the network chip, and a multi-link device whose 5 GHz link went off keeps full speed on 6 GHz. Number 10.
-GT_BE98_OPEN_WIFI_VERSION = 3fa1f800e4700a7a9efc39d1586df7df70db00a0
+# 2027-01-01 06c7243c (ow-24j-rxtag-2027-01-01, imgint24j) = 3fa1f800 + with "full" the network chip also receives for the access points.
+#  Interface number 13: only together with open-ethernet c80ce61 or a child of it.
+GT_BE98_OPEN_WIFI_VERSION = 06c7243cc91addb7c7e56db2c1145dd0ac69f11a
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
