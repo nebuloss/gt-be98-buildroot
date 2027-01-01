@@ -9,6 +9,9 @@
 # the CORRECTED ones (mtd*-ecc-oob.bin) provide the page data loaded into
 # nandsim (the raw dumps keep the box's uncorrected bitflips and its 108-B
 # controller OOB, which nandsim's 64-B software-BCH layout cannot use).
+# A directory with image.data (page data of the image partition, no OOB) works
+# too: mkflash.sh makes one from a finished image, without any box data. The
+# loader partition is then filled with a pattern; nothing reads what is in it.
 #
 # Builds, in $SCRATCH (default /dev/shm/gt-be98-rehearsal):
 #  - the kernel: 7.2.9 + the open-ethernet series + board/gt-be98-mainline/
@@ -89,6 +92,10 @@ KIT=$OUT/images/nand-phase2-kit
 Dd=$S/data
 mkdir -p "$Dd"
 cc -O2 -o "$S/nandtool-host" "$EXT/package/gt-be98-os/src/nandtool.c"
+if [ -f "$BK/image.data" ]; then
+	cp "$BK/image.data" "$Dd/image.data"
+	yes gt-be98-loader-pattern | head -c 2097152 > "$Dd/loader.data"
+fi
 [ -f "$Dd/image.data" ] || "$S/nandtool-host" data "$BK/mtd1-image-ecc-oob.bin" 2048 108 > "$Dd/image.data"
 [ -f "$Dd/loader.data" ] || "$S/nandtool-host" data "$BK/mtd0-loader-ecc-oob.bin" 2048 108 > "$Dd/loader.data"
 [ "$(stat -c %s "$Dd/image.data")" = 265289728 ] || { echo "image.data size"; exit 1; }

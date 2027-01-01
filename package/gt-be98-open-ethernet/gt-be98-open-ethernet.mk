@@ -97,7 +97,39 @@
 # oe-be86u-int-2026-12-22: RC17.4's 510ea8c2 (header scrub) + the RT-BE86U line bafbcc36 merged, no conflict
 # D-LEAF-1 fix: oe-be86u-int-dleaf1fix-2026-12-23 ffb85795 = oe-be86u-int-2026-12-22 83f88fed + ONE commit (a8b1c23f picked):
 #  the queue manager's token-fetch address and buffer base are written before the first queue enable, as the vendor does.
-GT_BE98_OPEN_ETHERNET_VERSION = ad72a49bce1de745e7fcc39d21b91e9e343c4126
+# oe-dleaf1-gt-2026-12-23 20ab7027 (LAB image imgint22e only, not for a release): 510ea8c2 + the D-LEAF-1 diagnosis print and
+#  three lab-only load-time switches, all off by default
+# D-LEAF-1 fix: oe-dleaf1-fix-gt-2026-12-23 1c546138 = 510ea8c2 + ONE commit: the queue manager's token-fetch address and
+#  buffer base are written before the first queue enable, as the vendor does. It replaces the diagnosis pin 20ab7027 (print
+#  and lab switches), which this commit does not contain. Tested on the RT-BE86U only; the pick applied here unchanged.
+# imgint22f: oe-rc175-fixes-2026-12-23 847bc041 = 1c546138 + ONE commit: the flow cache's worker stays out while a station
+#  flush frees entries (it holds the station-flush mutex around its passes). It closes a possible use-after-free when a
+#  station leaves while its flows are being programmed or aged. Found by reading, never reproduced, not run on a router.
+#  No new parameter. So this pin is the release pin 510ea8c2 plus two commits: the D-LEAF-1 fix and this one.
+# oe-phyfix-2026-12-23 4c83a08f (imgint22h) = 847bc041 + two commits: a station flush finds routed download flows too
+#  (0701e555, flow cache), and kernel patch 0705: an optional EEE query must not fail the open of the 10G port (hardening;
+#  the suspected loss of that port was not reproduced on a router). Compiled by their author; not run on a router.
+# 2026-12-29 b2254d5 (imgint22n) = 4c83a08f + a bound on the segments of a TSO frame, one skb could stop every port for good
+#  (56ba0ad); a dropped frame's buffer could be posted twice (cad8fe9); a flow with the hardware key of another took it over
+#  (8a1bbc8); of several networks on one radio only the first one's uploads use the chip (774073a); no routed flow from a port
+#  with several tagged networks (5f53469); their tests. The kernel patches are the same. Not run on a router.
+# 2026-12-30 ae89e21 (oe-img22o-2026-12-30, imgint22o) = b2254d5 + "full" (fc_wlan=2, built in by RUNNER_DOR=y, see below), the
+#  split of the buffer pool, the queue limit per ring; interface number 9 (b2254d5: 5): only together with open-wifi c27e5885.
+#  The kernel is the one of b2254d5: the patches 0908 and 0909 lie in the repository, for the bench series only.
+# 2026-12-30 de75067 (oe-ringturn-2026-12-30, imgint22p) = ae89e21 + with "full" a ring beside a slow station keeps its rate
+#  (24 ms of its own completions may be out, 12 before). Interface number 9 and the kernel as before.
+# 2026-12-31 713abe4 (oe-wdsfull-2026-12-31, imgint22q) = de75067 + with "full" a client that is often away (de171eb), the link
+#  to a mesh leaf, tagged networks too (6a69866, 30df4cf, 684a480), the backlog of a full ring follows its rate (ed21b2b, 713abe4)
+#  + g2-static-oe 16f814a: a port whose frames do not leave stops no other (fdb2033), length of TCP/IPv6 with an extension
+#  header (5618643), port counters of eth0 (7985a67), a buffer posted twice (d1eb5a1). The kernel patches are the same.
+#  Interface number 10: only together with open-wifi 461ce2e3 or a child of it.
+# 2026-12-31 28a4744 (oe-feat-2026-12-31, imgint24f) = 713abe4 + with "full" also PPPoE to and from stations, a tagged port to a
+#  plain station, and marked flows. The kernel patches are the same. Interface number 10, as before.
+# 2027-01-01 3e179a9 (oe-feat-2026-12-31, imgint24g) = 28a4744 + a frame that the chip does not forward goes back to the network it
+#  came from (before, the sender's address decided). The kernel patches are the same. Number 10.
+# 2027-01-01 a9c80b2 (oe-be86u-int8-2027-01-01, 86int8): 3e179a9 (the GT-BE98's imgint24g) + the RT-BE86U line ad72a49b merged: one
+#  Runner driver for both boards. Interface number 10. The GT-BE98's kernel gets 0512 (post-codes) with it as well.
+GT_BE98_OPEN_ETHERNET_VERSION = a9c80b2a59d9fe490312ed52a439db4bd3f90798
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0
@@ -117,6 +149,10 @@ endif
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS =
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RUNNER),y)
 GT_BE98_OPEN_ETHERNET_MODULE_SUBDIRS += driver/runner
+endif
+# "full" (fc_wlan=2); package/gt-be98-open-wifi reads the same option
+ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL),y)
+GT_BE98_OPEN_ETHERNET_MODULE_MAKE_OPTS += RUNNER_DOR=y
 endif
 # the RTL8372 LAN switch read-only monitor (off by default)
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_RTL8372),y)

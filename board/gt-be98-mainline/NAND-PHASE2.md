@@ -39,11 +39,10 @@ labels: its "(a) fence" is G5's subject, its "G5 restore half" is G9, its
 - Saving: `gt-be98-save --local` on every clean stop of the service
   (shutdown/reboot, `SAVE_ON_STOP=yes`) and by `gt-be98-autosave` (default
   runlevel): every `AUTOSAVE_INTERVAL` (300 s) it computes a content digest
-  of `AUTOSAVE_WATCH` (`/etc/webui`, `/etc/ssh`, `/root/.ssh`); when the
-  digest is unchanged since the previous check (settled, not mid-write) and
-  differs from the last saved one (`state.digest`), it saves. The web UI
-  has no save hook, so this is the mechanism for its settings: they reach
-  the NAND within 5-10 minutes, or at once with `gt-be98-save --local`;
+  of `ALLOW_PATHS` without `AUTOSAVE_SKIP`; when it differs from the last
+  saved one (`state.digest`) at two checks in a row, it saves: 5-10 minutes.
+  The web UI runs `gt-be98-save --local --if-changed` itself a few seconds
+  after a change made there;
   nothing is written while nothing changes. An unclean reset (watchdog)
   loses at most the last unsaved interval.
 - Integrity: in the background at boot `gt-be98-nandcheck --sha-list`

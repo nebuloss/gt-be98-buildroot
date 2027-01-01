@@ -19,6 +19,7 @@ GWT="$here/../src/sbin/gt-be98-gw"
 FWDT="$here/../src/sbin/gt-be98-fwd"
 T=$(mktemp -d)
 trap 'for f in $(find "$T" -name "*.pid" 2>/dev/null); do kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$T"' EXIT
+export GT_BE98_HOSTNAME=myrouter.home.lan
 export FAKE="$T" GT_BE98_RUN="$T/run" GT_BE98_NETWORKS="$T/networks.conf" GT_BE98_L2="$T/bin/l2" \
 	GT_BE98_WAN="$T/bin/wan" GT_BE98_FWD="$FWDT" GT_BE98_FWD_SYSCTL="$T/ip_forward" \
 	GT_BE98_LAN_CONF="$T/lan.conf" GT_BE98_LAN_APPLIED="$T/run/gt-be98-lan.applied" \
@@ -48,7 +49,7 @@ esac
 exit 0
 X
 printf '#!/bin/sh\necho "l2 $*" >> "$FAKE/log"\n[ "$1" = list ] && cat "$FAKE/l2list"\nexit 0\n' > "$T/bin/l2"
-printf '#!/bin/sh\ncase "$1" in ifname) cat "$FAKE/wanif" ;; check) cat "$FAKE/wancheck" ;; pd6) cat "$FAKE/pd6" 2>/dev/null ;; esac\n' > "$T/bin/wan"
+printf '#!/bin/sh\ncase "$1" in ifname) cat "$FAKE/wanif" ;; check) cat "$FAKE/wancheck"; echo "IFNAME=$(cat "$FAKE/wanif")" ;; pd6) cat "$FAKE/pd6" 2>/dev/null ;; esac\n' > "$T/bin/wan"
 cat > "$T/bin/nft" <<'X'
 #!/bin/sh
 echo "nft $*" >> "$FAKE/log"
@@ -136,6 +137,9 @@ check "dnsmasq: one instance, the bridge, range .100-.199, router and DNS .1, 12
 check "dnsmasq: never on rnr0, leases in /run (D-GW7), static leases file, authoritative" "yes yes yes yes" \
 	"$(yn grep -qx except-interface=rnr0 "$D") $(yn grep -qx "dhcp-leasefile=$G/leases" "$D") $(yn grep -qx "dhcp-hostsfile=$G/dhcp-hosts" "$D") $(yn grep -qx dhcp-authoritative "$D")"
 check "status line" "net 4 routed brwifi100004 192.168.40.1/24 isolate=0 mgmt=1 starts=1 refusals=0 why=" "$(sh "$GWT" status | grep '^net 4')"
+check "names no client gets: wpad, isatap, the router's own (with any domain)" "wpad wpad.* isatap isatap.* myrouter myrouter.* dhcp-ignore-names=tag:noname" \
+	"$(sed -n 's/^dhcp-name-match=set:noname,//p; /^dhcp-ignore-names/p' "$D" | tr '\n' ' ' | sed 's/ $//')"
+check "control: a router without a name: the two only" 4 "$(GT_BE98_HOSTNAME='(none)' sh "$GWT" dnsmasq-text | grep -c '^dhcp-name-match')"
 # the kernel's parser (unshare -rn nft -c): the rule set, and a bad one
 nftcheck "$N"; r=$?
 if [ $r = 2 ]; then echo "SKIP nft -c: no unshare/nft here"
@@ -154,13 +158,23 @@ run apply; check "network 6 (isolate=1, mgmt absent): routed, mgmt 0" "0 routed 
 check "nft: iso = brwifi7, mgmt = brwifi100004 only, gw both" "yes yes yes" \
 	"$(sed -n '/set iso {/,/}/p' "$N" | grep -q 'elements = { brwifi7 }' && echo yes || echo no) $(sed -n '/set mgmt {/,/}/p' "$N" | grep -q 'elements = { brwifi100004 }' && echo yes || echo no) $(sed -n '/set gw {/,/}/p' "$N" | grep -q 'elements = { brwifi100004, brwifi7 }' && echo yes || echo no)"
 check "nft: isolated drops before the inter-network accept" "yes" "$(awk '/iifname @iso counter drop/ { i = NR } /iifname @gw oifname @gw accept/ { a = NR } END { print (i && a && i < a) ? "yes" : "no" }' "$N")"
-check "dnsmasq restarted with both networks, the /16 range .0.100-.0.199" "yes yes" \
-	"$(yn grep -qx 'dhcp-range=set:n6,10.41.0.100,10.41.0.199,255.255.0.0,12h' "$D") $([ "$(cat "$G/dnsmasq.pid")" != "$pid" ] && echo yes || echo no)"
+# names: an isolated network has a dnsmasq of its own (its clients' names stay in it)
+D6=$G/dnsmasq.6.conf
+check "a dnsmasq of its own for the isolated network, the /16 range .0.100-.0.199" "yes yes yes" \
+	"$(yn grep -qx 'dhcp-range=set:n6,10.41.0.100,10.41.0.199,255.255.0.0,12h' "$D6") $(yn grep -qx "dhcp-leasefile=$G/leases.6" "$D6") $(yn grep -qx "pid-file=$G/dnsmasq.6.pid" "$D6")"
+check "... network 4 is not in it, network 6 is not in the other one, which was not restarted" "no no $pid" \
+	"$(yn grep -q brwifi100004 "$D6") $(yn grep -q brwifi7 "$D") $(cat "$G/dnsmasq.pid")"
+check "status: one pid while both run, - when the isolated one's is dead" "$pid -" \
+	"$(sh "$GWT" status | sed -n 's/^dnsmasq pid=\([^ ]*\) .*/\1/p') $(mv "$G/dnsmasq.6.pid" "$T/p6"; sh "$GWT" status | sed -n 's/^dnsmasq pid=\([^ ]*\) .*/\1/p'; mv "$T/p6" "$G/dnsmasq.6.pid")"
 nftcheck "$N"; r=$?; [ $r = 2 ] || check "nft -c (kernel parser): two networks, an isolated one" 0 $r
 # 5. narrowing: network 4 becomes isolated -> its flows to/from 6 deleted
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=1 mgmt=1" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"
 run apply; check "isolate 0 -> 1 on 4: conntrack 4<->6 deleted after the rule set" \
-	"nft -f $G/gw.nft.new|conntrack -D -s 192.168.40.0/24 -d 10.41.0.0/16|conntrack -D -s 10.41.0.0/16 -d 192.168.40.0/24" "$(log '^(nft -f|conntrack)')"
+	"nft -f $G/gw.nft.new|conntrack -D -s 192.168.40.0/24 -d 10.41.0.0/16|conntrack -D -s 10.41.0.0/16 -d 192.168.40.0/24" "$(log '^(nft -f|conntrack)' | cut -d'|' -f1-3)"
+check "... and its flows to the private ranges and the upstream router" "10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 10.9.0.1" \
+	"$(sed -n 's/^conntrack -D -s 192.168.40.0\/24 -d //p' "$T/log" | tail -n +2 | tr '\n' ' ' | sed 's/ $//')"
+check "nft: isolated: no new connection to a private address out of the WAN, before the internet accept" "yes" \
+	"$(awk '/iifname @iso oifname "rnr0" ct state != .* ip daddr { 10.0.0.0\/8, 100.64.0.0\/10, .*drop/ { d = NR } /iifname @nat oifname "rnr0" meta nfproto ipv4 accept/ { a = NR } END { print (d && a && d < a) ? "yes" : "no" }' "$N")"
 run apply; check "control: the same isolate again deletes nothing" "" "$(log '^conntrack')"
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=1 mgmt=0" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"
 run apply; check "mgmt 1 -> 0 on 4: its management sessions deleted" \
@@ -168,6 +182,7 @@ run apply; check "mgmt 1 -> 0 on 4: its management sessions deleted" \
 # 6. the WAN gets a lease inside network 4's subnet: local (NAT refused), restored after
 NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway isolate=0 mgmt=1"
 printf 'brwifi100004 - 40 lan\n' > "$T/l2list"
+run apply; check "nft: control: no isolated network, no such rule" "0" "$(grep -c 'ct state != { established, related }' "$N")"
 run apply
 sed -i 's|^rnr0 .*|rnr0 192.168.40.77/24|' "$T/addrs"
 run reroute; check "WAN inside 192.168.40.0/24: local, logged, NAT and @nat empty, flows deleted" "0 local yes no no yes" \
@@ -441,6 +456,26 @@ check "P3: the cap: 256 static leases served, the 257th refused" "256 1" "$(grep
 printf '1700000000 02:00:00:00:00:99 10.41.0.99 * *\n' > "$G/leases"
 run stop; check "P3: stop: the hosts file removed, the lease table kept" "no yes" "$(ex "$H") $(ex "$G/leases")"
 rm -f "$GT_BE98_DHCP_HOSTS" "$G/leases"
+# 16b. isolate set and cleared: the network's leases go with it to the other dnsmasq, the home network's stay
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway"
+printf 'brwifi100004 - 40 lan\nbrwifi7 - 41 wifi\n' > "$T/l2list"; run apply
+L4='1700000000 02:00:00:00:00:99 192.168.40.123 laptop *'; L6='1700000000 02:00:00:00:00:66 10.41.0.66 phone *'; L6o='1600000000 02:00:00:00:00:67 10.41.0.66 old *'
+V6='1700000000 7 2001:db8::5 laptop 00:01'
+printf '%s\nduid 00:01:02\n%s\n%s\n' "$L4" "$L6" "$V6" > "$G/leases"; printf '%s\n' "$L6o" > "$G/leases.6"
+check "both open: one dnsmasq with both" "yes no" "$(yn grep -q brwifi7 "$D") $(ex "$G/dnsmasq.6.conf")"
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"; run apply
+check "6 isolated: its lease in its own table, the rest untouched" "$L6|/duid 00:01:02|$V6|$L4|" "$(tr '\n' '|' < "$G/leases.6")/$(tr '\n' '|' < "$G/leases")"
+check "leases: both tables" "4 6" "$(sh "$GWT" leases | awk '{ print $2 }' | sort | tr '\n' ' ' | sed 's/ $//')"
+p4=$(cat "$G/dnsmasq.pid"); p6=$(cat "$G/dnsmasq.6.pid")
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1 lease=1h"; run apply
+check "the guest network changed: only its dnsmasq is restarted" "$p4 no" "$(cat "$G/dnsmasq.pid") $([ "$(cat "$G/dnsmasq.6.pid")" = "$p6" ] && echo yes || echo no)"
+NETS "network=4 name=Lab vlan=40 subnet=192.168.40.1/24 mode=gateway" "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway lease=1h"; run apply
+check "6 open again: back in the common table, its own server, config and table gone" "yes no no no" \
+	"$(yn grep -qxF "$L6" "$G/leases") $(ex "$G/leases.6") $(ex "$G/dnsmasq.6.conf") $(ex "$G/dnsmasq.6.pid")"
+NETS "network=6 name=Guest vlan=41 subnet=10.41.0.1/16 mode=gateway isolate=1"; run apply
+check "only an isolated network: no common dnsmasq" "no yes" "$(ex "$D") $(ex "$G/dnsmasq.6.conf")"
+run stop; check "stop: no dnsmasq and no config left, the lease table kept" "no no yes" "$(ex "$G/dnsmasq.6.pid") $(ex "$G/dnsmasq.6.conf") $(ex "$G/leases.6")"
+rm -f "$G/leases" "$G/leases.6"
 # 17. IPv6 (phase 5): a /64 of the WAN's delegated prefix per network, RA from the one dnsmasq
 v6on() { mkdir -p "$T/procnet/ipv6/conf/$1"; for k in disable_ipv6 accept_ra autoconf; do echo 1 > "$T/procnet/ipv6/conf/$1/$k"; done; }
 sc() { cat "$T/procnet/ipv6/conf/$1/$2" 2>/dev/null; }
@@ -461,7 +496,7 @@ printf 'WAN_IPV6=1\nWAN_PD_LANS=""\n' > "$T/wancheck"
 run reroute; check "IPv6: WAN_IPV6=1, no delegated prefix yet: waiting (no DHCPv6-PD yet)" "waiting yes " \
 	"$(s6 4 v6) $(yn grep -q 'no delegated prefix' "$G/net/4") $(log '^ip -6 addr')"
 check "IPv6: dnsmasq: enable-ra, slaac = ra-stateless on 4, dhcpv6 = a stateful range on 6, DNS = the gateway" \
-	"enable-ra|dhcp-range=set:n4,::,constructor:brwifi100004,ra-stateless,64,12h|dhcp-option=tag:n4,option6:dns-server,[::],[fd00::]|dhcp-range=set:n6,::1000,::1fff,constructor:brwifi7,64,12h|dhcp-option=tag:n6,option6:dns-server,[::],[fd00::]" \
+	"dhcp-range=set:n4,::,constructor:brwifi100004,ra-stateless,64,12h|dhcp-option=tag:n4,option6:dns-server,[::],[fd00::]|dhcp-range=set:n6,::1000,::1fff,constructor:brwifi7,64,12h|dhcp-option=tag:n6,option6:dns-server,[::],[fd00::]|enable-ra" \
 	"$(grep -E '^(enable-ra|dhcp-range=set:n[0-9]+,:|dhcp-option=tag:n[0-9]+,option6)' "$D" | tr '\n' '|' | sed 's/|$//')"
 pid6=$(cat "$G/dnsmasq.pid")
 # b. the prefix arrives (gt-be98-wan's dhcpcd hook -> reroute)
@@ -708,5 +743,17 @@ check "the service answers features (an extra command, so when stopped too)" "fe
 	"$(GT_BE98_GW="$GWT"; extra_commands=; . "$S/src/init.d/gt-be98-gw"; echo "$extra_commands|$(features)")"
 check "no routed owner writes ip_forward itself any more (gt-be98-fwd only)" "" \
 	"$(grep -ln 'ip_forward=\|net.ipv4.ip_forward' "$S/src/init.d/"* "$S/src/sbin/"* | grep -v 'gt-be98-fwd$' | tr '\n' ' ')"
+# status is read by every page of the web UI: no process for a key of a network's state (12-31: about 40
+# for each network, and the WAN tool three times); its WAN calls: check once, pd6 once
+mkdir -p "$T/count"
+for t in sed awk grep tail head cat cut tr sort; do printf '#!/bin/sh\necho %s >> "$FAKE/procs"\nexec %s "$@"\n' "$t" "$(command -v "$t")" > "$T/count/$t"; done
+chmod +x "$T/count/"*
+procs() { : > "$FAKE/procs"; PATH="$T/count:$PATH" "$@" > /dev/null 2>&1; tr '\n' ' ' < "$FAKE/procs"; }
+mkdir -p "$T/st/net"
+for i in 1 2 3; do printf 'state routed\nbridge brwifi%s\ncidr 192.168.%s.1/24\nisolate 0\nmgmt 1\nstarts 2\nrefusals 0\nwhy \nipv6 slaac\nv6 active\naddr6 2001:db8:%s::1/64\nprefix6 2001:db8:%s::/64\npid 1\n' $i $i $i $i > "$T/st/net/$i"; done
+printf '#!/bin/sh\necho "wan-$1" >> "$FAKE/procs"\ncase "$1" in check) echo IFNAME=rnr0 ;; esac\n' > "$T/count/wan"; chmod +x "$T/count/wan"
+st3() { GT_BE98_GW_STATE="$T/st" GT_BE98_WAN="$T/count/wan" ${SH:-sh} "$GWT" status; }
+check "status of three networks: the WAN tool once, nothing else" "wan-check " "$(procs st3)"
+check "  and it says all three" 3 "$(st3 | grep -c '^net [123] routed brwifi[123] 192.168.[123].1/24 isolate=0 mgmt=1 starts=2 refusals=0 why=$')"
 echo "gt-be98-gw-test: $pass ok, $fail failed"
 [ $fail -eq 0 ]

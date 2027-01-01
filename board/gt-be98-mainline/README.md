@@ -18,9 +18,9 @@ trial-booted once from the stock slot.
 
 | Part | Version | From |
 |---|---|---|
-| Buildroot | 2026.08 (latest release, 4 Sep 2026, signature checked) | buildroot.org |
+| Buildroot | 2026.08.3 (17 Dec 2026, signature checked; OpenSSL 3.5 LTS) | buildroot.org |
 | toolchain | Buildroot internal: GCC 15.3, glibc 2.44, binutils (BR default), headers = the kernel | built |
-| kernel | Linux 7.2.9 + the open-ethernet `kernel-patches/mainline` series files listed in `GT_BE98_OPEN_ETHERNET_SERIES` (README order; the build log prints the count) | kernel.org + package `gt-be98-open-ethernet` |
+| kernel | Linux 7.3.11 + the open-ethernet `kernel-patches/mainline` series files listed in `GT_BE98_OPEN_ETHERNET_SERIES` (README order; the build log prints the count) | kernel.org + package `gt-be98-open-ethernet` |
 | init | OpenRC 0.56 (`openrc-init` as PID 1 after the initramfs) | |
 | Ethernet | `bcm4916-runner.ko` (open-ethernet `driver/runner`) | package `gt-be98-open-ethernet` |
 | Wi-Fi | `bca_pcie_ipc.ko` (open-wifi `driver/`, bench parameters, `bca_barpeek.ko` never installed) | package `gt-be98-open-wifi` |
@@ -90,7 +90,7 @@ the command), commit `linux.config`. `--check` verifies the committed file.
 ```
 ml-bootfs.itb (UBI vol 3 = bootfs1, ~16 MB)   stock FIT structure, rebuilt by mkbootfs.py
  ├─ atf, uboot, fdt_uboot, vendor dtbs        unchanged from the stock bootfs
- ├─ kernel = Image.lzo                        Linux 7.2.9 + built-in initramfs:
+ ├─ kernel = Image.lzo                        Linux 7.3.11 + built-in initramfs:
  │                                              /init + static rescue BusyBox
  └─ fdt_mainline                              board DT (USB, watchdog, 4x PCIe, 256 MB MPM)
 rootfs.squashfs (+ .sha256)                   the OS: in slot 1's UBI vol 4 "rootfs1" (NAND
@@ -222,7 +222,8 @@ the committed (stock) slot. `gt-be98-wdtd` opens `/dev/watchdog`
 
 - unconditionally until uptime `PROBATION` (180 s);
 - then only while `gt-be98-health` passes: an IPv4 global address on some
-  interface **and** sshd (or the telnet lifeline) running;
+  interface (on a trial start, a bridge without a port that has a link does not
+  count) **and** sshd (or the telnet lifeline) running;
 - after `GRACE` (300 s) of failed checks it stops petting (code fd) and the
   box resets ~30 s later. So a box nobody can reach goes back to stock by
   itself, at most ~8.5 min after boot, and a healthy box is never reset.
@@ -316,11 +317,17 @@ warning (the next source applies).
 The keys are read (never sourced) from `/etc/conf.d/gt-be98-drivers`, then
 `/etc/conf.d/gt-be98-macaddr`, which wins (an empty key there clears one
 from the first file). `gt-be98-macaddr` is the file the web UI writes; it
-is in `ALLOW_PATHS`/`AUTOSAVE_WATCH` of `/etc/conf.d/gt-be98-jffs`, so it is
+is in `ALLOW_PATHS` of `/etc/conf.d/gt-be98-jffs`, so it is
 saved to `/jffs` (`gt-be98-save`, `gt-be98-autosave`) and restored before
 the driver loads. `/etc/conf.d/gt-be98-drivers` itself is image-owned and
 NOT persisted (a new image's driver defaults must not be masked by a saved
 copy).
+
+The web UI's choice of Wi-Fi acceleration has its own file for the same reason,
+`/etc/conf.d/gt-be98-wifi-accel` (`WIFI_ACCEL=off|standard|full`), saved and
+restored the same way. `gt-be98-drivers` applies it right after the load, never
+as a load argument: a driver that does not know `full` stays at `standard`
+instead of not loading.
 
 ```sh
 gt-be98-macaddr --status          # iface current wanted source factory
@@ -462,8 +469,8 @@ nftables, dnsmasq): no driver internals or module parameters.
 - Station (Wi-Fi uplink, client mode; design below).
 - Persistence: `etc/hostapd`, `etc/conf.d/gt-be98-wifi-ap`,
   `etc/gt-be98-router` and the two runlevel links
-  (`etc/runlevels/default/gt-be98-{wifi,router}`) are in `ALLOW_PATHS` and
-  `AUTOSAVE_WATCH` (`/etc/conf.d/gt-be98-jffs`): restored by `gt-be98-jffs`
+  (`etc/runlevels/default/gt-be98-{wifi,router}`) are in `ALLOW_PATHS`
+  (`/etc/conf.d/gt-be98-jffs`): restored by `gt-be98-jffs`
   in the boot runlevel, before the default runlevel starts the services.
 
 ### Wi-Fi station (uplink / client / repeater uplink)
@@ -691,6 +698,16 @@ dhcpcd, exactly as before; every other mode is opt-in.
   PPPoE WAN on `rnr0` leaves its DHCP lease alone, only a static WAN on
   the bare port replaces the management lease (bench: never; product:
   through the trial).
+- **Upload limit** (`WAN_SHAPE_UP=500..2500000` kbit/s, off by default):
+  an HTB class with CAKE inside on the WAN's netdev (`rnr0`, `rnr0.<vid>`
+  or `pppoe-wan`), so that the queue forms in the router and not in the
+  modem. On untagged `rnr0` the tagged networks of the same port are not
+  limited. The flow offload leaves everything that goes out through such a
+  netdev on the CPU (`fc_tc_check`), tagged networks included. A change of
+  the limit alone starts no new session and asks no new lease. `status`:
+  `shape` (the kernel has CAKE), `shape_up`, `shape_max` (0: not measured),
+  `shape_err`. Tests: `test/gt-be98-wan-shape-test.sh` (also on a real
+  kernel, in a network namespace), `test/gt-be98-wan-shape-mutants.sh`.
 - **Runner offload**: the flow cache learns routed flows only between
   Runner ports or bridges over them (open-ethernet `flowcache.c`
   `fc_dev_candidate`, `fc_l3_resolve_devs` "ingress is not a Runner
@@ -715,8 +732,12 @@ dhcpcd, exactly as before; every other mode is opt-in.
 
 The webui-go delivery (`WEBUI_DIR`) is installed with `/etc/webui/platform.conf`
 set to `WAN_IF=rnr0` (the LAN port: a plain DHCP client, never bridged),
-`MGMT_IF="eth0 rnr0"` (the UI on the USB lifeline and on the LAN port), `DNSMASQ_DNS=0`, and no
-`ALLOW_MULTI_PORT_BRIDGE`. The service is **enabled only when a password is
+`MGMT_IF="eth0 rnr0 bhm0"` (the UI on the USB lifeline, on the LAN port and on a
+mesh leaf's management address), `DNSMASQ_DNS=0`, and no
+`ALLOW_MULTI_PORT_BRIDGE`. These are the image's lines, also in
+`/usr/share/webui/platform.conf`; your own go into
+`/etc/webui/platform.local.conf`, which wins over them and is kept over an
+update. The web UI makes `/etc/webui/platform.conf` from both at every start. The service is **enabled only when a password is
 provisioned** in the local configuration (`WEBUI_PASSWORD`, or
 `WEBUI_PASSWORD_HASH`): the build writes `/etc/webui/auth.conf` (`SALT=`,
 `HASH=sha256(SALT || password)`, the webui's own format, imported into its
@@ -746,9 +767,9 @@ changes back to the stick automatically is part of that plan, not done yet).
 
 ## Driver development
 
-- Kernel tree with the series and the exact config: `$OUT/build/linux-7.2.9`.
+- Kernel tree with the series and the exact config: `$OUT/build/linux-7.3.11`.
   Out-of-tree build against it:
-  `make -C $OUT/build/linux-7.2.9 ARCH=arm64 CROSS_COMPILE=$OUT/host/bin/aarch64-buildroot-linux-gnu- M=$PWD modules`
+  `make -C $OUT/build/linux-7.3.11 ARCH=arm64 CROSS_COMPILE=$OUT/host/bin/aarch64-buildroot-linux-gnu- M=$PWD modules`
 - On the box the rootfs is a RAM overlay, so a new module can be copied
   anywhere: `scp bcm4916-runner.ko root@box:/tmp/`, then either
   `RUNNER_KO=/tmp/bcm4916-runner.ko` in `/etc/conf.d/gt-be98-drivers` and
@@ -835,9 +856,11 @@ committed slot) is in `PERSISTENCE.md`.
 Since 2026-10-08 (G7 and G8 passed on the box, NAND-PHASE2.md) the dev OS
 mounts the stock `/jffs` read-write and keeps its state in
 `/jffs/mainline-os/`: `state.tgz` (the web UI settings, SSH host keys,
-authorized_keys, dhcpcd/chrony state) is applied at boot, saved at every
-clean shutdown/reboot and by `gt-be98-autosave` within ~10 minutes of a
-change (web UI settings, SSH keys); `gt-be98-save --local` saves at once.
+the SSH keys of the user, dhcpcd/chrony state) is applied at boot, saved at every
+clean shutdown/reboot, by the web UI a few seconds after a change made there,
+and by `gt-be98-autosave` within ~10 minutes of any other change;
+`gt-be98-save --local` saves at once. A power cut during a save leaves the new
+archive or the one before it (`state.tgz.prev`), never neither.
 Writes are possible ONLY through the UBI write fence on `jffs2`; four
 independent layers stay in place (DT: only `image` writable, never `loader`;
 `brcmnand.allow_write`; the MTD write gate; the UBI fence). Any failed
@@ -870,3 +893,32 @@ Buildroot packages under their own licences (`make legal-info`). The kernel
 patches and drivers are GPL-2.0. The vendor firmware is proprietary and not
 redistributable: it is copied from local directories into the image only, and
 the image must not be published.
+
+## Wi-Fi Easy Connect (join by QR code)
+
+Network key `dpp=1` (off by default; psk2, psk2sae, sae; not a multi-link
+network, not the backhaul):
+- a phone scans the ROUTER's code: `/run/gt-be98-wifi/dpp/<id>.uri`, written
+  by `gt-be98-wifi` at every start and reload; its keys are kept in
+  `/etc/hostapd/dpp`, so a printed code stays good until the network's
+  name or password changes, its `dpp=1` or the network itself goes, or
+  `gt-be98-wifi-dpp new ID` makes another one;
+- the router takes a DEVICE's code (printer, plug): `gt-be98-wifi-dpp add ID
+  URI`. The device gets the credentials of network ID when it announces
+  itself, or at once when it listens on our channel;
+- `dpp_pkex=CODE`: a code word instead of a QR code.
+`dpp_akm=1` (login by Connector) stays off for devices: see its note in
+`gt-be98-wifi-gen`. hostapd patches 0027 (own Connector) and 0028 (a removed
+code ends its exchange: without it a code scanned twice ends hostapd), 0030
+(the code decides which network is given, not the BSS that answers) and 0031
+(no private key in the log). Test: `test/dpp-hwsim-test.sh`, on virtual
+radios; both directions ran on the router on 2026-12-31, before 0030.
+
+One Wi-Fi name can take more passwords, each with the network its devices join
+(`extra_password=VLAN|NAME|PASSWORD` of a WPA2 network, `gt-be98-wifi-gen`): hostapd
+puts such a device on an AP_VLAN in that network's bridge, and the Wi-Fi driver keeps
+it apart from the main network (open-wifi `bca_vsta.c`; an older driver: those
+passwords are left out). hostapd patches 0032 (the main password takes a device out
+of the VLAN of its last one) and 0033 (the VLANs outlive a stop of the access point,
+as after a radar). Tested on virtual radios (`multipsk-hwsim-test.sh`); not tested
+against a device that tries to get around the separation.

@@ -46,7 +46,7 @@ mutant "gw: the WAN clash ignored" sbin/gt-be98-gw 's/{ N_LOCAL="the WAN address
 mutant "gw: the address before the rule set" sbin/gt-be98-gw 's/nft_apply "\$WAN_IF" || { rc=1; START=; stop_all_active; }/:/' gt-be98-gw-test.sh
 mutant "gw: router mode not excluded" sbin/gt-be98-gw 's/router_refused=1$/router_refused=/' gt-be98-gw-test.sh
 mutant "gw: the cap off" sbin/gt-be98-gw 's/\[ \$n -le \$GW_MAX \] ||/true ||/' gt-be98-gw-test.sh
-mutant "gw P3: a static lease change restarts dnsmasq (no SIGHUP)" sbin/gt-be98-gw 's/if kill -HUP "\$(cat "\$GW\/dnsmasq.pid")" 2>\/dev\/null; then/if false; then/' gt-be98-gw-test.sh
+mutant "gw P3: a static lease change restarts dnsmasq (no SIGHUP)" sbin/gt-be98-gw 's/kill -HUP "\$(cat "\$f")" 2>\/dev\/null \&\& { hup=1; continue; }/:/' gt-be98-gw-test.sh
 mutant "gw P3: a static lease outside its subnet served" sbin/gt-be98-gw 's/if \[ \$(( n \& m )) != \$b \]; then why=/if false; then why=/' gt-be98-gw-test.sh
 mutant "gw P3: one IP reserved twice" sbin/gt-be98-gw 's/\*" ip:\$ip "\*) why=/*" ipX:$ip "*) why=/' gt-be98-gw-test.sh
 mutant "gw P3: a multicast MAC served" sbin/gt-be98-gw 's/\[0-9a-f\]\[02468ace\]:/[0-9a-f][0-9a-f]:/' gt-be98-gw-test.sh
@@ -78,7 +78,8 @@ mutant "gw6: the address lifetimes not the delegation's" sbin/gt-be98-gw 's/vali
 mutant "gw6: a box address overlap not refused" sbin/gt-be98-gw 's/v6calc ov "\$cidr" "\$net\/64" \&\& { why=/false \&\& { why=/' gt-be98-gw-test.sh
 mutant "gw6: DNS [::] only (a ULA /64 gets no RDNSS, q298)" sbin/gt-be98-gw 's/option6:dns-server,\[::\],\[fd00::\]/option6:dns-server,[::]/g' gt-be98-gw-test.sh
 mutant "gw6: status says active from the plan (address not checked)" sbin/gt-be98-gw 's/^\t\tif \[ "\$v" = active \]; then$/\t\tif false; then/' gt-be98-gw-test.sh
-mutant "gw6: a DAD failure reported as starting" sbin/gt-be98-gw 's/^\t\*dadfailed\*) echo dadfailed ;;$/\t*dadfailed*) echo tentative ;;/' gt-be98-gw-test.sh
+mutant "gw: status starts processes for each key again" sbin/gt-be98-gw 's/^\t\tst_all "\$id"$/\t\tst_all "$id"; S_why=$(st_get "$id" why)/' gt-be98-gw-test.sh
+mutant "gw6: a DAD failure reported as starting" sbin/gt-be98-gw 's/\*dadfailed\*) echo dadfailed ;;/*dadfailed*) echo tentative ;;/' gt-be98-gw-test.sh
 mutant "gw: mgmt-addrs lists a tentative IPv6 address" sbin/gt-be98-gw 's/case "\$l" in \*tentative\*|\*dadfailed\*) ;; \*) echo "mgmt/case "$l" in *dadfailed*) ;; *) echo "mgmt/' gt-be98-gw-test.sh
 mutant "gw: mgmt-addrs ignores mgmt 0" sbin/gt-be98-gw 's/^\t\t\[ "\$M_MGMT" = 1 \] || continue$/\t\t:/' gt-be98-gw-test.sh
 mutant "gw: mgmt-addrs forks sed per network (the cost it exists to avoid)" sbin/gt-be98-gw 's/^\t\tmg_read "\$GW\/net\/\$id"$/\t\tmg_read "$GW\/net\/$id"; M_STATE=$(st_get "$id" state)/' gt-be98-gw-test.sh

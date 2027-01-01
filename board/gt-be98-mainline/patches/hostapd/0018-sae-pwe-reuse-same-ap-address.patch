@@ -1,0 +1,119 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] SAE: do not reuse a PWE derived with another AP address
+
+An entry in SAE state Committed that receives a new commit keeps its PWE
+("Allow previous PWE to be reused"). That is for a station that starts over
+while its entry is still there (a lost frame, a wrong password): the group
+is the same, so deriving the same PWE again would only cost time.
+
+It is not the same PWE when one attempt is made with MLO and the other
+without. The AP address is an input of the PWE: the AP MLD address with MLO,
+the address of the link without. The peer then uses the right PWE and
+hostapd the stored one, and every attempt ends in "SAE: Confirm mismatch"
+until the entry times out, 60 s after it was added.
+
+Seen (mlofix r4 on imgint22d, KICK1 and KICK2): after a non-MLO join with a
+wrong password on link 1, the MLO client's three complete exchanges on that
+entry failed; its first complete one on a new entry passed. The logged
+"val = H(0^n, MAX(addrs) || MIN(addrs))" of the non-MLO exchange is the hash
+of the link's address and the station's, that of each new ML exchange the
+hash of the AP MLD address and the station's. In KICKM the link's address
+equals the AP MLD address: the ML exchange reused the non-MLO PWE and passed.
+
+The entry now remembers the AP address its PWE was derived with. A commit that
+uses another one discards the stored state, as a commit with another group
+does already, and logs SAE-PWE-DISCARD. This covers both orders, MLO after
+non-MLO and the reverse. With the same address the PWE is reused as before.
+Other states need no change: they derive the PWE again for each commit.
+
+Not covered, from reading only: the PWE is also reused when the station
+changes from hunting-and-pecking to hash-to-element or back.
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -928,6 +928,18 @@
+ }
+ 
+ 
++/* gt-be98 0018: the AP address of an SAE exchange with @sta, an input of the PWE */
++static const u8 * auth_sae_own_addr(struct hostapd_data *hapd,
++				    struct sta_info *sta)
++{
++#ifdef CONFIG_IEEE80211BE
++	if (ap_sta_is_mld(hapd, sta))
++		return hapd->mld->mld_addr;
++#endif /* CONFIG_IEEE80211BE */
++	return hapd->own_addr;
++}
++
++
+ static struct wpabuf * auth_build_sae_commit(struct hostapd_data *hapd,
+ 					     struct sta_info *sta, int update,
+ 					     int status_code)
+@@ -940,12 +952,7 @@
+ 	int use_pt = 0;
+ 	struct sae_pt *pt = NULL;
+ 	const struct sae_pk *pk = NULL;
+-	const u8 *own_addr = hapd->own_addr;
+-
+-#ifdef CONFIG_IEEE80211BE
+-	if (ap_sta_is_mld(hapd, sta))
+-		own_addr = hapd->mld->mld_addr;
+-#endif /* CONFIG_IEEE80211BE */
++	const u8 *own_addr = auth_sae_own_addr(hapd, sta);
+ 
+ 	if (sta->sae->tmp) {
+ 		rx_id = sta->sae->tmp->parsed_pw_id ?
+@@ -1020,6 +1027,9 @@
+ 		return NULL;
+ 	}
+ 
++	if (update && sta->sae->tmp)
++		os_memcpy(sta->sae->tmp->pwe_own_addr, own_addr, ETH_ALEN);
++
+ 	if (pw && sta->sae->tmp)
+ 		sta->sae->tmp->used_pw = pw;
+ 
+@@ -1906,9 +1916,30 @@
+ 			 * to use a different group and that would not be
+ 			 * allowed if we remain in Committed state with the
+ 			 * previously set parameters. */
++			const u8 *own_addr = auth_sae_own_addr(hapd, sta);
++			bool same_addr = !sta->sae->tmp ||
++				ether_addr_equal(sta->sae->tmp->pwe_own_addr,
++						 own_addr);
++
++			/* gt-be98 0018: the attempts of one station can differ in the AP address: the MLD address with
++			 * MLO, the address of this link without. The PWE of the other kind cannot match the
++			 * peer's: every attempt then ended in "Confirm mismatch" until this entry timed out. */
++			if (!same_addr)
++				wpa_printf(MSG_INFO,
++					   "SAE-PWE-DISCARD: " MACSTR
++					   " starts SAE %s MLO, the stored PWE was derived with " MACSTR
++					   " and not with " MACSTR
++					   ": derive it again",
++					   MAC2STR(sta->addr),
++					   ap_sta_is_mld(hapd, sta) ?
++					   "with" : "without",
++					   MAC2STR(sta->sae->tmp->pwe_own_addr),
++					   MAC2STR(own_addr));
++
+ 			pos = mgmt->u.auth.variable;
+ 			end = ((const u8 *) mgmt) + len;
+-			if ((!sta->sae->tmp ||
++			if (same_addr &&
++			    (!sta->sae->tmp ||
+ 			     !sta->sae->tmp->try_other_password) &&
+ 			    end - pos >= (int) sizeof(le16) &&
+ 			    sae_group_allowed(sta->sae, groups,
+--- a/src/common/sae.h
++++ b/src/common/sae.h
+@@ -71,6 +71,8 @@
+ 	struct wpabuf *peer_rejected_groups;
+ 	unsigned int own_addr_higher:1;
+ 	unsigned int try_other_password:1;
++	u8 pwe_own_addr[ETH_ALEN]; /* gt-be98 0018: own address the PWE was
++				    * derived with (AP) */
+ 
+ #ifdef CONFIG_SAE_PK
+ 	u8 kek[SAE_MAX_HASH_LEN];

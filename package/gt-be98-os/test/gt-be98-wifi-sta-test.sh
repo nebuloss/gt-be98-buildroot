@@ -414,6 +414,24 @@ check "no staband line (fallback= removed): the band state and the choice forgot
 	"$([ -f "$S/band" ] && echo yes || echo no) $([ -f "$BF" ] && echo yes || echo no) $(run band; echo $rc)"
 rm -f "$T/signal-bcawl0"
 
+# the uplink stays away: every round of the order takes twice as long, up to STA_BAND_RETURN (a move restarts
+# the access points of two radios); an association starts over
+cp "$P" "$T/plan.keep"; rm -rf "$S/band" "$BF" "$BF.tries"; scan
+moves() {	# FROM TO: the seconds between the moves, the reload's effect (the plan's band) included
+	local t=$1 l=$1 b out=
+	while [ $t -le "$2" ]; do
+		: > "$T/log"; GT_BE98_NOW=$t run bandstep bcawl0
+		if [ -n "$(log rc-service)" ]; then out="$out $((t - l))"; l=$t; b=$(cat "$BF"); sed -i "s/^staband [^ ]* /staband $b /" "$P"; fi
+		t=$((t + 30))
+	done
+	echo "${out# }"
+}
+printf 'station 6g bcawl0 %s/sta.conf x -\nstaband 6g 6g,5gh,5gl\n' "$T" > "$P"
+check "bandstep: no uplink for hours: 90 s in the first round, twice that in each further one, at most 1800 s (+ the poll)" "90 120 120 210 210 210 390 390 390 750 750 750 1470 1470 1470 1830 1830" "$(moves 20000 32500)"
+assoc 5955 > "$T/wpa-state-bcawl0"; sig -60; GT_BE98_NOW=33000 run bandstep bcawl0; check "  associated: forgotten" no "$([ -e "$BF.tries" ] && echo yes || echo no)"
+scan; rm -f "$S/band"; check "  gone again: 90 s first" "90" "$(moves 40000 40100)"
+cp "$T/plan.keep" "$P"; rm -rf "$S/band" "$BF" "$BF.tries"
+
 # ---- the link watchdog: linkwatch (a station idle and not associated is escalated) ----
 LW="$S/bcawl0.lw"
 # a fresh fake supplicant; the previous one is killed first, or it outlives the test as an orphan

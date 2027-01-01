@@ -232,6 +232,15 @@ vlan_is() {
 		$1 == n && $2 == v && $3 == d { ok = 1 } END { exit !ok }' "$VLANCFG" 2>/dev/null
 }
 ipv6_off() { echo 1 > "$PROCNET/ipv6/conf/$1/disable_ipv6" 2>/dev/null; return 0; }
+# A network's bridge carries its network; without an address of the box on it
+# it is no way into the box. The kernel by itself answers there (ARP too) for
+# every other address of the box, and routes from it while forwarding is on.
+# IPv6 is off there (ipv6_off); IPv4: the loose source check (rp_filter=2)
+# drops whatever comes in on an interface without an address, and with one (a
+# gateway network's, gt-be98-addr's) lets in every source the box has a route
+# to, so nothing has to be switched when an address comes or goes. Bridged
+# frames (DHCP, DNS, EAPOL of the network) are not touched
+src_check() { echo 2 > "$PROCNET/ipv4/conf/$1/rp_filter" 2>/dev/null; return 0; }
 master_of() { local m; m=$(readlink "$SYSNET/$1/master" 2>/dev/null); echo "${m##*/}"; }
 
 # wired member $2 ("<user>:<dev>:<made>") of bridge $1 leaves it: deleted
@@ -663,6 +672,7 @@ cmd_up() {
 	# turns IPv6 on and off itself; writing disable_ipv6=1 here at every
 	# `up` (each lan/wifi reload) would flush its address under it
 	[ -e "$GW_HOLD/$b" ] || ipv6_off "$b"
+	src_check "$b"
 	ip link set dev "$b" type bridge stp_state 0 forward_delay 0 && ip link set dev "$b" up ||
 		{ err "$b: setup failed"; return 1; }
 	# a gateway network: no trunk sub-interface (header)

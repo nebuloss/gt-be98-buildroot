@@ -28,14 +28,12 @@ run 2026-12-28: radar at 75 s, 132/40 on air from 138 s, network made again at
 
 The way back to the configured width is 0005's: it needs a background chain
 (enable_background_radar=1). Without one the AP keeps the narrower width until
-it is started again, as after a radar in service. The RT-BE86U line's form:
-applies after 0012 (the GT-BE98 line has 0020 and 0021 before it); only the
-place of the third hunk differs.
+it is started again, as after a radar in service. Applies after 0021.
 Host test: test/hostapd-dfs-wide-test.c, mode "nop".
 ---
 --- a/src/ap/dfs.c
 +++ b/src/ap/dfs.c
-@@ -664,6 +664,48 @@ static int dfs_set_valid_channel(struct
+@@ -664,6 +664,48 @@
  }
  
  
@@ -84,7 +82,7 @@ Host test: test/hostapd-dfs-wide-test.c, mode "nop".
  static int set_dfs_state_freq(struct hostapd_iface *iface, int freq, u32 state)
  {
  	struct hostapd_hw_modes *mode;
-@@ -920,7 +962,10 @@ int hostapd_handle_dfs(struct hostapd_if
+@@ -920,7 +962,10 @@
  		wpa_printf(MSG_DEBUG, "DFS %d chans unavailable - choose other channel: %s",
  			   res, res ? "yes": "no");
  		if (res) {
@@ -96,10 +94,10 @@ Host test: test/hostapd-dfs-wide-test.c, mode "nop".
  				hostapd_set_state(iface, HAPD_IFACE_DFS);
  				return 0;
  			}
-@@ -1371,8 +1416,27 @@ static void hostapd_dfs_background_retry
- }
- 
- 
+@@ -1380,8 +1425,27 @@
+  * restarted AP never got a background chain again (it is started only when
+  * channel == -1). The configured block (cfg_*) stays: it is the way back.
+  */
 +/*
 + * gt-be98 0022: the kernel reports the end of a non-occupancy period per 20 MHz
 + * channel, one event after the other. A start on the first of them would find
@@ -122,9 +120,9 @@ Host test: test/hostapd-dfs-wide-test.c, mode "nop".
  {
 +	eloop_cancel_timeout(hostapd_dfs_wait_over, iface, ELOOP_ALL_CTX);
  	eloop_cancel_timeout(hostapd_dfs_background_retry, iface, ELOOP_ALL_CTX);
- }
- 
-@@ -1970,6 +2034,14 @@ dfs_downgrade_bandwidth(struct hostapd_i
+ 	iface->radar_background.channel = -1;
+ 	iface->radar_background.freq = 0;
+@@ -2051,6 +2115,14 @@
  {
  	struct hostapd_channel_data *channel;
  
@@ -139,7 +137,7 @@ Host test: test/hostapd-dfs-wide-test.c, mode "nop".
  	for (;;) {
  		channel = dfs_get_valid_channel(iface, secondary_channel,
  						oper_centr_freq_seg0_idx,
-@@ -2254,8 +2326,12 @@ int hostapd_dfs_nop_finished(struct host
+@@ -2342,8 +2414,12 @@
  		      cf1, cf2, HOSTAPD_CHAN_DFS_USABLE);
  
  	if (iface->state == HAPD_IFACE_DFS && !iface->cac_started) {

@@ -10,6 +10,20 @@
 #   gt-be98-wifi-steer run     one pass every STEER_PERIOD s, forever (the
 #                              daemon gt-be98-wifi starts while the running
 #                              plan has a kv network, and stops)
+#   gt-be98-wifi-steer move MAC BAND
+#                              ask station MAC to move to BAND (2g, 5gl, 5gh
+#                              or 6g) of its network, once, now (the web UI's
+#                              Clients page; lane clients): one BSS_TM_REQ
+#                              (pref=1 abridged=1, the target BSS alone) when
+#                              the station advertises BSS Transition and can
+#                              use the target (rule (c) below). Prints
+#                              "OK <target bssid>", or "ERR <reason>" and
+#                              exits 1: not-associated, no-kv (its network
+#                              has no 802.11k/v: no BTM), same-band,
+#                              no-target (no BSS of the network on BAND),
+#                              no-btm, band, akm, 6g-wpa3, no-nr, failed.
+#                              Logged as STEER kind=manual. A client may
+#                              still refuse: the request is a request
 #
 # What it reads: the plan gt-be98-wifi applied ($STATE/gen/plan: the "radio",
 # "bss" and "kv <id> <steer 0|1>" lines) and hostapd's per-BSS control
@@ -30,6 +44,10 @@
 #    not write are left alone. hostapd's own nr is used verbatim: the BSSID
 #    information, operating class, channel and PHY type are hostapd's own
 #    encoding, never derived here.
+#    A multi-link network (mld_ap=1): each link of its MLD is one more BSS of
+#    the network here, named by its control socket mld<k>_link<n> (the plan's
+#    "mld" line says which radio is which link). So its plain BSSes on 2.4 and
+#    5 GHz-low name the links as neighbours, and the links name them.
 #
 # 2. Steering (steer=1 networks only; a model of stock's bsd + roamast).
 #    Every STEER_PERIOD s each station of each steer BSS is sampled: `iw dev
@@ -95,6 +113,21 @@
 #        a channel at least LOAD_HYST points less busy, least busy first
 #          BSS_TM_REQ <mac> pref=1 abridged=1 valid_int=255 neighbor=...
 #        with the rules (c)..(e); no such sibling: skipped (no-target)
+#    (h) kick (networks with opt_kick_weak=1, the plan's "kick <id>" line; stock's
+#        roamast): a station that is due for assist (b) but cannot be asked (no
+#        BSS Transition) or refused REFUSE_MAX requests is put on its BSS's deny
+#        list for KICK_HOLD s (hostapd disconnects it, the firmware answers
+#        nothing there) and so looks elsewhere; then the entry goes. At most
+#        once in KICK_OFF s for a station, whatever it does then: one that
+#        comes back has nothing better. Never on an MLD, never a blocked or a
+#        backhaul station
+#    (g) the links of an MLD are candidates for the stations of the network's
+#        plain BSSes like any other BSS. A station ON the MLD (with one link or
+#        several; the station dump of mld<k> has them all) is sampled once per
+#        pass, on the first link whose hostapd BSS holds it, and gets assist
+#        only: a client with several links chooses its link itself, so there
+#        is no upgrade and no load decision for it, and the other links of its
+#        own MLD are never its candidates. No hold (3.) on a 2.4 GHz link
 #
 # 3. Band steering by silence (steer=1 networks with a 2.4 GHz BSS; stock
 #    bsd's probe-response suppression). The driver reports every probe
@@ -111,17 +144,24 @@
 #    the BSS leaves the plan (plan) or the daemon stops (stop).
 #    BOUNCE_COUNT timeouts within BOUNCE_WINDOW s: not held for
 #    BOUNCE_DWELL s (bsd's bounce detection). An associated station is never
-#    held (DENY_ACL would disconnect it). `run` clears these deny lists when
-#    it starts (they are this daemon's alone).
+#    held (DENY_ACL would disconnect it). `run` clears its leftover holds
+#    when it starts. The deny lists also hold the network's blocked clients
+#    (block= of the list, $STATE/gen/deny-<ifname>, lane clients): a
+#    blocked station is never held nor released, and never cleared. No hold
+#    on a network for listed devices only (allow=): hostapd does not read the
+#    deny list for a device of the accept list.
 #    One syslog line per decision (logger -t gt-be98-steer), greppable:
 #      STEER kind=upgrade|assist if=<if> sta=<mac> rssi=<dBm> n=<samples> target=<bssid|-> excl=<bssid>:<band|akm|6g-wpa3>[,...]|- rc=<hostapd reply>
 #      STEER kind=load if=<if> sta=<mac> rssi=<dBm> n=<samples> util=<%> air=<%> target=<bssid> excl=... rc=<reply>
+#      STEER kind=kick if=<if> sta=<mac> rssi=<dBm> n=<samples> why=no-btm|refused rc=<reply>
+#      STEER-KICK release if=<if> sta=<mac> held=<s> now=<if|-> rc=<reply>
 #      STEER-SKIP reason=no-btm|cooldown|no-target|single-band|akm|refused kind=upgrade|assist|load if=<if> sta=<mac> rssi=<dBm> n=<samples>[ excl=...]
 #      STEER-RESULT result=moved|refused|gone kind=<kind> if=<if> sta=<mac> to=<if|-> refusals=<n>
 #      STEER-HOLD hold if=<if> sta=<mac> rssi=<dBm|-> on=<5/6 GHz if> rc=<reply>
 #      STEER-HOLD release reason=joined|unseen|timeout|plan|stop if=<if> sta=<mac> held=<s> rc=<reply>
 #      STEER-HOLD dwell if=<if> sta=<mac> bounces=<n> until=<t>
-#      STEER-HOLD clear if=<if> rc=<reply>
+#      STEER-HOLD clear if=<if> sta=<mac> rc=<reply>
+#      STEER kind=manual if=<if> sta=<mac> band=<band> target=<bssid|-> rc=<reply|reason>
 #      NBR set if=<if> bssid=<sibling bssid> rc=<reply>
 #      NBR remove if=<if> bssid=<bssid> rc=<reply>
 #
@@ -189,6 +229,9 @@ COOLDOWN=300
 # station's steering (owner: never steer a client that refused BTM twice)
 VERIFY=10
 REFUSE_MAX=2
+# kick (2. (h)): off its BSS for KICK_HOLD s, and not again within KICK_OFF s
+KICK_HOLD=10
+KICK_OFF=3600
 
 # (GT_BE98_* / STEER_*: the offline test harness only)
 CONFD=${GT_BE98_CONFD:-/etc/conf.d}
@@ -228,18 +271,37 @@ now() { local u; read -r u _ < "$UPTIME" 2>/dev/null || u=0; echo "${u%%.*}"; }
 hap() { local i=$1; shift; $HAPCLI -p "$CTRL" -i "$i" raw "$@" 2>/dev/null; }
 
 # the kv BSSes of the plan: "<net> <steer> <band> <ifname> <bssid>" per line,
-# in plan order (radio order 2g 5gl 5gh 6g, slot order)
+# in plan order (radio order 2g 5gl 5gh 6g, slot order). A link of an MLD has
+# the ifname mld<k>_link<n>, its control socket, and the network of its MLD:
+# hostapd numbers the links in the order gt-be98-wifi adds the radios (6 GHz,
+# 2.4 GHz when it is one, 5 GHz-high)
 kv_bsses() {
 	[ -f "$PLAN" ] || return 0
 	awk '
 		$1 == "radio" { band[$3] = $2 }
 		$1 == "bss" { n++; bd[n] = $2; bi[n] = $3; bn[n] = $5; bb[n] = tolower($7) }
 		$1 == "kv" && $2 ~ /^[0-9]+$/ { kv[$2] = ($3 == "1") ? 1 : 0 }
+		$1 == "mld" { mn[$2] = $6; l = 0; lk[$2, $4] = l++; if (NF >= 7) lk[$2, $7] = l++; lk[$2, $5] = l }
 		END {
+			for (i = 1; i <= n; i++) if (bi[i] in mn) {
+				if (!((bi[i], bd[i]) in lk)) { bn[i] = ""; continue }
+				bn[i] = mn[bi[i]]; bi[i] = bi[i] "_link" lk[bi[i], bd[i]]
+			}
 			for (i = 1; i <= n; i++)
 				if ((bn[i] in kv) && (bd[i] in band) && bi[i] ~ /^[A-Za-z0-9_.-]+$/ && bb[i] ~ /^[0-9a-f:]+$/)
 					print bn[i], kv[bn[i]], band[bd[i]], bi[i], bb[i]
 		}' "$PLAN"
+}
+
+# the netdev of BSS $1 (an MLD's links share one)
+ndev() { echo "${1%_link[0-9]*}"; }
+
+# the netdev that carries BSS $1's radio (survey): itself, for a link its radio's own
+radio_dev() {
+	case $1 in
+	mld*_link*) awk -v b="$(awk -v i="$1" '$4 == i { print $5; exit }' "$SD/bsses")" '$1 == "bss" && tolower($7) == b { print $2; exit }' "$PLAN" ;;
+	*) echo "$1" ;;
+	esac
 }
 
 band_rank() { case $1 in 2g) echo 1 ;; 5gl) echo 2 ;; 5gh) echo 3 ;; 6g) echo 4 ;; *) echo 9 ;; esac; }
@@ -348,18 +410,29 @@ candidate() {
 
 # "<ifname> <band rank>" of the siblings of $1 (net) other than $2 (ifname),
 # filtered by $3: up = higher bands only (5gl, 5gh, 6g order), all = every
-# other band, lowest first
+# other band, lowest first; never another link of $2's own MLD
 siblings() {
 	local net=$1 me=$2 how=$3 myr r n st band ifn bssid
 	myr=$(awk -v i="$me" '$4 == i { print $3 }' "$SD/bsses")
 	myr=$(band_rank "$myr")
 	while read -r n st band ifn bssid; do
 		[ "$n" = "$net" ] && [ "$ifn" != "$me" ] && [ -f "$SD/own.$ifn" ] || continue
+		case $ifn in "${me%_link[0-9]*}"_link*) continue ;; esac
 		r=$(band_rank "$band")
 		[ "$how" = up ] && [ "$r" -le "$myr" ] && continue
 		[ "$r" = "$myr" ] && continue	# another BSS of the same band: no help
 		echo "$r $ifn"
 	done < "$SD/bsses" | sort -n | awk '{ print $2 }'
+}
+
+# the stations (sta_dump lines, stdin) of the MLD that BSS $1, one of its
+# links, holds, without those sampled on another link in this pass
+link_stas() {
+	local mac rest
+	while read -r mac rest; do
+		ls "$SD/seen.$(ndev "$1")_link"*".$mac" > /dev/null 2>&1 && continue
+		case "$(hap "$1" STA "$mac")" in *"[ASSOC]"*) echo "$mac $rest" ;; esac
+	done
 }
 
 # station dump of $1 -> "<mac> <signal|-> <bytes> <tx bitrate kbit/s|->" per station
@@ -434,7 +507,7 @@ util_sample() {
 	local net st band ifn bssid a b pa pb pu u
 	while read -r net st band ifn bssid; do
 		[ "$st" = 1 ] || continue
-		set -- $(survey_raw "$ifn")
+		set -- $(survey_raw "$(radio_dev "$ifn")")
 		a=${1:-} b=${2:-}
 		pa=- pb=- pu=-
 		[ -f "$SD/cu.$ifn" ] && read -r pa pb pu < "$SD/cu.$ifn"
@@ -458,7 +531,9 @@ steer_req() {
 	[ -f "$SD/h.$mac" ] && read -r hu hq < "$SD/h.$mac"
 	[ -f "$SD/r.$mac" ] && read -r refs < "$SD/r.$mac"
 	si=$(sta_info "$ifn" "$mac")
-	if [ "$refs" -ge "$REFUSE_MAX" ]; then
+	if [ "$kind" = assist ] && { [ "$refs" -ge "$REFUSE_MAX" ] || [ "${si%% *}" != 1 ]; } && kick "$net" "$ifn" "$t" "$mac" "$sig" "$n" "$refs"; then
+		hu=$((t + COOLDOWN)) hq=$((t + COOLDOWN))
+	elif [ "$refs" -ge "$REFUSE_MAX" ]; then
 		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=refused kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$((t + COOLDOWN)); fi
 	elif [ "$t" -lt "$hu" ]; then
 		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=cooldown kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$hu; fi
@@ -514,12 +589,15 @@ steer_req() {
 # per BSS load count: $SD/l.<if> = "<consecutive busy samples>"
 steer_bss() {
 	local net=$1 ifn=$2 band=$3 t=$4 mac sig by rate f up low pb pt kbps kind n c u lc air bm bs ba
-	sta_dump "$ifn" > "$SD/dump"
+	case $ifn in
+	mld*_link*) sta_dump "$(ndev "$ifn")" | link_stas "$ifn" > "$SD/dump"; band=mld ;;
+	*) sta_dump "$ifn" > "$SD/dump" ;;
+	esac
 	# the channel: busy for STEER_SAMPLES consecutive samples = a load decision
 	u=$(util_of "$ifn") lc=0
 	[ -f "$SD/l.$ifn" ] && read -r lc < "$SD/l.$ifn"
 	c=$LOAD_PCT; [ "$lc" -gt 0 ] && c=$((LOAD_PCT - LOAD_HYST / 2))
-	if [ "$LOAD_PCT" -gt 0 ] && [ "$u" != - ] && [ "$u" -ge "$c" ]; then lc=$((lc + 1)); else lc=0; fi
+	if [ "$band" != mld ] && [ "$LOAD_PCT" -gt 0 ] && [ "$u" != - ] && [ "$u" -ge "$c" ]; then lc=$((lc + 1)); else lc=0; fi
 	bm= bs= ba=0
 	while read -r mac sig by rate; do
 		case "$mac" in [0-9a-f][0-9a-f]:*:*:*:*:[0-9a-f][0-9a-f]) ;; *) continue ;; esac
@@ -617,7 +695,9 @@ nosteer_scan() {
 	ifs=$bh
 	for n in "$SYSNET"/*.sta[0-9]*; do
 		[ -e "$n" ] || continue
-		n=${n##*/}; ifs="$ifs ${n%.sta*}"
+		n=${n##*/}; n=${n%.sta*}
+		# an MLD's: the station is in the lists of its links
+		ifs="$ifs $(awk -v m="$n" 'index($4, m "_link") == 1 { print $4; f = 1 } END { if (!f) print m }' "$SD/bsses" | tr '\n' ' ')"
 	done
 	for ifn in $(for n in $ifs; do echo "$n"; done | sort -u); do
 		sta_walk "$ifn" | while read -r mac w; do
@@ -644,12 +724,15 @@ heard() {
 		$2 + 0 <= a + 0 && ($3 + 0 == 0 || $3 + 0 >= r + 0) { print tolower($1), ($3 + 0 == 0 ? "-" : $3 + 0) }'
 }
 
+# station $2 is a blocked client of BSS $1 (its deny list, gt-be98-wifi-gen)
+blocked() { grep -qsixF "$2" "$STATE/gen/deny-$(ndev "$1")"; }
+
 # release the hold of station $2 on BSS $1 (record $SD/a.<if>.<mac> =
-# "<start>"), reason $3, at time $4
+# "<start>"), reason $3, at time $4 (a station blocked since stays denied)
 hold_release() {
-	local ifn=$1 mac=$2 why=$3 t=$4 st=0 rc
+	local ifn=$1 mac=$2 why=$3 t=$4 st=0 rc=blocked
 	[ -f "$SD/a.$ifn.$mac" ] && read -r st < "$SD/a.$ifn.$mac"
-	rc=$(hap "$ifn" DENY_ACL DEL_MAC "$mac" | head -n1)
+	blocked "$ifn" "$mac" || rc=$(hap "$ifn" DENY_ACL DEL_MAC "$mac" | head -n1)
 	rm -f "$SD/a.$ifn.$mac"
 	log "STEER-HOLD release reason=$why if=$ifn sta=$mac held=$((t - st)) rc=${rc:-none}"
 }
@@ -664,6 +747,7 @@ band_hold() {
 	local t=$1 net st band y yb x n2 s2 b2 xb mac sig st0 ws cnt du nh rc on f m
 	while read -r net st band y yb; do
 		[ "$st" = 1 ] && [ "$band" = 2g ] || continue
+		case $y in mld*_link*) continue ;; esac	# a link of an MLD: no hold on a part of it
 		: > "$SD/heard"
 		while read -r n2 s2 b2 x xb; do
 			[ "$n2" = "$net" ] && [ "$x" != "$y" ] || continue
@@ -699,11 +783,13 @@ band_hold() {
 				fi
 			fi
 		done
-		# the new holds
+		# the new holds; none beside an accept list (allow=)
+		[ -f "$STATE/gen/allow-$y" ] && continue
 		nh=$(ls "$SD" | grep -c "^a\.$y\.")
 		sort -u -k1,1 "$SD/heard" | while read -r mac sig x; do
 			[ -f "$SD/a.$y.$mac" ] && continue
 			[ -f "$SD/x.$mac" ] && continue	# a backhaul station (0.)
+			blocked "$y" "$mac" && continue	# denied already, for good
 			on=
 			for m in $(awk -v n="$net" '$1 == n { print $4 }' "$SD/bsses"); do
 				[ -f "$SD/seen.$m.$mac" ] && { on=$m; break; }
@@ -727,9 +813,44 @@ band_hold() {
 	rm -f "$SD/heard" "$SD/deny"
 }
 
+# 2. (h): station $4 off BSS $2 (network $1) at time $3; signal $5, samples $6, refusals $7. 1: not done.
+# $SD/k.<if>.<mac> = "<start>" while it is denied, $SD/ko.<mac> = "<not again before>"
+kick() {
+	local ifn=$2 t=$3 mac=$4 until=0 why=no-btm rc
+	case $ifn in mld*_link*) return 1 ;; esac
+	grep -qx "kick $1" "$PLAN" 2>/dev/null || return 1
+	[ -f "$SD/ko.$mac" ] && read -r until < "$SD/ko.$mac"
+	[ "$t" -ge "$until" ] || return 1
+	blocked "$ifn" "$mac" && return 1
+	[ "$7" -ge "$REFUSE_MAX" ] && why=refused
+	echo "$t" > "$SD/k.$ifn.$mac"	# before the command: a stop in between still releases it
+	rc=$(hap "$ifn" DENY_ACL ADD_MAC "$mac" | head -n1)
+	log "STEER kind=kick if=$ifn sta=$mac rssi=$5 n=$6 why=$why rc=${rc:-none}"
+	[ "$rc" = OK ] || { rm -f "$SD/k.$ifn.$mac"; return 1; }
+	echo $((t + KICK_OFF)) > "$SD/ko.$mac"
+}
+
+# the kicks that are over at time $1 (all = every one, the daemon stops)
+kick_release() {
+	local f m y mac st r on rc
+	for f in "$SD"/k.*; do
+		[ -f "$f" ] || continue
+		m=${f##*/k.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
+		st=0; read -r st < "$f"
+		[ "$1" = all ] || [ "$1" -ge $((st + KICK_HOLD)) ] || continue
+		on=-
+		for r in "$SD"/seen.*."$mac"; do [ -f "$r" ] && { r=${r##*/seen.}; on=${r%."$mac"}; }; done
+		rc=kept	# denied for another reason: a blocked client, a 2.4 GHz hold (3.)
+		blocked "$y" "$mac" || [ -f "$SD/a.$y.$mac" ] || rc=$(hap "$y" DENY_ACL DEL_MAC "$mac" | head -n1)
+		rm -f "$f"
+		log "STEER-KICK release if=$y sta=$mac held=$(($(now) - st)) now=$on rc=${rc:-none}"
+	done
+}
+
 # every hold this daemon made, released (the daemon stops)
 hold_release_all() {
 	local f m y mac
+	kick_release all
 	for f in "$SD"/a.*; do
 		[ -f "$f" ] || continue
 		m=${f##*/a.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
@@ -778,6 +899,7 @@ cmd_once() {
 		[ "$st" = 1 ] && steer_bss "$net" "$ifn" "$band" "$t"
 	done < "$SD/bsses"
 	steer_results "$t"
+	kick_release "$t"
 	band_hold "$t"
 	# a BSS gone from the steer BSSes: its channel and load samples go
 	for f in "$SD"/cu.* "$SD"/l.*; do
@@ -787,6 +909,10 @@ cmd_once() {
 	done
 	# a dwell, once over; a bounce window, once past
 	for f in "$SD"/d.*; do
+		[ -f "$f" ] || continue
+		read -r hu < "$f"; [ "$t" -ge "$hu" ] && rm -f "$f"
+	done
+	for f in "$SD"/ko.*; do
 		[ -f "$f" ] || continue
 		read -r hu < "$f"; [ "$t" -ge "$hu" ] && rm -f "$f"
 	done
@@ -811,21 +937,25 @@ cmd_once() {
 # `run` exits once its pid file (written by the service's start-stop-daemon
 # before it runs this) no longer names it (gt-be98-wifi-sched's rule)
 cmd_run() {
-	local p net st band ifn bssid rc
+	local p net st band ifn bssid rc mac
 	# a stop (the service's SIGTERM): the holds go with the daemon (the sleep
 	# runs in the background so that the trap runs at once)
 	trap 'settings; hold_release_all; exit 0' TERM INT
 	# a previous instance killed before it released its holds: the deny
-	# lists of the steer networks' 2.4 GHz BSSes are this daemon's alone
-	# (gt-be98-wifi-gen writes no deny_mac), so they start empty
+	# lists of the steer networks' BSSes hold this daemon's holds (2.4 GHz)
+	# and kicks (every band) and the network's blocked clients (deny_mac_file, block= of the
+	# list): every entry but a blocked client goes
 	settings; mkdir -p "$SD"; kv_bsses > "$SD/bsses"
 	while read -r net st band ifn bssid; do
-		[ "$st" = 1 ] && [ "$band" = 2g ] || continue
-		[ -n "$(hap "$ifn" DENY_ACL SHOW)" ] || continue
-		rc=$(hap "$ifn" DENY_ACL CLEAR | head -n1)
-		log "STEER-HOLD clear if=$ifn rc=${rc:-none}"
+		[ "$st" = 1 ] || continue
+		case $ifn in mld*_link*) continue ;; esac	# never one of ours there
+		for mac in $(hap "$ifn" DENY_ACL SHOW | awk '{ print tolower($1) }'); do
+			blocked "$ifn" "$mac" && continue
+			rc=$(hap "$ifn" DENY_ACL DEL_MAC "$mac" | head -n1)
+			log "STEER-HOLD clear if=$ifn sta=$mac rc=${rc:-none}"
+		done
 	done < "$SD/bsses"
-	rm -f "$SD"/a.*
+	rm -f "$SD"/a.* "$SD"/k.*
 	while :; do
 		p=$(cat "$MY_PID" 2>/dev/null)
 		[ "$p" = $$ ] || { log "pid file ${p:+names }${p:-gone}: exiting (pid $$)"; hold_release_all; return 0; }
@@ -835,8 +965,71 @@ cmd_run() {
 	done
 }
 
+# station $2's entry on BSS $1 (hostapd STA answers with its MAC first): the
+# smaller, the more likely it is there now: the seconds since its login, behind
+# every authorized one when it is not. No output, 1: no entry. (Not the idle
+# time: the driver does not fill it by default.)
+sta_rank() {
+	hap "$1" STA "$2" | awk -v m="$2" '
+		NR == 1 { if (tolower($0) != m) exit; ok = 1; t = 99999999 }
+		/^flags=/ && /\[AUTHORIZED\]/ { a = 1 }
+		/^connected_time=[0-9]+$/ { t = substr($0, 16) + 0 }
+		END { if (!ok) exit 1; printf "%d\n", t + (a ? 0 : 100000000) }'
+}
+
+# move MAC BAND (header): one BTM request now, to the network's BSS on BAND.
+# A private state dir: the daemon's own records are not touched.
+cmd_move() {
+	local mac band net st b ifn bssid from=- fnet tgt=- si why c rc o
+	mac=$(echo "${1:-}" | tr 'A-F' 'a-f') band=${2:-}
+	case "$mac" in [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) echo "ERR usage"; return 2 ;; esac
+	case "$band" in 2g|5gl|5gh|6g) ;; *) echo "ERR usage"; return 2 ;; esac
+	settings
+	SD=$(mktemp -d "${TMPDIR:-/tmp}/gt-be98-steer-move.XXXXXX") || { echo "ERR failed"; return 1; }
+	# shellcheck disable=SC2064 # SD now
+	trap "rm -rf '$SD'" EXIT
+	kv_bsses > "$SD/bsses"
+	# the BSS the station is on. A BSS it left can hold it a while longer
+	# (it roamed, a login failed): an authorized entry comes first, then
+	# the one it logged in to last
+	while read -r net st b ifn bssid; do
+		why=$(sta_rank "$ifn" "$mac") || continue
+		[ "$from" = - ] || [ "$why" -lt "$c" ] || continue
+		from=$ifn fnet=$net c=$why
+	done < "$SD/bsses"
+	if [ "$from" = - ]; then
+		# associated to a BSS of a network without kv (not in the kv list)?
+		why=not-associated
+		[ -f "$PLAN" ] && for ifn in $(awk '$1 == "bss" { print $3 }' "$PLAN"); do
+			[ "$(hap "$ifn" STA "$mac" | head -n1 | tr 'A-F' 'a-f')" = "$mac" ] && { why=no-kv; break; }
+		done
+		echo "ERR $why"; return 1
+	fi
+	c=$(awk -v n="$fnet" -v b="$band" '$1 == n && $3 == b { print $4; exit }' "$SD/bsses")
+	[ -n "$c" ] || { echo "ERR no-target"; return 1; }
+	# it is there; for a multi-link station every link of its own MLD
+	[ "$(ndev "$c")" = "$(ndev "$from")" ] && { echo "ERR same-band"; return 1; }
+	bssid=$(awk -v i="$c" '$4 == i { print $5; exit }' "$SD/bsses")
+	si=$(sta_info "$from" "$mac")
+	[ "${si%% *}" = 1 ] || { log "STEER kind=manual if=$from sta=$mac band=$band target=- rc=no-btm"; echo "ERR no-btm"; return 1; }
+	o=$(own_entry "$c" "$bssid")
+	[ -n "$o" ] || { echo "ERR no-nr"; return 1; }
+	echo "$o" > "$SD/own.$c"
+	bss_akm "$c" > "$SD/akm.$c"
+	# shellcheck disable=SC2086 # sta_info's words
+	why=$(cand_why "$c" $si "$band")
+	[ -z "$why" ] || { log "STEER kind=manual if=$from sta=$mac band=$band target=- rc=$why"; echo "ERR $why"; return 1; }
+	tgt=$(candidate "$c" 255) || { echo "ERR no-nr"; return 1; }
+	rc=$(hap "$from" BSS_TM_REQ "$mac" pref=1 abridged=1 valid_int=255 "neighbor=$tgt" | head -n1)
+	log "STEER kind=manual if=$from sta=$mac band=$band target=${tgt%%,*} rc=${rc:-none}"
+	[ "$rc" = OK ] || { echo "ERR failed"; return 1; }
+	echo "OK ${tgt%%,*}"
+}
+
 case "${1:-}" in
 once) cmd_once ;;
+move) shift; cmd_move "$@" ;;
 sync) settings; nbr_sync ;;
 run) cmd_run ;;
 *) sed -n '/^#   gt-be98-wifi-steer once/,/^#   *plan has a kv network/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

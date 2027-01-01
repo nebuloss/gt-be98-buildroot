@@ -36,11 +36,11 @@ nand_mtd() {	# the mtd number of the partition labelled $1
 AW=/sys/module/brcmnand/parameters/allow_write
 UF=/sys/module/ubi/parameters/fence
 FD=/sys/kernel/debug/ubi/ubi0/fence
-ST=/run/gt-be98-jffs.status
+ST=${GT_BE98_JFFS_ST:-/run/gt-be98-jffs.status}	# mode= since= info= state= (STATE_READ below)
 NC_PID=/run/gt-be98-jffs.nandcheck.pid
 
 status_set() {	# mode, text
-	printf 'mode=%s\nsince=%s\ninfo=%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" > $ST
+	printf 'mode=%s\nsince=%s\ninfo=%s\nstate=%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "${STATE_READ:-none}" > $ST
 }
 
 # a read-write setup that was asked for and failed: as loud as possible
@@ -170,45 +170,102 @@ remount_rw() {
 	eend $? || { lock_down; return 1; }
 }
 
+ROOT=${GT_BE98_ROOT:-}	# the tests' tree; empty on the box
+
 allowed() {	# copy the allowed paths of tree $1 over /
 	local src=$1 p
 	for p in $ALLOW_PATHS; do
-		[ -e "$src/$p" ] || continue
-		mkdir -p "/$(dirname "$p")"
-		cp -a "$src/$p" "/$(dirname "$p")/" && einfo "  restored /$p"
+		[ -e "$src/$p" ] || [ -L "$src/$p" ] || continue
+		mkdir -p "$ROOT/$(dirname "$p")"
+		cp -a "$src/$p" "$ROOT/$(dirname "$p")/" && einfo "  restored /$p"
 	done
 }
 
-apply_state() {
-	local d=/jffs/$STATE_DIR t want got
-	[ -d "$d" ] || { einfo "no /jffs/$STATE_DIR: image defaults"; return 0; }
-	if [ -f "$d/state.tgz" ]; then
-		if [ -f "$d/state.tgz.sha256" ]; then
-			want=$(cut -d' ' -f1 "$d/state.tgz.sha256")
-			got=$(sha256sum "$d/state.tgz" | cut -d' ' -f1)
-			[ "$want" = "$got" ] || { eerror "state.tgz sha256 mismatch: not applied"; want=; }
+# The SSH keys in /etc/ssh/authorized_keys belong to the image, the user's are in
+# /root/.ssh. Older images kept the image's file too, and its copy replaced the
+# next image's at every start: a key taken out of an image let its owner in for
+# ever, a new one did not work. Such a copy ($1: the saved tree) is no longer
+# applied. A key in it that neither this image nor the user has goes to
+# /root/.ssh/authorized_keys.withdrawn, which sshd does not read and the web UI
+# shows; if the router would be left without any key, to the user's own list.
+# Said in the log with its fingerprint either way.
+key_blobs() { sed 's/^[[:space:]]*#.*//' "$@" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/ && $(i + 1) ~ /^AAAA/) { print $(i + 1); break } }'; }
+image_keys() {
+	local old=$1/etc/ssh/authorized_keys/root dir=$ROOT/root/.ssh have f l k to=authorized_keys.withdrawn
+	[ -f "$old" ] || return 0
+	have=$(key_blobs "$ROOT/etc/ssh/authorized_keys/root" "$ROOT/etc/webui/ssh/authorized_keys" "$dir/authorized_keys")
+	[ -n "$have" ] || to=authorized_keys
+	while IFS= read -r l || [ -n "$l" ]; do
+		k=$(echo "$l" | key_blobs -)
+		[ -n "$k" ] || continue
+		{ echo "$have"; key_blobs "$dir/authorized_keys.withdrawn"; } | grep -qxF "$k" && continue
+		mkdir -p "$dir"
+		# a file without a last newline: the key must not join its last line
+		[ ! -s "$dir/$to" ] || [ -z "$(tail -c1 "$dir/$to")" ] || echo >> "$dir/$to"
+		printf '%s\n' "$l" >> "$dir/$to"
+		chmod 0600 "$dir/$to"
+		have="$have
+$k"
+		f=$(printf '%s\n' "$l" | ssh-keygen -lf - 2>/dev/null) || f="$(echo "$l" | sed 's/AAAA[^ ]*\(.\{12\}\)/...\1/')"
+		if [ $to = authorized_keys ]; then
+			ewarn "SSH key $f: of an older image, kept as yours: this image has none"
+			logger -p daemon.warn -t gt-be98-jffs "SSH key $f came with an older image and is in none of this image's: the router would have no key at all, so it is kept as one of yours (/root/.ssh/authorized_keys)"
 		else
-			want=nocheck
+			ewarn "SSH key $f: of an older image, no longer accepted"
+			logger -p daemon.warn -t gt-be98-jffs "SSH key $f came with an older image, this image does not have it: no longer accepted, kept in /root/.ssh/authorized_keys.withdrawn"
 		fi
-		if [ -n "$want" ]; then
-			t=$(mktemp -d)
-			if tar -xzf "$d/state.tgz" -C "$t" 2>/dev/null; then
-				einfo "Applying /jffs/$STATE_DIR/state.tgz"
-				allowed "$t"
-			else
-				eerror "state.tgz unreadable: not applied"
-			fi
-			rm -rf "$t"
+	done < "$old"
+}
+
+# STATE_READ (the status file's state=, the web UI tells): ok, none (nothing
+# was saved yet), prev (the last save was damaged: the one before it), lost
+STATE_READ=none
+
+apply_archive() {	# $1: only an archive that unpacks to its end is applied
+	local t rc=1
+	t=$(mktemp -d)
+	if tar -xzf "$1" -C "$t" 2>/dev/null; then
+		einfo "Applying $1"
+		allowed "$t"
+		image_keys "$t"
+		rc=0
+	fi
+	rm -rf "$t"
+	return $rc
+}
+
+apply_state() {
+	local d=${GT_BE98_JFFS:-/jffs}/$STATE_DIR
+	[ -d "$d" ] || { einfo "no $d: image defaults"; return 0; }
+	if [ -f "$d/state.tgz" ] || [ -f "$d/state.tgz.prev" ]; then
+		# a sum that differs is no reason to drop the archive: it is written
+		# after it, so a power cut in between leaves the old sum (an archive
+		# that is damaged does not unpack: gzip has its own checksum)
+		if apply_archive "$d/state.tgz"; then
+			STATE_READ=ok
+			[ ! -f "$d/state.tgz.sha256" ] ||
+				[ "$(cut -d' ' -f1 "$d/state.tgz.sha256")" = "$(sha256sum "$d/state.tgz" | cut -d' ' -f1)" ] ||
+				ewarn "state.tgz is whole but its sha256 is another one's (a power cut during the save?): applied"
+		elif apply_archive "$d/state.tgz.prev"; then
+			STATE_READ=prev
+			eerror "state.tgz unreadable: the save before it applied (state.tgz.prev)"
+			logger -p daemon.crit -t gt-be98-jffs "the last saved settings are damaged: the ones of the save before it are used"
+		else
+			STATE_READ=lost
+			eerror "state.tgz unreadable, no readable state.tgz.prev: image defaults"
+			logger -p daemon.crit -t gt-be98-jffs "the saved settings are damaged: image defaults"
 		fi
 	fi
 	if [ -d "$d/overlay" ]; then
-		einfo "Applying /jffs/$STATE_DIR/overlay"
+		einfo "Applying $d/overlay"
 		allowed "$d/overlay"
+		image_keys "$d/overlay"
 	fi
 	# keep secrets private whatever the source
-	chmod 0600 /etc/ssh/ssh_host_*_key /etc/webui/auth.conf /etc/webui/webui.db 2>/dev/null
-	chmod 0700 /etc/webui /root/.ssh 2>/dev/null
-	logger -t gt-be98-jffs "state from /jffs/$STATE_DIR applied"
+	chmod 0600 "$ROOT"/etc/ssh/ssh_host_*_key "$ROOT/etc/webui/auth.conf" "$ROOT/etc/webui/webui.db" 2>/dev/null
+	chmod 0700 "$ROOT/etc/webui" "$ROOT/root/.ssh" 2>/dev/null
+	logger -t gt-be98-jffs "state from $d applied ($STATE_READ)"
+	[ ! -f "$ST" ] || sed -i "s/^state=.*/state=$STATE_READ/" "$ST"
 }
 
 cleanup() {	# CLEANUP_PATHS (relative to /jffs), once read-write

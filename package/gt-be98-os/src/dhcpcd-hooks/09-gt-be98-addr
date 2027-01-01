@@ -1,0 +1,11 @@
+# dhcpcd hook (sourced): the management filter of the box's own addresses
+# (gt-be98-addr) names the address of an admin or SSH service. On the untagged
+# trunk that is dhcpcd's lease: rebuild the filter when it comes, changes or
+# goes, else a lease later than the service's start leaves the admin page and
+# SSH closed. No test of the tool's state here: `refresh` waits for an apply
+# that is running and does nothing without a list.
+case "$reason" in BOUND|RENEW|REBIND|REBOOT|STATIC|EXPIRE|RELEASE|NAK|STOP|STOPPED|NOCARRIER) ;; *) return 0 2>/dev/null || exit 0 ;; esac
+if [ "$interface" = rnr0 ] && { [ "$reason" != RENEW ] || [ "${new_ip_address:-}" != "${old_ip_address:-}" ]; } &&
+	{ [ -s "${GT_BE98_ADDRESSES:-/etc/gt-be98-addresses.conf}" ] || [ -s "${GT_BE98_SERVICES:-/etc/gt-be98-services.conf}" ]; }; then
+	"${GT_BE98_ADDR:-/usr/sbin/gt-be98-addr}" refresh >/dev/null 2>&1 &
+fi

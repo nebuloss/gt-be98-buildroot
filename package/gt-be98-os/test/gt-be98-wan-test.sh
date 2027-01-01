@@ -858,4 +858,23 @@ check "  control: a non-PPPoE WAN prints no ppp_* line" 0 "$(wan status | grep -
 
 echo "gt-be98-wan-test ($SH): $((n - fail))/$n ok"
 [ $fail -eq 0 ] && echo "all passed"
+# the web UI's page reads run check and status several times each: neither starts a process for a
+# key of the file (12-31: five for each of 16 keys, two or three times over, made a page read take 2 s)
+mkdir -p "$T/count"
+for t in sed awk grep tail head cat cut tr sort; do printf '#!/bin/sh\necho %s >> "$FAKE/procs"\nexec %s "$@"\n' "$t" "$(command -v "$t")" > "$T/count/$t"; done
+printf '#!/bin/sh\nexit 0\n' > "$T/count/ip"
+chmod +x "$T/count/"*
+procs() { : > "$FAKE/procs"; PATH="$T/count:$PATH" "$@" > /dev/null 2>&1; tr '\n' ' ' < "$FAKE/procs"; }
+reset; cfg 'WAN_PROTO="dhcp"' 'WAN_PORT="rnr0"' 'WAN_IPV6="1"' 'WAN_PD_LANS="br-lan"'; mkdir -p "$T/etc"; cp "$T/c.conf" "$T/etc/wan.conf"
+check "check: no sed, awk, cat or tail" "" "$(procs wan check)"
+check "status: none either" "" "$(procs wan status)"
+check "pd6, ifname: one (the time, only with a prefix)" "" "$(procs wan pd6)$(procs wan ifname)"
+# the reader of the file: what a value may hold, and which line counts
+cfg '# WAN_PORT=rnr1' 'WAN_PROTO=static' ' 	WAN_PROTO = static' 'XWAN_PORT=rnr3' 'WAN_PORT=rnr1' "WAN_PORT='rnr2'	 " 'WAN_PROTO="pppoe"' 'PPPOE_USER="$HOME`id`$(id)=a #1"' "PPPOE_AC=it's"
+check "the last line of a key counts, blanks and quotes around it go" "WAN_PROTO=pppoe WAN_PORT=rnr2" "$(wan check "$T/c.conf" | grep '^WAN_PROTO\|^WAN_PORT' | tr '\n' ' ' | sed 's/ $//')"
+check "a value is never expanded" 'PPPOE_USER="$HOME`id`$(id)=a #1" PPPOE_AC="it'"'"'s"' "$(wan check "$T/c.conf" | grep '^PPPOE_USER\|^PPPOE_AC' | tr '\n' ' ' | sed 's/ $//')"
+printf 'WAN_PROTO=dhcp\r\nWAN_PORT="rnr3"\r\nWAN_VLAN=6' > "$T/c.conf"
+check "a file from another system, no newline at its end" "WAN_PORT=rnr3 WAN_VLAN=6" "$(wan check "$T/c.conf" | grep '^WAN_PORT\|^WAN_VLAN' | tr '\n' ' ' | sed 's/ $//')"
+reset
+
 [ $fail -eq 0 ]

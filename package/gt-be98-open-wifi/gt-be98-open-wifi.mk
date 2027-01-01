@@ -123,7 +123,77 @@
 #  LOW on arm when the signal is already under the threshold; the firmware reports band changes only)
 # om-be86u-int-2026-12-22: RC17.5 42dbca66 + the RT-BE86U line 5b979995 merged (driver/ without conflict)
 # ow-be86u-int7-2026-12-29 (86int7): d01dc0b8 + STA-SCAN-1CH (one-channel scan for a station, as in imgint22l); needs wpa_supplicant 0001
-GT_BE98_OPEN_WIFI_VERSION = 8620422c5a3c7d3345efbf4f867deb12151fadbf
+# br-mlo-legacy-fix 2026-12-22 084d09be (42dbca66 RC17.5 + MLO-LEGACY-AUTH: a non-ML auth on an AAP link is answered on that link)
+# br-mlo-legacy-fix 2026-12-22 65e6427a (+ MLO-LEGACY-AUTH-2: an AAP-raised auth without event 91 stays on its link)
+# br-feat-mlo 2026-12-23 03fe6269 (+ MLO-FIRST-ASSOC-KICK: event 91 pairs with its event 3 by station and raising link, a station
+#  record that is neither authenticated nor associated moves nothing; + MLO-AAP-OWN-ML: three witness lines, no route changed)
+# ow-int22f-2026-12-23 e9cdee5f (integration for imgint22f): 03fe6269 + client steering on an AP MLD with its review fixes
+#  (73946bdb) + the channel-width fixes up to 2866c377 (bw_cap band number, refused start, narrowed and punctured switch)
+# ow-int22f-2026-12-23 d7ab5508 (imgint22f): e9cdee5f + STA-M2-FLUSH (a station's first message 2 of the 4-way is sent when its TX ring opens)
+# ow-int22g-2026-12-23 b32311e0 (the image after imgint22f): d7ab5508 + four merges: the stale-record sweep on an AP MLD
+#  with its review fixes (b0d7a2a9), the rest of the channel-width lane (5e5d5706), the QoS lane (4636d1b2) and the client
+#  lane's driver part (bf97797b). Three module flavours build with the base's 8 warnings. Not run on a router.
+# ow-int22h-2026-12-23 3de9e918 (imgint22h): b32311e0 + six merges: flow-ring answers matched to their request and an
+#  unanswered ring kept (93caa0e9), the channel lane (51b0c0e1), the firmware's real answer for a station without a record
+#  (7c465e3d), a client link that takes unencrypted key-exchange frames only and then encrypted frames only (dbcc1f83), and
+#  a test-stub fix (c62e3756). The MLO and single-radio flavours build with the base's 8 warnings. Not run on a router.
+#  Sixth merge (7159c322): a shipped client join names its channel on 6 GHz only, as before the client lane; the named
+#  5 GHz join stays in the bench build until it has a passed box run (every join to an access point on a radar channel
+#  was followed by a firmware halt, with the unnamed join too: cause open).
+# ow-int22i-cand-2026-12-23 fac8b9f1 (imgint22i): 3de9e918 + four merges: TWT and spatial reuse, with posted frames freed
+#  by their completion or with their ring (3200328e); additional networks and the multi-link network attached to the
+#  hardware offload (a90ae1d5), with that lane's isolation rule (11e27cff); and the reply take-over fix with the retry
+#  limit after a firmware halt (43983964): the host no longer takes over a control reply unless a bench switch asks for
+#  it, and after two halts within 25 s of a client join on one channel and radio, client joins there are refused until
+#  the module is loaded again. The MLO, single-radio and bench flavours build. Not run on a router.
+# 2026-12-28 8f727207 (imgint22j): one-channel scan for a station's request, the router as a client starts to rejoin
+#  after 0.16 s instead of 3.26 s; on top of fac8b9f1 (imgint22i)
+# 2026-12-29 0dbc8afd (imgint22n) = 8f727207 + what the static checkers found: update_ft_ies had no guard on the shared
+#  wiphy (9034e7c1), LED, airtime and thermal code took a lock before its init when stopped early (48e5116f), 2.5 KB of
+#  stack in one frame of the post-up probe (d3126a61); the rest is tools and tests. Not run on a router.
+# 2026-12-29 80f4c105 (ow-rvfix-2026-12-29, imgint22n) = 0dbc8afd + the review fixes: a client reaches no network of the
+#  radio but its own (a0493e08), the broadcast ring of a link waits for the link's BSS (8072eed5), a secured network whose
+#  security the firmware refused does not start (8814cf60), a station dump of a multi-link network loses no memory
+#  (56dc209b), the station table is keyed by network and MAC (3fc7dbf4), no WLC_DOWN to a radio whose group the firmware
+#  holds active (3213d02b), an MLO member that leaves a ring delete unanswered is taken down as a dead one (6ed9d6a1), a
+#  link that leaves is not counted among the links the MLD waits for (80f4c105); their tests.
+# 2026-12-30 6bbfac44 (ow-img22o-2026-12-30, imgint22o) = 80f4c105 + the Wi-Fi half of "full" (fc_wlan=2: the Runner writes
+#  the TX flow rings, driver/bca_dor.c, built in by BCA_DOR=y, see below) + e2e448d2 (a time limit for every TX ring, the
+#  association link of a two-link client, the module root says whether the module exits). Speaks interface number 9 with
+#  the Runner driver (80f4c105: 5): only together with open-ethernet ae89e21.
+#  On top of c27e5885: a multi-link link that stops (switched off, radar) with a client without multi-link on a member
+#  radio no longer kills the 6 GHz firmware (87a23cfb: the group cycle at once, no countdown); a two-link client that
+#  leaves within 1 s of its join is taken out (f3e549d9).
+# 2026-12-30 f62d48ec (ow-next22p2-2026-12-30, imgint22p) = 6bbfac44 + with "full" the frames of a slow station go through our
+#  own queue (faceee82, 40747091); a two-link login on the second link is announced with both its links (c224833e, 8320d942),
+#  a management frame goes to the link the client is awake on (c901b9fd), a leave the anchor radio reports is the whole
+#  station (6d83a347); a kick carries a packet number a multi-link station accepts (bd98880b). Interface number 9, as before.
+#  Its child fd0c63a2 (600 ms of wait before the group goes down) is left out: not needed (qwf135).
+# 2026-12-31 039ff0af (ow-wdsring-order-2026-12-30, imgint22p) = f62d48ec + the rings of a 4-address station (a repeater) are
+#  deleted before its WDS interface is taken away: sending such a station away no longer restarts the radio (d8006b69; run on
+#  the router as a module: old order 2 restarts in 2 kicks, new order 0 in 20). Interface number 9, as before.
+# 2026-12-31 461ce2e3 (ow-22q-wds-2026-12-31, not in an image) = 039ff0af + a control request the firmware may still read keeps its
+#  buffer (5aa3c8a7), a radio that dies while its interface is down is brought back (740edc41), a station's rings stop and wake
+#  on the queue its frames wait in (0d8dd7a8), the multi-link block has a device of its own (a7c75e72, 15a832d4), a reused
+#  network slot starts from what the firmware holds (695ed887), small ones (786582f7, 7c8db9b8, a49544f5) + the link to a mesh
+#  leaf gets a ring of the Runner (389ffe15). Interface number 10: only together with open-ethernet 713abe4.
+# 2026-12-31 27e923d5 (ow-txpower-vif-2026-12-31, imgint22q, never flashed) = 461ce2e3 + a transmit power order reaches the radio it names; until
+#  now every one changed 5 GHz low, the per-band power of the web UI too. Run on the router as a module. Number 10, as 461ce2e3.
+# 2026-12-31 f8d7c3f6 (ow-22q-bcast-2026-12-31, imgint22q2) = 27e923d5 + broadcast and multicast of a radio's first network are sent
+#  again: since 3fc7dbf4 (imgint22n, 22o, 22p) every such frame was dropped. Number 10, as 27e923d5.
+# 2026-12-31 27205319 (ow-23k-2026-12-31, imgint23k on Linux 7.3) = f8d7c3f6 + the multi-link wrappers of the 7.3 interface (aa273cc2):
+#  without them a multi-link network answers no SAE frame on 7.3. The code for 7.2 is the same byte for byte. Number 10.
+# 2026-12-31 eb60f3ba (ow-feat-2026-12-31, imgint24f, the features) = 27205319 + 802.11r and its key suites, tagged and PPPoE
+#  traffic through the chip, the multi-link block's owner, a puncturing bitmap set without a channel switch, flow queues per
+#  connection (off until `iw phy X set txq limit 8192`), clients on open networks, the group key counter. Number 10.
+# 2027-01-01 eedfb720 (ow-24g-r2-2027-01-01, imgint24g) = eb60f3ba + the broadcasts of each radio's first network, a client that
+#  leaves, 802.11r beside a multi-link network (key-holder names kept), a link added to a running multi-link network starts at
+#  once. Without 790824f7 (several passwords: its devices still heard the main network's broadcasts). Number 10.
+# 2027-01-01 d4ed347e (ow-24i-2027-01-01, imgint24i) = eedfb720 + the Wi-Fi client joins an Enhanced Open (OWE) network, a colliding
+#  BSS colour is reported while there is a colour (off by default), and one WPA2 name with several passwords, each on its own VLAN. Number 10.
+# 2027-01-01 62d68b10 (ow-24h-2027-01-01, 86int8): eedfb720 + the RT-BE86U line merged (one driver for both boards, a client's join
+#  names its channel) + the 160 MHz link to a mesh leaf with its power limit. Without several passwords (d4ed347e). Number 10.
+GT_BE98_OPEN_WIFI_VERSION = 62d68b107fecbbeb027a458cbb8e973a19609dce
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
@@ -131,6 +201,11 @@ GT_BE98_OPEN_WIFI_MODULE_SUBDIRS = driver
 
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_WIFI_BENCH),y)
 GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS = BCA_BENCH_CFLAGS=-DBCA_BENCH_PARAMS
+endif
+# the Wi-Fi half of "full" (fc_wlan=2 of the Runner driver), in the single-radio
+# build too: one option for both drivers, package/gt-be98-open-ethernet/Config.in
+ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL),y)
+GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS += BCA_DOR=y
 endif
 # the MLO build (driver/Makefile `mlo`): one multi-radio wiphy, the MLO group on, the shipped parameter set
 # the single-radio build's options (no BCA_MLO_CFLAGS), taken before the MLO flag is added

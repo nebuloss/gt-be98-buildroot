@@ -1,0 +1,145 @@
+#!/bin/sh
+# shellcheck shell=busybox
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-wifi-dpp: a device (printer, plug, camera) joins a network by ITS OWN Wi-Fi Easy Connect QR code.
+#
+#   gt-be98-wifi-dpp add ID [URI]   network ID (dpp=1, /usr/sbin/gt-be98-wifi-gen) takes the device whose code reads
+#                                   URI ("DPP:...;;"; from stdin when left out: the web UI). Prints "OK waiting" (the
+#                                   device gets the network's credentials when it announces itself) or "OK asking" (it
+#                                   listens on a channel of ours: asked at once too), or "ERR <reason>" and exits 1:
+#                                   uri, network (no dpp=1 network ID runs), off (no configurator), refused (hostapd)
+#   gt-be98-wifi-dpp new ID         a new code for network ID: whoever saw the old one can no longer join with it. The new one
+#                                   is in force and in /run/gt-be98-wifi/dpp/ID.uri when it prints "OK"; no BSS restarts, the
+#                                   devices added stay. Else "ERR network", "ERR off" or "ERR refused" (hostapd, the key
+#                                   could not be kept, the service busy): then the old code stays. Saved to the flash at once
+#   gt-be98-wifi-dpp list           "<network> <hostapd's number> <end of its key>" of each device added
+#
+# The other direction, a phone that scans the ROUTER's code, needs no command: gt-be98-wifi dpp_apply.
+# hostapd keeps the codes of the whole process in one table, and the announcement of a device (Presence Announcement,
+# a broadcast) reaches every BSS: the first one that hears it answers. So the credentials of network ID are bound to the
+# device's code (DPP_BOOTSTRAP_SET), and it gets those from whichever BSS answers. A device added again (the same key)
+# replaces the earlier entry: one device, one network. An apply of the service (gt-be98-wifi start, reload) forgets all.
+# The driver sends on the channel of the BSS only, so a device that merely listens is reached on our channels alone.
+STATE=${GT_BE98_RUN:-/run}/gt-be98-wifi
+CTRL=${HOSTAPD_CTRL:-${GT_BE98_RUN:-/run}/hostapd}
+DEV=$STATE/dpp/devices
+KEYS=${GT_BE98_DPP_DIR:-/etc/hostapd/dpp}
+LOCK=${GT_BE98_WIFI_LOCK:-$STATE.lock}
+die() { echo "ERR $1"; exit 1; }
+# the service's lock (gt-be98-wifi svc_lock): an apply clears hostapd's codes and makes them again
+lock() {
+	local n=0 o
+	while ! mkdir "$LOCK" 2>/dev/null; do
+		o=$(cat "$LOCK/pid" 2>/dev/null)
+		if [ -n "$o" ] && ! kill -0 "$o" 2>/dev/null; then rm -rf "$LOCK"; continue; fi
+		n=$((n + 1))
+		[ $n -le "${LOCK_WAIT:-30}" ] || die refused
+		sleep 1
+	done
+	echo $$ > "$LOCK/pid"
+	trap unlock EXIT
+}
+unlock() { [ "$(cat "$LOCK/pid" 2>/dev/null)" != $$ ] || rm -rf "$LOCK"; }
+# hostapd control command $2.. on BSS $1: its last line
+cmd() {
+	local i=$1
+	shift
+	hostapd_cli -p "$CTRL" -i "$i" raw "$*" 2>&1 | tail -n1
+}
+# "<band 2|5|6>/<channel>" of BSS $1
+chan() {
+	hostapd_cli -p "$CTRL" -i "$1" status 2>/dev/null | sed -n 's/^freq=\([0-9]*\)$/\1/p' | head -n1 |
+		awk '$1 >= 2412 && $1 <= 2472 { print "2/" ($1 - 2407) / 5 } $1 >= 5180 && $1 < 5950 { print "5/" ($1 - 5000) / 5 } $1 >= 5955 { print "6/" ($1 - 5950) / 5 }'
+}
+# the channels a device listens on, from its code's C: list; without one the standard's own (6, 44, 149)
+listens() {
+	case ";${1#DPP:}" in
+	*";C:"*) echo "$1" | sed 's/^DPP:/;/; s/.*;C:\([^;]*\);.*/\1/' | tr ',' '\n' |
+		awk -F/ 'NF == 1 { $2 = $1; $1 = c } { c = $1 } $1 >= 81 && $1 <= 84 { print "2/" $2 } $1 >= 115 && $1 <= 130 { print "5/" $2 } $1 >= 131 && $1 <= 137 { print "6/" $2 }' ;;
+	*) printf '2/6\n5/44\n5/149\n' ;;
+	esac
+}
+add() {
+	local id=$1 uri=${2:-} line ifn conf ssid cred cid key old n i c r=waiting
+	[ -n "$uri" ] || read -r uri
+	# printable, one line, a public key: hostapd reads the rest and refuses what it does not like
+	[ ${#uri} -le 1000 ] && printf '%s\n' "$uri" | grep -qE '^DPP:([ -:<-~]*;)*K:[A-Za-z0-9+/]+=*;([ -:<-~]*;)*;$' || die uri
+	case $id in ''|*[!0-9]*) die network ;; esac
+	lock
+	line=$(awk -v i="$id" '$1 == "dpp" && $3 == i { print $2, $4, $5, $6; exit }' "$STATE/gen/plan" 2>/dev/null)
+	[ -n "$line" ] || die network
+	cid=$(cat "$STATE/dpp.on" 2>/dev/null)
+	case $cid in ''|*[!0-9]*) die off ;; esac
+	read -r ifn conf ssid cred <<-X
+		$line
+	X
+	key=$(echo "$uri" | sed 's/^DPP:/;/; s/.*;K:\([^;]*\);.*/\1/')
+	mkdir -p "$STATE/dpp"; touch "$DEV"
+	for old in $(awk -v k="$key" '$3 == k { print $2 }' "$DEV"); do cmd "$ifn" "DPP_BOOTSTRAP_REMOVE $old" > /dev/null; done
+	awk -v k="$key" '$3 != k' "$DEV" > "$DEV.new" && mv -f "$DEV.new" "$DEV"
+	n=$(cmd "$ifn" "DPP_QR_CODE $uri")
+	case $n in ''|*[!0-9]*) die refused ;; esac
+	if [ "$(cmd "$ifn" "DPP_BOOTSTRAP_SET $n  conf=sta-$conf ssid=$ssid $cred configurator=$cid")" != OK ]; then
+		cmd "$ifn" "DPP_BOOTSTRAP_REMOVE $n" > /dev/null	# never leave a code without its network: any BSS would answer with its own
+		die refused
+	fi
+	echo "$id $n $key" >> "$DEV"
+	for i in $(awk -v i="$id" '$1 == "dpp" && $3 == i { print $2 }' "$STATE/gen/plan"); do
+		c=$(chan "$i")
+		[ -n "$c" ] && listens "$uri" | grep -qx "$c" || continue
+		[ "$(cmd "$i" "DPP_AUTH_INIT peer=$n role=configurator")" = OK ] && { r=asking; break; }
+	done
+	logger -t gt-be98-wifi "dpp: a device's code was added to network $id ($r)" 2>/dev/null
+	echo "OK $r"
+}
+# "OK" only when hostapd has the new code and has ended the old one; else nothing changed
+new() {
+	local id=$1 line ifn conf ssid cred cid u old n k c m uri
+	case $id in ''|*[!0-9]*) die network ;; esac
+	lock
+	u=$STATE/dpp/$id.uri
+	line=$(awk -v i="$id" '$1 == "dpp" && $3 == i && $8 == 1 { print $2, $4, $5, $6; exit }' "$STATE/gen/plan" 2>/dev/null)
+	[ -n "$line" ] || die network
+	cid=$(cat "$STATE/dpp.on" 2>/dev/null)
+	case $cid in ''|*[!0-9]*) die off ;; esac
+	read -r ifn conf ssid cred <<-X
+		$line
+	X
+	old=$(cat "$STATE/dpp/$id.bid" 2>/dev/null)
+	case $old in ''|*[!0-9]*) die refused ;; esac	# the code in force is not known: it could not be ended
+	c=$(sed -n 's/^DPP:/;/; s/.*;C:\([^;]*\);.*/\1/p' "$u" 2>/dev/null)
+	m=$(cat "${GT_BE98_SYSNET:-/sys/class/net}/$ifn/address" 2>/dev/null)
+	n=$(cmd "$ifn" DPP_CONFIGURATOR_ADD)
+	case $n in ''|*[!0-9]*) die refused ;; esac
+	k=$(cmd "$ifn" "DPP_CONFIGURATOR_GET_KEY $n")
+	cmd "$ifn" "DPP_CONFIGURATOR_REMOVE $n" > /dev/null
+	echo "$k" | grep -qxE '[0-9a-f]{64,512}' || die refused
+	n=$(cmd "$ifn" "DPP_BOOTSTRAP_GEN type=qrcode${m:+ mac=$m}${c:+ chan=$c} key=$k")
+	case $n in ''|*[!0-9]*) die refused ;; esac
+	uri=$(cmd "$ifn" "DPP_BOOTSTRAP_GET_URI $n")
+	if [ "$(cmd "$ifn" "DPP_BOOTSTRAP_SET $n  conf=sta-$conf ssid=$ssid $cred configurator=$cid")" != OK ] || [ "${uri#DPP:}" = "$uri" ] ||
+		! (umask 077; mkdir -p "$KEYS" && echo "$k" > "$KEYS/net-$id.new" &&
+			echo "$k $ssid $cred" | sha256sum | cut -d' ' -f1 > "$KEYS/net-$id.of.new") 2>/dev/null ||
+		[ "$(cmd "$ifn" "DPP_BOOTSTRAP_REMOVE $old")" != OK ]; then	# the old code would still work
+		cmd "$ifn" "DPP_BOOTSTRAP_REMOVE $n" > /dev/null
+		rm -f "$KEYS/net-$id.new" "$KEYS/net-$id.of.new"
+		die refused
+	fi
+	# (a cut between the two: the record does not fit the key, the next apply makes another one)
+	mv -f "$KEYS/net-$id.of.new" "$KEYS/net-$id.of"; mv -f "$KEYS/net-$id.new" "$KEYS/net-$id.key"
+	echo "$n" > "$STATE/dpp/$id.bid"
+	echo "$uri" > "$u.new" && mv -f "$u.new" "$u"
+	echo "$ifn" > "$STATE/dpp/$id.bss"
+	logger -t gt-be98-wifi "dpp: network $id has a new code" 2>/dev/null
+	unlock
+	# to the flash now: a power cut before a later save would bring the old code back
+	gt-be98-save --local --if-changed > /dev/null 2>&1 ||
+		logger -t gt-be98-wifi "dpp: network $id: the new code is not on the flash yet: a power cut brings the old one back" 2>/dev/null
+	echo OK
+}
+case ${1:-} in
+new) [ $# = 2 ] || exit 2; new "$2" ;;
+add) [ $# = 2 ] || [ $# = 3 ] || exit 2; add "$2" "${3:-}" ;;
+list) [ ! -f "$DEV" ] || awk '{ print $1, $2, substr($3, length($3) - 15) }' "$DEV" ;;
+*) sed -n '/^#   gt-be98-wifi-dpp add/,/^#   gt-be98-wifi-dpp list/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

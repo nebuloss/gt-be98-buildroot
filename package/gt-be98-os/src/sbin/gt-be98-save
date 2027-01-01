@@ -8,70 +8,118 @@
 #                         the default: write /jffs/mainline-os/state.tgz
 #                         directly, through the UBI write fence; the previous
 #                         one is kept .prev; also run by gt-be98-jffs on stop)
-#   gt-be98-save --digest   content digest of AUTOSAVE_WATCH (for gt-be98-autosave)
-#   gt-be98-save --local --if-changed                 (gt-be98-autosave: only when a
-#                         file under AUTOSAVE_WATCH changed since the last save)
+#   gt-be98-save --digest   content digest of the watched paths (gt-be98-autosave)
+#   gt-be98-save --local --if-changed                 (gt-be98-autosave, the web UI:
+#                         only when a watched path changed since the last save)
+#
+# Watched: ALLOW_PATHS without AUTOSAVE_SKIP. A power cut at any moment of
+# --local leaves a whole archive under state.tgz or state.tgz.prev: the data is
+# on the flash before the new archive takes the name, and .prev only ever gets
+# an archive that reads back (gt-be98-jffs tries them in that order).
 #
 # The archive holds exactly the paths gt-be98-jffs restores (ALLOW_PATHS of
 # /etc/conf.d/gt-be98-jffs): the web UI state (/etc/webui: webui.db,
 # platform.conf, auth.conf, ssh/), the Runner port MAC overrides
-# (/etc/conf.d/gt-be98-macaddr), the Wi-Fi AP + router mode files
+# (/etc/conf.d/gt-be98-macaddr), the Wi-Fi acceleration choice
+# (/etc/conf.d/gt-be98-wifi-accel), the Wi-Fi AP + router mode files
 # (/etc/hostapd, /etc/conf.d/gt-be98-wifi-ap, /etc/gt-be98-router, and whether
-# gt-be98-wifi / gt-be98-router are in the default runlevel), the SSH host keys, authorized_keys,
+# gt-be98-wifi / gt-be98-router are in the default runlevel), the SSH host keys, the user's
+# SSH keys (/root/.ssh; the image's own in /etc/ssh/authorized_keys are not kept),
 # dhcpcd and chrony state. Without --local nothing is written to the NAND:
 # the archive is stored in /jffs/mainline-os/ on the next STOCK boot
 # (board/gt-be98-mainline/NAND.md, stock-apply-state.sh).
 set -eu
-ALLOW_PATHS=
-. /etc/conf.d/gt-be98-jffs
-AUTOSAVE_WATCH=${AUTOSAVE_WATCH:-"etc/webui etc/gt-be98-networks.conf etc/ssh root/.ssh etc/conf.d/gt-be98-macaddr etc/hostapd etc/conf.d/gt-be98-wifi-ap etc/gt-be98-router etc/gt-be98-wan etc/conf.d/gt-be98-netconsole"}
+ROOT=${GT_BE98_ROOT:-}	# the tests' tree; empty on the box
+ALLOW_PATHS= AUTOSAVE_SKIP=
+. "${GT_BE98_JFFS_CONF:-/etc/conf.d/gt-be98-jffs}"
+D=${GT_BE98_JFFS:-/jffs}/mainline-os
 out=
 loc=0
 ifch=0
 [ "${2:-}" = --if-changed ] && ifch=1
-# content digest of the watched paths (names + sha256, not times)
+# content digest of the watched paths (names + sha256, not times; of a link,
+# e.g. a service in the runlevel, that it is there)
 digest() {
-	for p in $AUTOSAVE_WATCH; do
-		[ -e "/$p" ] || continue
-		find "/$p" -type f 2>/dev/null
-	done | sort | while read -r f; do sha256sum "$f"; done | sha256sum | cut -d' ' -f1
+	for p in $ALLOW_PATHS; do
+		case " $AUTOSAVE_SKIP " in *" $p "*) continue ;; esac
+		[ -e "$ROOT/$p" ] || [ -L "$ROOT/$p" ] || continue
+		find "$ROOT/$p" \( -type f -o -type l \) 2>/dev/null
+	done | sort | while read -r f; do
+		if [ -L "$f" ]; then echo "link $f"; else sha256sum "$f" 2>/dev/null || echo "gone $f"; fi
+	done | sha256sum | cut -d' ' -f1
 }
+fail() {
+	echo "gt-be98-save: $*" >&2
+	logger -p daemon.err -t gt-be98-save "settings NOT saved: $*" 2>/dev/null || true
+	exit 1
+}
+whole() { tar -tzf "$1" >/dev/null 2>&1; }	# the archive $1 reads to its end
 [ "${1:-}" = --digest ] && { digest; exit 0; }
 [ "${1:-}" = -o ] && out=${2:?gt-be98-save -o FILE}
 if [ "${1:-}" = --local ]; then
-	grep -qE '^ubi0:[^ ]+ /jffs ubifs rw' /proc/mounts ||
+	grep -qE '^ubi0:[^ ]+ /jffs ubifs rw' "${GT_BE98_MOUNTS:-/proc/mounts}" ||
 		{ echo "gt-be98-save: /jffs is not mounted read-write (JFFS_MODE=rw with FENCE_VOLUMES=jffs2, NAND-PHASE2.md)" >&2; exit 1; }
 	loc=1
 	umask 077
+	mkdir -p "$D"
+	# only when it is not so already: a chmod to the same mode is a write too,
+	# and an unchanged state must leave the flash alone
+	[ "$(stat -c %a "$D")" = 700 ] || chmod 0700 "$D"
+	# one save at a time (autosave, the web UI, the first boot's host keys, the stop)
+	exec 9>"${GT_BE98_RUN:-/run}/gt-be98-save.lock"
+	flock -w 60 9 || fail "another save holds the lock for more than 60 s"
 	now=$(digest)
-	if [ $ifch = 1 ] && [ "$now" = "$(cat /jffs/mainline-os/state.digest 2>/dev/null)" ]; then
+	if [ $ifch = 1 ] && [ "$now" = "$(cat "$D/state.digest" 2>/dev/null)" ]; then
 		exit 0
 	fi
-	mkdir -p /jffs/mainline-os
-	chmod 0700 /jffs/mainline-os
-	out=/jffs/mainline-os/state.tgz.new
+	out=$D/state.tgz.new
 fi
 list=
-for p in $ALLOW_PATHS; do [ -e "/$p" ] && list="$list $p"; done
+for p in $ALLOW_PATHS; do if [ -e "$ROOT/$p" ] || [ -L "$ROOT/$p" ]; then list="$list $p"; fi; done
 [ -n "$list" ] || { echo "gt-be98-save: nothing to save" >&2; exit 1; }
-if [ -n "$out" ]; then
-	tar -czf "$out" -C / $list
-	if [ $loc = 1 ]; then
-		d=/jffs/mainline-os
-		[ -f $d/state.tgz ] && cp $d/state.tgz $d/state.tgz.prev
-		sum=$(sha256sum $d/state.tgz.new | cut -d' ' -f1)
-		mv $d/state.tgz.new $d/state.tgz
-		echo "$sum  state.tgz" > $d/state.tgz.sha256
-		echo "$now" > $d/state.digest
-		chmod 0600 $d/*
-		sync
-		echo "gt-be98-save: $d/state.tgz ($(wc -c < $d/state.tgz) B) written to the NAND through the fence" >&2
-		logger -t gt-be98-save "state saved to $d/state.tgz ($(wc -c < $d/state.tgz) B)" 2>/dev/null || true
-		exit 0
+if [ $loc = 1 ]; then
+	# an archive of one moment: a file written meanwhile (the web UI's
+	# database) means once more
+	n=0
+	while :; do
+		rc=0
+		tar -czf "$out" -C "$ROOT/" $list 2>/dev/null || rc=$?
+		[ $rc -le 1 ] || { rm -f "$out"; fail "writing $out failed (is /jffs full?)"; }
+		after=$(digest)
+		# tar's 1: a file changed while it was read, the archive may hold half of it
+		[ $rc = 0 ] && [ "$after" = "$now" ] && break
+		now=$after n=$((n + 1))
+		if [ $n -ge 5 ]; then
+			[ $rc = 0 ] || { rm -f "$out"; fail "the settings kept changing while they were saved"; }
+			now=changing; break	# saved as it is, and again at the next check
+		fi
+		sleep 1
+	done
+	whole "$out" || { rm -f "$out"; fail "$out does not read back (is /jffs full?)"; }
+	sum=$(sha256sum "$out" | cut -d' ' -f1)
+	sync
+	if [ -f "$D/state.tgz" ] && whole "$D/state.tgz"; then
+		# a second name, not a second copy (the flash wears); a cut before
+		# the next line leaves state.tgz itself, whole
+		rm -f "$D/state.tgz.prev"
+		ln "$D/state.tgz" "$D/state.tgz.prev"
+	elif [ -s "$D/state.tgz" ] && [ ! -e "$D/state.tgz.damaged" ]; then
+		ln "$D/state.tgz" "$D/state.tgz.damaged"	# once, for whoever wants to look into it
 	fi
+	mv -f "$out" "$D/state.tgz"
+	echo "$sum  state.tgz" > "$D/state.tgz.sha256"
+	echo "$now" > "$D/state.digest"
+	chmod 0600 "$D"/state.*
+	sync
+	echo "gt-be98-save: $D/state.tgz ($(wc -c < "$D/state.tgz") B) written to the NAND through the fence" >&2
+	logger -t gt-be98-save "state saved to $D/state.tgz ($(wc -c < "$D/state.tgz") B)" 2>/dev/null || true
+	exit 0
+fi
+if [ -n "$out" ]; then
+	tar -czf "$out" -C "$ROOT/" $list
 	(cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
 	echo "gt-be98-save: $out ($(wc -c < "$out") B), $out.sha256" >&2
 else
 	[ -t 1 ] && { echo "gt-be98-save: stdout is a terminal; redirect it or use -o FILE" >&2; exit 1; }
-	tar -czf - -C / $list
+	tar -czf - -C "$ROOT/" $list
 fi

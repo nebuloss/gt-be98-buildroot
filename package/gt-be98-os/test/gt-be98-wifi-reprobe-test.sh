@@ -168,6 +168,32 @@ rm -f "$T/run/hostapd-wifi.pid"; rm -rf "$S/reprobe"
 check "no pid file, radios applied: one reload" "0 1" "$(at 12000)"
 rm -f "$S"/applied/*
 check "no pid file, nothing applied (the service is driver-only): nothing" "0 0" "$(at 12100)"
+# a hostapd the service could not start: no pid file, nothing applied, but it is wanted
+: > "$S/hostapd.failed"; rm -rf "$S/reprobe"
+check "the service could not start hostapd: reloads, at most 3 in 10 min, then again" "0 1|0 1|0 1|0 0|0 1" "$(at 12200)|$(at 12230)|$(at 12260)|$(at 12290)|$(at 12801)"
+rm "$S/hostapd.failed"; check "  it runs again: nothing" "0 0" "$(at 13500)"
+# the service's side: a second try at once, then the mark
+svc() { ( eval "$(sed -n '/^hap_daemon_start() {/,/^}/p' "$here/../src/init.d/gt-be98-wifi")"; STATE=$S; ewarn() { :; }; hap_daemon_stop() { rm -f "$S/hostapd.failed"; }
+	eval "hap_daemon_try() { echo x >> \"$T/tries\"; [ \$(wc -l < \"$T/tries\") -ge $1 ]; }"; : > "$T/tries"; hap_daemon_start; echo "$? $(wc -l < "$T/tries" | tr -d ' ') $([ -f "$S/hostapd.failed" ] && echo marked || echo -)" ); }
+check "service: hostapd starts / at the second try / not at all" "0 1 -|0 2 -|1 2 marked" "$(svc 1)|$(svc 2)|$(svc 9)"
+rm -f "$S/hostapd.failed"
+# a radio that was not there when the service started
+rm -rf "$S/reprobe" "$S/ids"; mkdir -p "$S/ids"; dev bcawl0 70; echo 70 > "$S/ids/bcawl0"; gone bcawl1; : > "$T/log"
+miss() { ( eval "$(sed -n '/^missing_record() {/,/^}/p' "$here/../src/init.d/gt-be98-wifi")"; STATE=$S SYSNET=$T/net WIFI_NETWORKS=${1-list} HOSTAPD_CONFS= WIFI_RADIO_DEVS="5gl=bcawl0 5gh=bcawl1"
+	ewarn() { :; }; slog() { echo "$*" >> "$T/log"; }; missing_record; ls "$S/missing" | tr '\n' ' ' ); }
+check "service: the absent radio is noted and said" "bcawl1  1" "$(miss) $(grep -c 'radio bcawl1 (5gh) is not there' "$T/log")"
+check "  no network at all: nothing to note" "" "$(miss '')"
+miss > /dev/null
+check "a radio absent since the start: no reload, for ever" "0 0|0 0" "$(at 14000)|$(at 17000)"
+dev bcawl1 71
+check "it comes: once it has settled ONE reload" "0 0|0 0|0 1" "$(at 17010)|$(at 17012)|$(at 17015)"
+check "  said so" yes "$(grep -q 'bcawl1: there now (ifindex 71)' "$T/log" && echo yes || echo no)"
+miss > /dev/null; check "  the reload noted it as there: nothing more" "0 0" "$(at 17100)"
+echo absent > "$S/missing/bcawl1"; rm -rf "$S/reprobe"
+check "a reload that does not take it: 3 in all, then left" "0 0|0 1|0 1|0 1|0 0" "$(at 18000)|$(at 18006)|$(at 18030)|$(at 18060)|$(at 18090)"
+gone bcawl1; echo 71 > "$S/ids/bcawl1"; miss > /dev/null
+check "control: a radio the service had started and that went away is not in that list" "no" "$([ -e "$S/missing/bcawl1" ] && echo yes || echo no)"
+rm -rf "$S/missing" "$S/reprobe" "$S/ids"
 
 # ---- img41: OWNERSHIP (header) ----
 # hostapd dead, its netdevs present: due (as above); the same with a netdev
@@ -296,6 +322,48 @@ echo 'GT_BE98_MODULES' > /dev/null; : > "$T/modules"
 echo 'x MLO-REBIND-FUTILE (dom2)' >> "$T/kmsg"
 check "the driver not loaded: no module reload" "0 2" "$(mlo_at 4000)"
 echo 'bca_pcie_ipc 4194304 0 - Live 0x0' > "$T/modules"
+# D-MLO-REBIND-1: the firmware died ON AIR: hostapd ENABLED, no failure record; the driver's own words decide
+rm -rf "$S" "$MWD"; mkdir -p "$S/ids"; : > "$T/mlorec"; : > "$T/log"; : > "$T/kmsg"
+export GT_BE98_DEBUGFS="$T/dbg"
+node() { mkdir -p "$T/dbg/bca/dom$1"; printf 'RADIO state=REGISTERED transitions=6 refused=0\nradio.stop_phase 0\nradio.attempt 1\nradio.engaged 1\nradio.wq_open 1\nradio.trap_trips %s\nBCA-HEALTH radio=x pci=000%s:01:00.0 netdev=%s tcm=1 fw_halted=%s(trap=%s) ap_active=1 d11_in_reset=0\nRECOVERY radio_rebind=1 rebind_n=0 ok=0 fail=0 refused=0 mlo_futile=%s given_up=0 pending=0\nX\n' "$3" "$1" "$2" "$3" "$3" "$4" > "$T/dbg/bca/dom$1/radio"; }	# node DOM DEV HALTED FUTILE: the lines in the driver's order (read on a router 2026-12-28)
+car() { echo "$2" > "$T/net/$1/carrier"; }
+for d in bcawl0 bcawl1 bcawl2 bcawl3; do dev $d 1$d; echo phy9 > "$T/net/$d/phy80211/name"; cp "$T/net/$d/ifindex" "$S/ids/$d"; car $d 1; done
+node 0 bcawl0 0 0; node 1 bcawl2 0 0; node 2 bcawl1 0 0; node 3 bcawl3 0 0
+check "driver-dead: four healthy radios: nothing" "0 0" "$(mlo_at 20000)"
+car bcawl1 0
+check "driver-dead: a member without carrier (CAC), its firmware alive: nothing" "0 0" "$(mlo_at 20002 > /dev/null; mlo_at 20040)"
+car bcawl2 0; node 1 bcawl2 1 0
+check "driver-dead: halted, but the driver has not given it up: nothing" "0 0" "$(mlo_at 20050 > /dev/null; mlo_at 20090)"
+node 1 bcawl2 1 7
+check "driver-dead: given up, no failure record: 9 s none, said" "0 0 1" "$(mlo_at 20100 > /dev/null; mlo_at 20109) $(grep -c 'bcawl2: the driver reports' "$T/log")"
+node 1 bcawl2 0 7
+check "driver-dead: alive again (the driver's repair): the time starts anew" "0 0" "$(mlo_at 20110 > /dev/null; node 1 bcawl2 1 8; mlo_at 20112 > /dev/null; mlo_at 20121)"
+check "driver-dead: 10 s without a break: ONE module reload, said why" "0 1 yes" "$(mlo_at 20122) $(grep -q 'MLO member(s) bcawl2 dead (MLO-REBIND-FUTILE' "$T/log" && echo yes || echo no)"
+check "driver-dead: still dead 300 s later: no second reload, said once" "0 1 1" "$(mlo_at 20300 > /dev/null; mlo_at 20422) $(grep -c 'dead again' "$T/log")"
+# the bound leaves the dead member alone, not the others (review 2026-12-29)
+rl() { wc -l < "$T/reloads" | tr -d ' '; }
+rm -f "$T/run/hostapd-wifi.pid" "$S/reprobe/deaths"	# hostapd: not a reason here
+echo 77 > "$T/net/bcawl0/ifindex"
+check "driver-dead, inside the bound: 5gl re-probed: restarted once settled, no module reload" "0 1 0 0 1 1" "$(mlo_at 20430) $(rl) $(mlo_at 20436) $(rl)"
+echo 78 > "$T/net/bcawl2/ifindex"
+check "driver-dead, inside the bound: the dead member's own new netdev starts no reload" "0 1 0 0 1 0" "$(mlo_at 20470) $(rl) $(mlo_at 20480) $(rl)"
+cp "$S/ids/bcawl2" "$T/net/bcawl2/ifindex"; mkdir -p "$S/failed" "$S/want"; : > "$S/want/bcawl2"; printf 'given_up=0\nnext=20500\n' > "$S/failed/bcawl2"
+check "driver-dead, inside the bound: the dead member's retry time has come: no reload" "0 1 0" "$(mlo_at 20510) $(rl)"
+: > "$S/want/bcawl0"; printf 'given_up=0\nnext=20500\n' > "$S/failed/bcawl0"
+check "  another radio's retry time: that reload, and the log names it alone" "0 1 1 retry:bcawl0:" "$(mlo_at 20520) $(rl) $(sed -n 's/^supervision: \(.*\) reloading.*/\1/p' "$T/log" | tail -1)"
+rm -f "$S/failed/bcawl0"; echo 999999999 > "$T/run/hostapd-wifi.pid"
+check "  hostapd dead: that reload" "0 1 1 hostapd-died:" "$(mlo_at 20545) $(rl) $(sed -n 's/^supervision: \(.*\) reloading.*/\1/p' "$T/log" | tail -1)"
+rm -rf "$T/run/hostapd-wifi.pid" "$S/failed" "$S/want"
+check "driver-dead: past 600 s: the next module reload" "0 2" "$(mlo_at 20723)"
+node 1 bcawl2 0 0; car bcawl2 1
+check "driver-dead: alive after the reload: nothing more, the time is gone" "0 2 no" "$(mlo_at 21400) $([ -e "$S/reprobe/bcawl2.drv" ] && echo yes || echo no)"
+node 1 bcawl2 0 0; node 0 bcawl0 1 5; car bcawl0 0
+check "driver-dead: 5gl (not a member): no module reload" "0 2" "$(mlo_at 22000 > /dev/null; mlo_at 22060)"
+rm -f "$T/net/bcawl2/carrier"; node 0 bcawl0 0 0; node 1 bcawl2 1 1
+check "driver-dead: the carrier cannot be read (netdev down): the driver's words count" "0 3" "$(mlo_at 23000 > /dev/null; mlo_at 23011)"
+rm -rf "$T/dbg"
+check "driver-dead: no such node (an older driver): nothing" "0 3" "$(mlo_at 24000 > /dev/null; mlo_at 24060)"
+for d in bcawl0 bcawl1 bcawl2 bcawl3; do rm -f "$T/net/$d/carrier"; done
 # a member netdev VANISHED on the MLO build (q478): the same reload, same bound
 rm -rf "$S" "$MWD"; mkdir -p "$S/ids"; : > "$T/mlorec"; : > "$T/log"; : > "$T/kmsg"
 for d in bcawl0 bcawl1 bcawl2 bcawl3; do dev $d 1$d 2>/dev/null; mkdir -p "$T/net/$d/phy80211"; echo phy9 > "$T/net/$d/phy80211/name"; done

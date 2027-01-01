@@ -1,17 +1,27 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
 # gt-be98-autosave: run by the gt-be98-autosave service. Every
-# AUTOSAVE_INTERVAL seconds (default 300), when /jffs is read-write and the
-# watched state (AUTOSAVE_WATCH, /etc/conf.d/gt-be98-jffs) is unchanged since
-# the previous check (i.e. settled, not mid-write), "gt-be98-save --local
-# --if-changed" writes it to /jffs/mainline-os if it differs from the last
-# save. A web UI settings change thus reaches the NAND within about two
-# intervals; nothing is written while nothing changes.
-. /etc/conf.d/gt-be98-jffs
-prev=
+# AUTOSAVE_INTERVAL seconds (default 300), when /jffs is read-write and a kept
+# path (ALLOW_PATHS, /etc/conf.d/gt-be98-jffs) differs from the last save,
+# "gt-be98-save --local --if-changed" writes the state to /jffs/mainline-os.
+# It waits one interval more after it first saw a difference, so a change
+# still on trial (confirm or revert) is over by then; not until the files stop
+# changing: the web UI's database may never (a counter), and nothing was ever
+# saved then. The web UI saves its own changes at once, at most one a minute:
+# a save since the last look means that one interval more is waited, so a steady
+# stream of changes is not written twice. Nothing is written while nothing
+# changes.
+. "${GT_BE98_JFFS_CONF:-/etc/conf.d/gt-be98-jffs}"
+seen=
 while sleep "${AUTOSAVE_INTERVAL:-300}"; do
-	grep -q ' /jffs ubifs rw' /proc/mounts || { prev=; continue; }
-	d=$(gt-be98-save --digest)
-	[ -n "$prev" ] && [ "$d" = "$prev" ] && gt-be98-save --local --if-changed >/dev/null 2>&1
-	prev=$d
+	grep -q ' /jffs ubifs rw' "${GT_BE98_MOUNTS:-/proc/mounts}" || { seen=; continue; }
+	saved=$(cat "${GT_BE98_JFFS:-/jffs}/mainline-os/state.digest" 2>/dev/null) || saved=none
+	if [ "$(gt-be98-save --digest)" = "$saved" ]; then
+		seen=
+	elif [ "$seen" != "$saved" ]; then
+		seen=$saved
+	else
+		gt-be98-save --local --if-changed >/dev/null 2>&1
+		seen=
+	fi
 done

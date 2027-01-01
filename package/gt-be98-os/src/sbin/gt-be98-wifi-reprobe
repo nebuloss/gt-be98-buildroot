@@ -25,6 +25,8 @@
 #     must not keep the others down: its rebind failed, the driver's
 #     RECOVERY line says why);
 #   - present with the recorded ifindex: nothing (any state of it cleared);
+#   - not there when the service started ($STATE/missing/<dev>: no plan names
+#     it) and present now: the same as another ifindex; absent: nothing;
 #   - present with another ifindex: re-probed; due once that ifindex has
 #     been the same for REPROBE_SETTLE s (the probe's bring-up is over).
 # When at least one radio is due and none is settling or held absent: ONE
@@ -45,7 +47,8 @@
 #     automatic retry of the saved settings is due ($STATE/previous/<dev>
 #     retry=pending, retry_at= come): due; that retry under way
 #     (retry=running) and the radio ENABLED: due (the reload clears it);
-#   - the hostapd process died (its pid file names a dead process, or no pid
+#   - the service could not start hostapd ($STATE/hostapd.failed), or
+#     the hostapd process died (its pid file names a dead process, or no pid
 #     file while radios are applied): due, at
 #     most HAP_DEATHS reloads per 600 s (then logged once and left: a hostapd
 #     that dies at every start is not hidden behind a restart loop).
@@ -64,11 +67,18 @@
 # (stop with the module unloaded, start: the MLD-RADIO-RESTART rules),
 # detached (the service stops this daemon), at most one per MLO_RELOAD_MIN s
 # (600). A member dead again inside that bound: logged once, the radio left
-# dead, no reload of any kind for it (a restart of gt-be98-wifi retries).
+# dead, no reload of any kind for it (a restart of gt-be98-wifi retries); the
+# rest of the pass runs without it, for the other radios and for hostapd.
 # The same reload, same bound, when a member netdev the service started
 # ($STATE/ids) has VANISHED for REPROBE_GONE s on the MLO build (q478: a
 # psm-watchdog death, the driver's rebind refused by its own probe gate, the
 # radio gone for the load; the driver now keeps it, this is the OS's guard).
+# And the same reload, same bound, when the DRIVER says a member is dead
+# (D-MLO-REBIND-1): a firmware that dies while its networks are ON AIR leaves
+# hostapd ENABLED and so no failure record. While a member netdev has no
+# carrier, $DEBUGFS/bca/domN/radio is read (host memory only, no fork):
+# "fw_halted=1" and "mlo_futile=" above 0 (counted per module load) for
+# REPROBE_DISABLED s without a break, so a repair by the driver goes first.
 # The MLO build is told by two present member netdevs on one wiphy (6 GHz may
 # be the one gone), else by the loaded module's file (its MLO-ORDER messages).
 #
@@ -110,6 +120,7 @@ set -u
 # (GT_BE98_*: the offline test harness only)
 RUNDIR=${GT_BE98_RUN:-/run}
 SYSNET=${GT_BE98_SYSNET:-/sys/class/net}
+DEBUGFS=${GT_BE98_DEBUGFS:-/sys/kernel/debug}
 STATE=$RUNDIR/gt-be98-wifi
 W=$STATE/reprobe
 MW=$RUNDIR/gt-be98-wifi-mlo
@@ -210,7 +221,7 @@ health() {
 	if [ -z "$p" ]; then
 		for f in "$STATE"/applied/*; do [ -e "$f" ] && { any=1; break; }; done
 	fi
-	if { [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; } || [ "$any" = 1 ]; then
+	if { [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; } || [ "$any" = 1 ] || [ -f "$STATE/hostapd.failed" ]; then
 		# deaths in the last 600 s
 		tnow; n=0
 		if [ -r "$W/deaths" ]; then
@@ -274,8 +285,9 @@ health() {
 	return 0
 }
 
-# [MLO-REBIND-FUTILE] (header): 0 = handled (a module reload started, or
-# refused by the bound), 1 = nothing for it (the rest of the pass runs)
+# [MLO-REBIND-FUTILE] (header): 0 = a module reload started, 1 = none (the
+# rest of the pass runs). LEFT: the dead members the bound leaves alone, which
+# the rest of the pass leaves out
 futile_count() {
 	if [ -n "${GT_BE98_KMSG:-}" ]; then grep -c 'MLO-REBIND-FUTILE' "$GT_BE98_KMSG" 2>/dev/null
 	else dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE'; fi
@@ -289,8 +301,40 @@ mlo_build() {
 	k=${GT_BE98_KO_FILE:-$(modinfo -n bca_pcie_ipc 2>/dev/null)}
 	[ -f "$k" ] && grep -q 'MLO-ORDER: SYNC' "$k" 2>/dev/null
 }
+# DRV: the member radios the driver holds for dead and will not probe again (header)
+drv_dead() {
+	local f l a c=1 d
+	DRV=
+	for d in bcawl2 bcawl1 bcawl3; do
+		[ -e "$SYSNET/$d" ] || continue
+		rd c "$SYSNET/$d/carrier"; [ "$c" = 1 ] || break
+	done
+	[ "$c" = 1 ] && return 0
+	for f in "$DEBUGFS"/bca/dom*/radio; do
+		[ -r "$f" ] || continue
+		# both lines by their names: the radio's own state and counters stand before them
+		a=''
+		while IFS= read -r l; do
+			case "$l" in
+			"BCA-HEALTH "*" netdev=bcawl"[123]" "*" fw_halted=1"*) a=${l#* netdev=}; a=${a%% *} ;;
+			"BCA-HEALTH "*) break ;;
+			"RECOVERY "*" mlo_futile="[1-9]*) [ -z "$a" ] || DRV="$DRV $a"; break ;;
+			"RECOVERY "*) break ;;
+			esac
+		done 2>/dev/null < "$f"
+	done
+}
 mlo_check() {
-	local d dead='' gone='' n base last since
+	local d dead='' gone='' drv='' n base last since
+	LEFT=
+	drv_dead
+	for d in bcawl2 bcawl1 bcawl3; do
+		case "$DRV " in *" $d "*) ;; *) rmx "$W/$d.drv"; continue ;; esac
+		tnow
+		[ -f "$W/$d.drv" ] || { echo "$T" > "$W/$d.drv"; log "$d: the driver reports its firmware dead (MLO-REBIND-FUTILE)"; }
+		rd since "$W/$d.drv"; case "$since" in ''|*[!0-9]*) since=$T; echo "$T" > "$W/$d.drv" ;; esac
+		[ $((T - since)) -ge "$DISW" ] && drv="$drv $d"
+	done
 	# a vanished member (header): recorded by the service, absent REPROBE_GONE s (the ids pass records since when)
 	for d in bcawl2 bcawl1 bcawl3; do
 		[ -f "$STATE/ids/$d" ] && [ ! -e "$SYSNET/$d" ] && [ -f "$W/$d.gone" ] || continue
@@ -298,10 +342,12 @@ mlo_check() {
 		tnow; [ $((T - since)) -ge "$GONE" ] && gone="$gone $d"
 	done
 	for d in bcawl2 bcawl1 bcawl3; do [ -f "$STATE/failed/$d" ] && [ -e "$SYSNET/$d" ] && dead="$dead $d"; done
-	[ -n "$dead$gone" ] || return 1
-	mlo_build || return 1
+	[ -n "$dead$gone$drv" ] || return 1
+	[ -n "$drv" ] || mlo_build || return 1	# only a member of a running group is counted in mlo_futile
 	[ -d "$MW" ] || mkdir -p "$MW" 2>/dev/null
-	if [ -n "$dead" ] && [ -z "$gone" ]; then
+	if [ -n "$drv" ]; then
+		dead=$drv gone='' n=
+	elif [ -n "$dead" ] && [ -z "$gone" ]; then
 		n=$(futile_count); case "$n" in ''|*[!0-9]*) n=0 ;; esac
 		rd base "$MW/futile.base"
 		case "$base" in ''|*[!0-9]*) echo "$n" > "$MW/futile.base"; return 1 ;; esac
@@ -314,8 +360,10 @@ mlo_check() {
 	case "$last" in *[!0-9]*) last= ;; esac
 	if [ -n "$last" ] && [ $((T - last)) -lt "$MLO_MIN" ] && [ "$T" -ge "$last" ]; then
 		[ -f "$MW/said" ] || { log "MLO member(s)${dead} dead again ($([ -n "$gone" ] && echo "netdev vanished" || echo MLO-REBIND-FUTILE)) $((T - last)) s after the module reload: no further reload within ${MLO_MIN} s, the radio(s) left dead (a restart of gt-be98-wifi retries)"; : > "$MW/said"; }
-		return 0
+		LEFT=$dead
+		return 1
 	fi
+	[ -n "$n" ] || n=$(futile_count); case "$n" in ''|*[!0-9]*) n=0 ;; esac
 	echo "$T" > "$MW/last"; echo "$n" > "$MW/futile.base"; rmx "$MW/said"
 	log "MLO member(s)${dead} dead ($([ -n "$gone" ] && echo "its netdev vanished ${GONE} s ago: the driver's re-probe did not bring it back" || echo "MLO-REBIND-FUTILE: the MLO group HALTED, the driver cannot re-probe it")): reloading the Wi-Fi module (gt-be98-wifi mlo_recover; at most one per ${MLO_MIN} s)"
 	# detached: the service's stop stops this daemon
@@ -336,15 +384,22 @@ cmd_check() {
 	local f d rec cur due='' hold=0 s since n tr why
 	T=
 	[ -d "$W" ] || mkdir -p "$W" 2>/dev/null || return 0
-	WHY=; health; why=$WHY
+	WHY=; health; why=$WHY; LEFT=
 	drv_loaded && mlo_check && return 0
-	[ -d "$STATE/ids" ] || [ -n "$why" ] || return 0	# the service runs no radio
-	for f in "$STATE"/ids/*; do
+	if [ -n "$LEFT" ]; then
+		# a reason of a radio reads "<reason>:<dev>", hostapd's has no radio
+		WHY=$why; why=
+		for s in $WHY; do case "$LEFT " in *" ${s#*:} "*) ;; *) why="$why$s " ;; esac; done
+	fi
+	[ -d "$STATE/ids" ] || [ -d "$STATE/missing" ] || [ -n "$why" ] || return 0	# the service runs no radio
+	for f in "$STATE"/ids/* "$STATE"/missing/*; do
 		[ -f "$f" ] || continue
 		d=${f##*/}
 		valid_dev "$d" || continue
+		case "$LEFT " in *" $d "*) continue ;; esac
 		rd rec "$f"
 		rd cur "$SYSNET/$d/ifindex"
+		if [ -z "$cur" ] && [ "$rec" = absent ]; then rmx "$W/$d.seen"; continue; fi
 		if [ -z "$cur" ]; then
 			# absent: a re-probe under way (or a rebind that failed)
 			tnow
@@ -364,7 +419,8 @@ cmd_check() {
 		rd s "$W/$d.seen"
 		if [ "${s%% *}" != "$cur" ]; then
 			echo "$cur $T" > "$W/$d.seen"
-			log "$d: re-probed by the driver (ifindex $rec -> $cur)"
+			if [ "$rec" = absent ]; then log "$d: there now (ifindex $cur), it was not when gt-be98-wifi started"
+			else log "$d: re-probed by the driver (ifindex $rec -> $cur)"; fi
 			s="$cur $T"
 		fi
 		since=${s#* }

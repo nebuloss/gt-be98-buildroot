@@ -14,10 +14,11 @@ JFFS_MODE=rw
 # save the state (gt-be98-save --local) when the service stops (clean
 # shutdown / reboot)
 SAVE_ON_STOP=yes
-# gt-be98-autosave: check every AUTOSAVE_INTERVAL s; save when a file under
-# AUTOSAVE_WATCH (relative to /) changed and has settled
+# gt-be98-autosave: check every AUTOSAVE_INTERVAL s; save when a path of
+# ALLOW_PATHS (below) differs from the last save. AUTOSAVE_SKIP: saved with the
+# others, but a change of these alone (they change all the time) saves nothing
 AUTOSAVE_INTERVAL=300
-AUTOSAVE_WATCH="etc/webui etc/gt-be98-networks.conf etc/ssh root/.ssh etc/conf.d/gt-be98-macaddr etc/hostapd etc/conf.d/gt-be98-wifi-ap etc/gt-be98-router etc/gt-be98-wan etc/conf.d/gt-be98-lan etc/conf.d/gt-be98-netconsole"
+AUTOSAVE_SKIP="var/lib/dhcpcd var/lib/chrony"
 # removed from /jffs (relative paths) once it is read-write
 CLEANUP_PATHS="mainline-os/g8-test"
 # compare the static volumes' sha256 with the previous boot (background)
@@ -30,5 +31,9 @@ UBI_VID_OFFSET=2048
 JFFS_VOLUME=jffs2
 # directory on /jffs with the mainline state (state.tgz[.sha256], overlay/)
 STATE_DIR=mainline-os
-# paths (relative to /) restored from it; anything else is ignored
-ALLOW_PATHS="etc/webui etc/gt-be98-networks.conf etc/conf.d/gt-be98-macaddr etc/conf.d/gt-be98-netconsole etc/hostapd etc/conf.d/gt-be98-wifi-ap etc/gt-be98-router etc/runlevels/default/gt-be98-wifi etc/runlevels/default/gt-be98-router etc/gt-be98-wan etc/conf.d/gt-be98-lan etc/runlevels/default/gt-be98-lan etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub etc/ssh/authorized_keys root/.ssh var/lib/dhcpcd var/lib/chrony"
+# THE list of what is kept over a restart (relative to /): saved, watched for
+# changes and restored; anything else is ignored. A file the web UI or the OS
+# writes as a setting belongs here (test/gt-be98-save-test.sh holds the list of
+# the web UI's). NOT /etc/ssh/authorized_keys: those keys are the image's own
+# (init.d/gt-be98-jffs, image_keys)
+ALLOW_PATHS="etc/webui etc/gt-be98-networks.conf etc/gt-be98-dhcp-hosts.conf etc/gt-be98-addresses.conf etc/gt-be98-services.conf etc/conf.d/gt-be98-macaddr etc/conf.d/gt-be98-wifi-accel etc/conf.d/gt-be98-netconsole etc/hostapd etc/conf.d/gt-be98-wifi-ap etc/gt-be98-router etc/runlevels/default/gt-be98-wifi etc/runlevels/default/gt-be98-router etc/gt-be98-wan etc/conf.d/gt-be98-lan etc/runlevels/default/gt-be98-lan etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub root/.ssh var/lib/dhcpcd var/lib/chrony"

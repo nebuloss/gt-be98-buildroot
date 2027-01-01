@@ -12,7 +12,7 @@
 # device tree's compatible "asus,rt-be86u". The kernel configuration is the
 # GT-BE98's (same SoC) plus board/gt-be98-mainline/linux/rt-be86u.config (buttons). Build with DEFCONFIG=rt-be86u_mainline_defconfig in
 # the local configuration (board/gt-be98-mainline/build.sh), own OUT.
-# Linux 7.2.9 + the open-ethernet patch series, OpenRC, glibc, upstream tools.
+# Linux 7.3.11 (LTS) + the open-ethernet patch series, OpenRC, glibc, upstream tools.
 # Build: board/gt-be98-mainline/build.sh (sets the local configuration file).
 # Design, image layout, sizes: board/gt-be98-mainline/README.md.
 
@@ -44,10 +44,10 @@ BR2_SYSTEM_BIN_SH_BASH=y
 # BR2_TARGET_GENERIC_GETTY is not set
 BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_GT_BE98_PATH)/board/gt-be98-mainline/post-image.sh"
 
-# --- kernel: 7.2.9 + kernel-patches/mainline (gt-be98-open-ethernet) -----------
+# --- kernel: 7.3.11 (LTS) + kernel-patches/mainline (gt-be98-open-ethernet) -----------
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
-BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.2.9"
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.3.11"
 BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
 BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_GT_BE98_PATH)/board/gt-be98-mainline/linux/linux.config"
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_GT_BE98_PATH)/board/gt-be98-mainline/linux/rt-be86u.config"

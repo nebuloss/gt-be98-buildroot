@@ -33,7 +33,7 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 		gt-be98-macaddr gt-be98-macalloc gt-be98-netguard gt-be98-save gt-be98-nandcheck \
 		gt-be98-nandpage gt-be98-autosave gt-be98-wifi-gen gt-be98-wifi-sched \
 		gt-be98-leds gt-be98-wifi-sta gt-be98-wifi-reprobe gt-be98-wan \
-		gt-be98-wps gt-be98-wifi-steer gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \
+		gt-be98-wps gt-be98-wifi-steer gt-be98-wifi-dpp gt-be98-wifi-accel gt-be98-l2 gt-be98-fwd gt-be98-gw gt-be98-mesh \
 		gt-be98-net gt-be98-addr gt-be98-rfscan gt-be98-capture gt-be98-lan gt-be98-coredump \
 		gt-be98-boot-other-slot; do \
 		$(INSTALL) -D -m 0755 $(@D)/sbin/$$f $(TARGET_DIR)/usr/sbin/$$f || exit 1; \
@@ -54,6 +54,8 @@ define GT_BE98_OS_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/08-gt-be98-lan
 	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/09-gt-be98-gw \
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/09-gt-be98-gw
+	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/09-gt-be98-addr \
+		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/09-gt-be98-addr
 	$(INSTALL) -D -m 0644 $(@D)/dhcpcd-hooks/10-gt-be98-leds \
 		$(TARGET_DIR)/lib/dhcpcd/dhcpcd-hooks/10-gt-be98-leds
 	mkdir -p $(TARGET_DIR)/etc/gt-be98-wan && chmod 0700 $(TARGET_DIR)/etc/gt-be98-wan

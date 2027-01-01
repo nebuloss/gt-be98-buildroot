@@ -18,7 +18,8 @@
 #      for all its links) of the WIFI_ISOLATE bridges are isolated,
 #      and so is each BSS netdev listed in WIFI_ISOLATE_BSS (an isolated
 #      SSID on a network it shares with other SSIDs: gt-be98-wifi) with its
-#      4-address clients' ports (<netdev>.sta<n>), those
+#      4-address clients' ports (<netdev>.sta<n>) and the ports of its
+#      extra passwords (<netdev>.v<vlan>), those
 #      of other brwifi bridges and the trunk VLANs are not;
 #   4. a Wi-Fi STATION (the uplink of gt-be98-wifi, listed in
 #      $GT_BE98_WIFI_STATIONS) is never a bridge port: a 3-address station
@@ -842,7 +843,7 @@ bh_guard() {
 	return 0
 }
 sweep() {
-	local b m pp i n f v
+	local b m pp i n f v o
 	wifi_conf
 	lan_conf
 	gw_conf
@@ -870,9 +871,9 @@ sweep() {
 			# Wi-Fi port isolation (the trunk VLAN is never isolated)
 			case "$m" in
 			brwifi[0-9]*)
-				f=0
+				f=0; o=${i%%.sta[0-9]*}; o=${o%%.v[0-9]*}
 				case "$i" in bcawl*|mld[0-9]*) case " $ISOLATE " in *" $m "*) f=1 ;; esac
-					case " ${ISOLATE_BSS:-} " in *" ${i%%.sta[0-9]*} "*) f=1 ;; esac ;; esac
+					case " ${ISOLATE_BSS:-} " in *" $o "*) f=1 ;; esac ;; esac
 				# the repeater's uplink port is the way out: never isolated
 				repeater_of "$i" "$m" && f=0
 				v=; { read -r v < "$n/brport/isolated"; } 2>/dev/null

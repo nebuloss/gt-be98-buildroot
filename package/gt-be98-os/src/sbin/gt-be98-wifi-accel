@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# gt-be98-wifi-accel: the Wi-Fi acceleration "full" cannot trap the router in a
+# restart loop.
+#
+#   gt-be98-wifi-accel start CHOICE   gt-be98-drivers, after each load of the
+#                         Runner driver: prints the choice to run now
+#   gt-be98-wifi-accel arm            the web UI, before it switches full on
+#                         while the driver runs; also the new try after a
+#                         fall-back. Not 0: do not switch it on
+#   gt-be98-wifi-accel clear          off or standard was chosen
+#   gt-be98-wifi-accel end [TOKEN]    the trial is over and all is well: a clean
+#                         stop, or (TOKEN) the timer of that trial
+#
+# Every start with full, and every switch to it, is a trial of TRIAL_S seconds.
+# MARKER is on the flash before full runs and goes when the trial is over or the
+# router is stopped cleanly. A start that finds it knows that the last run with
+# full ended in a crash, or in a power cut (nobody can tell which): the router
+# then runs standard, at every start, until somebody chooses again. The stored
+# choice is not touched. A trial whose timer is lost ends as a crash would: on
+# the safe side.
+#
+# STATUS, for the web UI: "trial TOKEN"; "held restart" (the above); "held store"
+# (full is stored, but /jffs cannot be written: a crash would leave no trace, so
+# standard runs); no file: nothing to say.
+set -u
+D=${GT_BE98_JFFS:-/jffs}/mainline-os
+RUN=${GT_BE98_RUN:-/run}
+MARKER=$D/accel.trial
+STATUS=$RUN/gt-be98-wifi-accel.status
+TRIAL_S=${GT_BE98_ACCEL_TRIAL_S:-600}
+NAME=gt-be98-wifi-accel
+
+log() { logger -p "daemon.$1" -t $NAME "$2" 2>/dev/null; }
+say() { echo "$1" > "$STATUS.new" && mv -f "$STATUS.new" "$STATUS"; }
+writable() { grep -qE '^ubi0:[^ ]+ /jffs ubifs rw' "${GT_BE98_MOUNTS:-/proc/mounts}"; }
+on_trial() { grep -q '^trial ' "$STATUS" 2>/dev/null; }	# one of THIS boot: /run is in RAM
+
+trial() {	# not 0: MARKER could not be written, and nothing has changed
+	local token
+	( umask 077; mkdir -p "$D" && date -u +%Y-%m-%dT%H:%M:%SZ > "$MARKER.new" &&
+		[ -s "$MARKER.new" ] && mv -f "$MARKER.new" "$MARKER" ) 2>/dev/null ||
+		{ rm -f "$MARKER.new"; return 1; }
+	sync
+	token=$$-$(cut -d' ' -f1 /proc/uptime)
+	say "trial $token"
+	# none of the caller's descriptors: the web UI waits until they are closed
+	setsid sh -c 'sleep "$1"; exec "$2" end "$3"' $NAME "$TRIAL_S" "$0" "$token" </dev/null >/dev/null 2>&1 9>&- &
+}
+
+clear_all() {
+	[ -e "$MARKER" ] && { rm -f "$MARKER" || return 1; sync; }
+	rm -f "$STATUS"
+}
+
+exec 9>"$RUN/$NAME.lock"
+flock -w 10 9 || { echo "$NAME: another one holds the lock" >&2; exit 1; }	# start: no word is standard
+
+case "${1:-}" in
+start)
+	choice=${2:-standard}
+	if [ -e "$MARKER" ] && ! on_trial; then
+		say "held restart"
+		log warn "the router restarted within $TRIAL_S s of a start with full Wi-Fi acceleration (a crash or a power cut): not used again until it is chosen again"
+		[ "$choice" != full ] || choice=standard
+	elif [ "$choice" != full ]; then
+		clear_all
+	elif ! writable || ! trial; then
+		say "held store"
+		log warn "full Wi-Fi acceleration is chosen, but /jffs cannot be written: a crash would leave no trace, so standard is used"
+		choice=standard
+	fi
+	echo "$choice"
+	;;
+arm)
+	if ! writable; then
+		rm -f "$STATUS"	# no trace, but the choice is not kept over a restart either
+	elif ! trial; then
+		echo "$NAME: the router's storage cannot be written (is it full?), so it could not note that full is on trial" >&2
+		exit 1
+	fi
+	;;
+clear) clear_all ;;
+end)
+	on_trial || exit 0
+	[ -z "${2:-}" ] || [ "$(cat "$STATUS")" = "trial $2" ] || exit 0	# a newer trial runs
+	clear_all || { log warn "$MARKER cannot be removed: the next start will not use full"; exit 1; }
+	;;
+*)
+	echo "usage: $NAME start CHOICE | arm | clear | end [TOKEN]" >&2
+	exit 2
+	;;
+esac

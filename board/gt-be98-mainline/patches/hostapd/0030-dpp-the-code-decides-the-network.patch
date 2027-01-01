@@ -1,0 +1,30 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] DPP: the code a device scanned decides which network it is given
+
+hostapd keeps the bootstrapping codes of all its networks in one table, and an
+Authentication Request is answered by whichever BSS receives it. The answer
+handed out the credentials of THAT BSS (dpp_configurator_params). With two
+networks the code of the guest network fetched the password of the main one: with
+a request sent to the main network's BSSID, and in normal use too, because a
+request without an address is answered by the first BSS that hears it.
+
+DPP_BOOTSTRAP_SET binds a configuration object to a code; for a device's code
+(the peer's) 2.12 uses it already. Now also for our own code. The service
+(gt-be98-wifi dpp_apply) binds each code and code word to its network and gives
+the BSSs no configuration of their own any more.
+Test: package/gt-be98-os/test/dpp-hwsim-test.sh, cells G (red without this patch).
+
+--- a/src/ap/dpp_hostapd.c
++++ b/src/ap/dpp_hostapd.c
+@@ -1119,7 +1119,11 @@
+ 		return;
+ 	}
+ 	hostapd_dpp_set_testing_options(hapd, hapd->dpp_auth);
++	/* The code decides which network is handed out, not the BSS that got
++	 * the frame: the table of codes is one for all BSSs. */
+ 	if (dpp_set_configurator(hapd->dpp_auth,
++				 own_bi->configurator_params ?
++				 own_bi->configurator_params :
+ 				 hapd->dpp_configurator_params) < 0) {
+ 		dpp_auth_deinit(hapd->dpp_auth);
+ 		hapd->dpp_auth = NULL;

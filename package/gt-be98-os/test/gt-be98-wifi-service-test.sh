@@ -54,6 +54,7 @@ cat > "$T/bin/hostapd_cli" <<'X'
 case " $* " in *" -a "*)
 	echo "action $*" >> "$FAKE/meshlog"
 	pf=; while [ $# -gt 0 ]; do [ "$1" = -P ] && pf=$2; shift; done
+	[ ! -e "$FAKE/noattach" ] || { echo $$ > "$FAKE/noattach"; exec sleep 12; }	# -r and no hostapd: tried again for ever
 	sh "$FAKE/bin/fakeproc" hostapd_cli-mesh > /dev/null 2>&1 < /dev/null & echo $! > "$pf"
 	exit 0 ;;
 esac
@@ -67,8 +68,37 @@ touch "$S"
 # DISABLED), else ENABLED while hostapd runs it
 if [ "${1:-}" = status ]; then
 	tr ' ' '\n' < "$S" | grep -qx "$ifn" || exit 1
-	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"; exit 0
+	echo "state=$(cat "$FAKE/state-$ifn" 2>/dev/null || echo ENABLED)"
+	echo "freq=$(cat "$FAKE/freq-$ifn" 2>/dev/null || echo 2412)"; exit 0
 fi
+# [clients] a BSS's deny list (raw DENY_ACL ADD_MAC|DEL_MAC|SHOW):
+# $FAKE/denyl-<ifname>, logged "<ifname> DENY_ACL ..." (not SHOW)
+if [ -n "$raw" ] && { [ "${1:-}" = DENY_ACL ] || [ "${1:-}" = ACCEPT_ACL ]; }; then
+	tr ' ' '\n' < "$S" | grep -qx "${ifn%_link*}" || { echo FAIL; exit 0; }
+	dl=$FAKE/denyl-$ifn; [ "$1" = DENY_ACL ] || dl=$FAKE/allowl-$ifn; touch "$dl"	# the accept list beside it
+	[ "$2" != SHOW ] && [ -f "$FAKE/denyfail" ] && { echo FAIL; exit 0; }
+	case "$2" in
+	SHOW) echo "$ifn" >> "$FAKE/denyshow"; sed 's/$/ VLAN_ID=0/' "$dl" ;;
+	ADD_MAC) echo "$ifn $*" >> "$FAKE/cmds"; grep -qx "$3" "$dl" || echo "$3" >> "$dl"; echo OK ;;
+	DEL_MAC) echo "$ifn $*" >> "$FAKE/cmds"; grep -vx "$3" "$dl" > "$dl.n"; mv "$dl.n" "$dl"; echo OK ;;
+	*) echo FAIL ;;
+	esac
+	exit 0
+fi
+# [DPP] a BSS's DPP commands (raw on its own socket): logged "<ifname> CMD" to
+# $FAKE/dppcmds and answered as hostapd 2.12 does (ids, a key, a URI, OK)
+if [ -n "$raw" ] && [ -n "$ifn" ]; then case "$1" in DPP_*|"SET dpp"*)
+	echo "$ifn $*" >> "$FAKE/dppcmds"
+	case "$1" in
+	DPP_CONFIGURATOR_SIGN*) case "$1" in *" ssid="*) echo OK ;; *) echo FAIL ;; esac ;;	# hostapd refuses it without the SSID
+	DPP_BOOTSTRAP_SET*) [ -f "$FAKE/dppfail" ] && echo FAIL || echo OK ;;
+	DPP_CONFIGURATOR_ADD*) echo 1 ;;
+	DPP_CONFIGURATOR_GET_KEY*) echo 30770201010420aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899 ;;
+	DPP_BOOTSTRAP_GEN*|DPP_PKEX_ADD*) echo 1 ;;
+	DPP_BOOTSTRAP_GET_URI*) echo "DPP:C:81/1;M:00005e0053a0;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAD;;" ;;
+	*) echo OK ;;
+	esac; exit 0 ;;
+esac; fi
 # [wifisched] a BSS's own commands (park): list_sta answers $FAKE/sta-<ifname>;
 # the others are logged "<ifname> CMD ..." and answer OK (STOP_AP: FAIL when
 # $FAKE/stopped-<ifname> says it is not beaconing, as cfg80211 answers)
@@ -136,6 +166,7 @@ case "$*" in
 "phy "*" interface add "*" type monitor radios "*) mkdir -p "$FAKE/net/$5"; echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set freq "*) echo "$*" >> "$FAKE/iwlog" ;;
 "dev "*" set txpower "*) echo "$*" >> "$FAKE/iwlog" ;;
+"phy "*" set txq limit "*) echo "$*" >> "$FAKE/fqlog"; [ ! -e "$FAKE/notxq-$2" ] || exit 95 ;;
 esac
 exit 0
 X
@@ -176,6 +207,8 @@ case "$*" in
 esac
 exit 0
 X
+# nft: the rules it was given, kept
+printf '#!/bin/sh\ncat > "$FAKE/nftin"; [ ! -f "$FAKE/nftfail" ]\n' > "$T/bin/nft"
 chmod +x "$T/bin/"*
 PATH="$T/bin:$PATH"
 
@@ -436,6 +469,11 @@ check "schedule, clock not synchronised: every network runs, warned" "0 - net 2 
 	"$rc -$cmds $(cat "$G/sched") $(grep -q 'schedules are not applied' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply
 
+# a network that ends by itself (until=), no schedule= in the list: the seconds reach the generator
+{ net 1 always sae password1 2g 1; net 2 guest sae password2 2g 2; echo until=1767312000; } > "$T/nets"
+echo '4 12:00 1767311999' > "$T/now"; apply; check "until: before the end: both BSSes" "0 net 2 on bcawl3 bcawl3-1" "$rc $(cat "$G/sched") $(awk '$1 == "bss" { print $3 }' "$G/plan" | tr '\n' ' ' | sed 's/ $//')"
+echo '4 12:01 1767312000' > "$T/now"; apply; check "until: the end: its BSS removed alone" "0 REMOVE bcawl3-1 net 2 off" "$rc $cmds $(cat "$G/sched")"
+rm -f "$T/now"; : > "$T/out"; apply; check "until: clock not synchronised: off, and said" "0 - net 2 off yes" "$rc -$cmds $(cat "$G/sched") $(grep -q 'ends by itself (until=) is off' "$T/out" && echo yes || echo no)"
 # 15b. [wifisched] the radio's FIRST BSS scheduled off while another runs:
 # PARKED (its stations deauthenticated, STOP_AP), never removed (a REMOVE of
 # a first BSS is the whole radio); on again: UPDATE_BEACON + REKEY_GTK
@@ -465,6 +503,150 @@ rm -f "$T/now"; pk
 check "schedule_default=off, clock not synchronised: off (parked), warned" "net 2 off|park 2g bcawl3 bcawl3 2|yes" \
 	"$(cat "$G/sched")|$(grep '^park ' "$G/plan")|$(grep -q 'schedule_default' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply; rm -f "$T/run/gt-be98-wifi/parked"; WIFI_SCHED=/nonexistent
+
+# 15c. [clients] blocked clients (block=): every BSS's deny file, its path
+# under gen; a changed list changes no BSS (no REMOVE/ADD) and is pushed
+# live (DENY_ACL), the steer daemon's own entries left alone
+dn() { : > "$T/cmds"; ( deny_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/cmds" | tr '\n' '|'); }
+B1=02:00:5e:00:53:01 B2=02:00:5e:00:53:02 SH9=02:00:5e:00:53:99
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B1; net 2 b sae password2 2g 2; } > "$T/nets"
+rm -f "$T/slots" "$T"/denyl-*; apply
+check "block: started; deny_mac_file names gen (not gen.new); the file" "0 $G/deny-bcawl3 $B1 $G/deny-bcawl3-1" \
+	"$rc $(sed -n 's/^deny_mac_file=//p' "$G/hostapd-bcawl3.conf" | head -n1) $(cat "$G/deny-bcawl3") $(sed -n 's/^deny_mac_file=//p' "$G/bss-bcawl3-1.conf")"
+dn
+check "block: pushed live on network 1's BSSes only" "bcawl0 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|" \
+	"$(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+dn
+check "block: again: nothing to push" "" "$dcmds"
+echo $SH9 >> "$T/denyl-bcawl3"	# a band hold of the steer daemon
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B2; net 2 b sae password2 2g 2; } > "$T/nets"
+apply
+check "block: another list: no BSS removed or added" "0 -" "$rc -$cmds"
+dn
+check "block: the new one added, the old one removed, the steer hold kept" "bcawl3 DENY_ACL ADD_MAC $B2|bcawl3 DENY_ACL DEL_MAC $B1|$(LC_ALL=C; printf '%s\n' $SH9 $B2 | sort | tr '\n' ' ')" \
+	"$(echo "$dcmds" | tr '|' '\n' | grep '^bcawl3' | tr '\n' '|')$(LC_ALL=C sort "$T/denyl-bcawl3" | tr '\n' ' ')"
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b sae password2 2g 2; } > "$T/nets"; apply; dn
+check "block: none left: removed live, the steer hold still kept" "0 - $SH9" "$rc -$(echo "$cmds" | grep -c 'ADD\|REMOVE' | sed 's/^0$//') $(cat "$T/denyl-bcawl3")"
+check "block: the record of what was pushed follows (empty)" "0" "$(wc -c < "$T/run/gt-be98-wifi/deny/bcawl3" | tr -d ' ')"
+# the usual case, nobody blocked: hostapd is not even asked
+rm -f "$T/denyshow"; dn; check "block: nobody blocked: no command, no question" " no" "$dcmds $([ -e "$T/denyshow" ] && echo yes || echo no)"
+# hostapd refuses the change: said, and tried again at the next apply
+{ net 1 a sae password1 "2g 5gl" 1; printf 'block=%s\n' $B1; } > "$T/nets"; apply; touch "$T/denyfail"; : > "$T/out"; dn; rm -f "$T/denyfail"
+check "block: refused by hostapd: said, the record not moved" "1 0" "$(grep -c 'BSS bcawl3: hostapd refused 1 change' "$T/out") $(wc -c < "$T/run/gt-be98-wifi/deny/bcawl3" | tr -d ' ')"
+dn; check "block: ... and pushed at the next apply" 1 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^bcawl3 DENY_ACL ADD_MAC $B1$")"
+# a radio put back on its last good config: hostapd has that config's (older) list
+: > "$T/denyl-bcawl3"; dn
+check "block: a BSS that came back with an older list gets the block again" "bcawl3 DENY_ACL ADD_MAC $B1|" "$dcmds"
+: > "$T/nets"; apply; dn; rm -f "$T"/denyl-*
+check "block: no plan BSS: the records go" "" "$(ls "$T/run/gt-be98-wifi/deny" 2>/dev/null)"
+# 15c2. [clients] "only these devices" (allow=): the accept list the same way; hostapd's is exactly the list
+an() { : > "$T/cmds"; ( allow_apply ) >> "$T/out" 2>&1; acmds=$(cat "$T/cmds" | tr '\n' '|'); }
+rm -f "$T/slots" "$T"/allowl-* "$T/denyshow"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'allow=%s\n' $B1; net 2 b sae password2 2g 2; } > "$T/nets"; apply
+check "allow: started; accept_mac_file names gen (not gen.new), the mode beside it; network 2 has neither" "0 $G/allow-bcawl3 $B1 1 0" \
+	"$rc $(sed -n 's/^accept_mac_file=//p' "$G/hostapd-bcawl3.conf" | head -n1) $(cat "$G/allow-bcawl3") $(grep -c '^macaddr_acl=1$' "$G/hostapd-bcawl3.conf") $(grep -c '^macaddr_acl\|^accept_mac' "$G/bss-bcawl3-1.conf")"
+an; check "allow: pushed on network 1's BSSes only" "bcawl0 ACCEPT_ACL ADD_MAC $B1|bcawl3 ACCEPT_ACL ADD_MAC $B1|" "$(echo "$acmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+an; check "allow: again: nothing to push" "" "$acmds"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'allow=%s\n' $B2; net 2 b sae password2 2g 2; } > "$T/nets"; apply; c0=$cmds
+echo $SH9 >> "$T/allowl-bcawl3"; an
+check "allow: another list: no BSS removed or added; the new one first, then whoever is not on it goes" \
+	"- bcawl3 ACCEPT_ACL ADD_MAC $B2|bcawl3 ACCEPT_ACL DEL_MAC $B1|bcawl3 ACCEPT_ACL DEL_MAC $SH9|$B2" "-$c0 $(echo "$acmds" | tr '|' '\n' | grep '^bcawl3' | tr '\n' '|')$(cat "$T/allowl-bcawl3")"
+: > "$T/allowl-bcawl3"; touch "$T/denyfail"; : > "$T/out"; an; rm -f "$T/denyfail"
+check "allow: refused by hostapd: said" 1 "$(grep -c 'BSS bcawl3: hostapd refused 1 change(s) of the allowed-device list' "$T/out")"
+an; check "allow: ... and pushed at the next apply" "bcawl3 ACCEPT_ACL ADD_MAC $B2|" "$acmds"
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b sae password2 2g 2; } > "$T/nets"; apply; rm -f "$T/denyshow"; an
+check "allow: the last one gone: the BSS is made again without the mode; no list, no command, no question" "yes 0  no" \
+	"$(echo "$cmds" | grep -q 'ADD bss_config=' && echo yes || echo no) $(grep -c '^macaddr_acl' "$G/hostapd-bcawl3.conf") $acmds $([ -e "$T/denyshow" ] && echo yes || echo no)"
+check "allow: every apply pushes it, beside the blocked ones" "2 2" "$(grep -c '^	deny_apply$' "$here/../src/init.d/gt-be98-wifi") $(grep -A1 '^	deny_apply$' "$here/../src/init.d/gt-be98-wifi" | grep -c '^	allow_apply$')"
+: > "$T/nets"; apply; rm -f "$T"/allowl-*
+
+# 15c3. extra passwords (extra_password=): the files named under gen, a changed one restarts its BSS alone, a
+# bridge that is not there is refused before hostapd makes its own, the last good settings have their own copy
+export GT_BE98_VSTA=1; printf 'network=2 name=kids vlan=20\n' > "$T/objs"
+pn() { net 2 b sae password2 2g 2; net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|$1"; }
+pn kidpassword > "$T/nets"; rm -f "$T/slots"; apply; I=$(awk '$1 == "bss" && $5 == 1 { print $3 }' "$G/plan")
+check "extra password: started, the files under gen" "0 $G/psk-$I $G/vlan-$I 20 $I.v20 brwifi100002" \
+	"$rc $(sed -n 's/^wpa_psk_file=//p' "$G/bss-$I.conf") $(sed -n 's/^vlan_file=//p' "$G/bss-$I.conf") $(cat "$G/vlan-$I")"
+check "extra password: in the radio's config the same" 2 "$(grep -cE "^(wpa_psk|vlan)_file=$G/(psk|vlan)-$I\$" "$G/hostapd-bcawl3.conf")"
+check "extra password: nothing from its interface is taken by this router itself" "2 1 1" \
+	"$(grep -c "iifname { \"$I.v20\" } counter drop" "$T/nftin") $(grep -c 'hook input' "$T/nftin") $(grep -c 'hook forward' "$T/nftin")"
+apply; check "extra password: again: nothing restarted" "0 -" "$rc -$cmds"
+: > "$T/nftfail"; apply; check "extra password: rules that do not load are an error of the service" "1 1" "$rc $(grep -c 'E the rules for the interfaces of extra passwords' "$T/out")"; rm -f "$T/nftfail"; apply
+pn otherpassword > "$T/nets"; apply
+check "extra password: another one: that BSS alone, with it" "0 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-$I")"
+: > "$T/out"; ( conf_check "$G/bss-$I.conf" "brwifi1 brwifi2 brwifi100002" ) >> "$T/out" 2>&1; a=$?; ( conf_check "$G/bss-$I.conf" "brwifi1 brwifi2" ) >> "$T/out" 2>&1
+check "extra password: conf_check: its bridge has to be one of the service's" "0 1 1" "$a $? $(grep -c 'vlan_file= names brwifi100002, not in WIFI_BRIDGES' "$T/out")"
+a="$T/run/gt-be98-wifi"; rm -rf "$a/cand/bcawl3"; ( cand_save bcawl3 ) >> "$T/out" 2>&1
+check "extra password: the kept settings have their own copy, for root alone, and point at it" "1 -rw------- 1 $a/good/bcawl3/psk-$I" \
+	"$(grep -c otherpassword "$a/cand/bcawl3/psk-$I") $(ls -l "$a/cand/bcawl3/psk-$I" | cut -c1-10) $(grep -c "brwifi100002" "$a/cand/bcawl3/vlan-$I") $(sed -n 's/^wpa_psk_file=//p' "$a/cand/bcawl3/bss-$I.conf")"
+# no bridge for its network: that password alone goes; the BSS, the radio and the other SSID stay, and it comes back
+net_up() { echo "$1" >> "$T/brlog"; echo "up $*" >> "$T/l2log"; [ "$1" != "${NOBR:-}" ]; }
+NOBR=brwifi100002; pn otherpassword > "$T/nets"; apply
+check "extra password, no bridge: said, an error of the service, its BSS alone again" "1 1 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf|" \
+	"$rc $(grep -c "BSS $I: its extra passwords for VLAN 20 are left out" "$T/out") $(echo "$cmds" | tr '\n' '|')"
+check "extra password, no bridge: neither file has it, both SSIDs run, the file is for root alone" "0 0 2 -rw-------" \
+	"$(grep -c otherpassword "$G/psk-$I") $(grep -c brwifi "$G/vlan-$I") $(hapd | tr ' ' '\n' | grep -c '^bcawl3') $(ls -l "$G/psk-$I" | cut -c1-10)"
+apply; check "extra password, no bridge: the next apply restarts nothing" "1 -" "$rc -$cmds"
+NOBR=; apply
+check "extra password: the bridge is there again: the BSS with its password" "0 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-$I")"
+net_up() { echo "$1" >> "$T/brlog"; echo "up $*" >> "$T/l2log"; return 0; }
+# on the FIRST access point of a radio
+{ net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|kidpassword"; } > "$T/nets"; rm -f "$T/slots"; apply
+{ net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|otherpassword"; } > "$T/nets"; apply
+check "extra password on a radio's first BSS: another one starts the radio again, with it" "0 REMOVE bcawl3|ADD bss_config=phy3:$G/hostapd-bcawl3.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-bcawl3")"
+sed -i 's/vlan=20/vlan=20 x=/; s/^network=2 /network=7 /' "$T/objs"; apply
+check "extra password: the same VLAN, another bridge: started again" "0 REMOVE bcawl3|ADD bss_config=phy3:$G/hostapd-bcawl3.conf| 20 bcawl3.v20 brwifi100007" "$rc $(echo "$cmds" | tr '\n' '|') $(cat "$G/vlan-bcawl3")"
+check "extra password: in no message" 0 "$(grep -cE 'kidpassword|otherpassword' "$T/out")"
+unset GT_BE98_VSTA; rm -f "$T/objs"; : > "$T/nets"; apply
+# 15d. [DPP] Wi-Fi Easy Connect: hostapd the configurator (dpp_apply after
+# every apply): one configurator for the process from a kept key, every BSS
+# of the network its configuration object, the anchor the QR bootstrap
+# (URI in $STATE/dpp/<id>.uri) and the PKEX code; keys made once, kept 0600
+DPP_DIR="$T/dppkeys"
+export GT_BE98_GEN_DPP_AKM=1	# dpp_akm=1 is for the tests only (gt-be98-wifi-gen)
+dp() { apply; : > "$T/dppcmds"; ( dpp_apply ) >> "$T/out" 2>&1; dcmds=$(cat "$T/dppcmds" | tr '\n' '|'); }
+{ net 1 home psk2sae password1 "2g 5gl" 1; printf 'dpp=1\ndpp_akm=1\ndpp_pkex=Code1234\n'; } > "$T/nets"
+rm -rf "$T/slots" "$DPP_DIR"; dp
+KEYHEX=30770201010420aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899
+check "dpp: first apply: keys made by hostapd (configurator, then the network's bootstrap), own Connector on both BSSes and no configuration object there, QR bootstrap + PKEX on the 2.4 GHz BSS, each bound to the network" \
+"bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_CONFIGURATOR_ADD key=$KEYHEX|bcawl3 DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=686f6d65 configurator=1|bcawl3 DPP_CONFIGURATOR_ADD|bcawl3 DPP_CONFIGURATOR_GET_KEY 1|bcawl3 DPP_CONFIGURATOR_REMOVE 1|bcawl3 DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX|bcawl3 DPP_BOOTSTRAP_SET 1  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl3 DPP_BOOTSTRAP_GET_URI 1|bcawl3 DPP_BOOTSTRAP_GEN type=pkex|bcawl3 DPP_BOOTSTRAP_SET 1  conf=sta-psk-sae-dpp ssid=686f6d65 pass=70617373776f726431 configurator=1|bcawl3 DPP_PKEX_ADD own=1 code=Code1234|bcawl0 DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=686f6d65 configurator=1|" "$dcmds"
+check "dpp: the URI of network 1 and its BSS, for the web UI" "DPP:C:81/1;M:00005e0053a0;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAD;;|bcawl3" \
+	"$(cat "$T/run/gt-be98-wifi/dpp/1.uri")|$(cat "$T/run/gt-be98-wifi/dpp/1.bss")"
+check "dpp: both keys kept, mode 600" "600 600" "$(stat -c %a "$DPP_DIR/configurator.key") $(stat -c %a "$DPP_DIR/net-1.key")"
+dp
+check "dpp: a second apply reuses the kept keys (no GET_KEY), same bootstrap" "0 1" \
+	"$(echo "$dcmds" | tr '|' '\n' | grep -c GET_KEY) $(echo "$dcmds" | tr '|' '\n' | grep -c "DPP_BOOTSTRAP_GEN type=qrcode mac=00:00:5e:00:53:a0 chan=81/1 key=$KEYHEX")"
+# a code does not outlive the name and password it was shown for, nor its network
+gk() { echo "$dcmds" | tr '|' '\n' | grep -c GET_KEY; }; kf() { ls "$DPP_DIR" 2>/dev/null | tr '\n' ' '; }
+cp "$T/nets" "$T/nets0"
+for x in 's/^passphrase=.*/passphrase=password9/' 's/^ssid=.*/ssid=other/' 's/^dpp_pkex=.*/dpp_pkex=Code5678/'; do sed -i "$x" "$T/nets"; dp; printf '%s ' "$(gk)"; dp; printf '%s ' "$(gk)"; done > "$T/dppk"
+check "dpp: a new key after another password and another name, once each, none after another code word" "1 0 1 0 0 0 " "$(cat "$T/dppk")"
+cp "$T/nets0" "$T/nets"; rm -f "$DPP_DIR/net-1.pkex"
+pk() { dp; printf '%s:%s ' "$(echo "$dcmds" | tr '|' '\n' | grep -c DPP_PKEX_ADD)" "$(cat "$T/run/gt-be98-wifi/dpp/1.pkex")"; }
+{ pk; sed -i 's/^passphrase=.*/passphrase=password9/' "$T/nets"; pk; pk; sed -i 's/^dpp_pkex=.*/dpp_pkex=Code5678/' "$T/nets"; pk; pk
+	sed -i 's/^ssid=.*/ssid=other/' "$T/nets"; pk; sed -i 's/^ssid=.*/ssid=home/' "$T/nets"; pk; } > "$T/dppw"
+check "dpp: a code word is off after another password or name, on again with another word or the old ones" \
+	"1:on 0:old 0:old 1:on 1:on 0:old 1:on " "$(cat "$T/dppw")"
+check "dpp: the word's record holds no word" "0 600" "$(grep -c Code "$DPP_DIR/net-1.pkex") $(stat -c %a "$DPP_DIR/net-1.pkex")"
+rm -f "$DPP_DIR/net-1.of"; dp
+check "dpp: a key without its record may be of an older password: a new one, with its record" "1 configurator.key net-1.key net-1.of net-1.pkex " "$(gk) $(kf)"
+echo FAILSET > "$T/dppfail"; dp; rm -f "$T/dppfail"
+check "dpp: hostapd does not bind the code: the code goes, no URI is shown" "1 no" "$(echo "$dcmds" | tr '|' '\n' | grep -c '^bcawl3 DPP_BOOTSTRAP_REMOVE 1$' | sed 's/^2$/1/') $([ -f "$T/run/gt-be98-wifi/dpp/1.uri" ] && echo yes || echo no)"
+{ cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=1; } > "$T/nets"; dp; k2=$(kf)
+sed -i 's/^dpp=1$/ dpp = 1 /' "$T/nets"; dp; dp
+check "dpp: dpp = 1 with spaces: the keys stay" "0 $k2" "$(gk) $(kf)"
+{ cat "$T/nets0"; net 2 second psk2sae password2 2g 2; echo dpp=0; } > "$T/nets"; dp
+check "dpp: a second network's key, forgotten with its dpp=1; network 1 keeps its own" "configurator.key net-1.key net-1.of net-1.pkex net-2.key net-2.of |configurator.key net-1.key net-1.of net-1.pkex " "$k2|$(kf)"
+mv "$T/nets" "$T/nets.away"; ( dpp_forget ) >> "$T/out" 2>&1; mv "$T/nets.away" "$T/nets"
+check "dpp: no list to be read: nothing is forgotten" "configurator.key net-1.key net-1.of net-1.pkex " "$(kf)"
+net 1 home psk2sae password1 "2g 5gl" 1 > "$T/nets"; dp
+check "dpp: the last dpp=1 gone: only the configurator's key stays" "configurator.key " "$(kf)"
+check "dpp: dpp= removed: the earlier state is cleared once, no URI left" "bcawl3 DPP_PKEX_REMOVE *|bcawl3 SET dpp_configurator_params |bcawl0 DPP_PKEX_REMOVE *|bcawl0 SET dpp_configurator_params |bcawl3 DPP_BOOTSTRAP_REMOVE *|bcawl3 DPP_CONFIGURATOR_REMOVE *| no" \
+	"$dcmds $(ls "$T/run/gt-be98-wifi/dpp" > /dev/null 2>&1 && echo yes || echo no)"
+dp
+check "dpp: and no DPP command at all once cleared" "" "$dcmds"
+unset GT_BE98_GEN_DPP_AKM
+: > "$T/nets"; apply
 
 # 16. a monitor radio: hostapd releases it, its primary goes down, <dev>mon
 # is created and tuned; back to AP: the monitor goes first, then the radio
@@ -512,6 +694,31 @@ check "txpower dropped: bcawl1 back to auto, none owned" "0 dev bcawl1 set txpow
 	"$rc $(grep txpower "$T/iwlog") $(cat "$T/run/gt-be98-wifi/txpower")"
 : > "$T/iwlog"; apply
 check "no txpower anywhere: no iw txpower call" "" "$(grep txpower "$T/iwlog")"
+# WIFI_FLOW_QUEUES: off by default, said to the driver at every apply, once per wiphy; the web UI's file wins
+fqlog() { awk '{ print $2, $6 }' "$T/fqlog" | tr '\n' ' '; cat "$T/run/gt-be98-wifi/flow-queues"; }
+fqcmds() { : > "$T/fqlog"; apply; echo "$rc $(fqlog)"; }
+check "flow queues: off by default, on each wiphy" "0 phy0 1 phy1 1 phy2 1 phy3 1 off" "$(fqcmds)"
+check "WIFI_FLOW_QUEUES=1: 8192 on each wiphy" "0 phy0 8192 phy1 8192 phy2 8192 phy3 8192 on" "$(WIFI_FLOW_QUEUES=1; fqcmds)"
+WIFI_FLOW_QUEUES=1; fqcmds > /dev/null
+check "flow queues on: nothing of hostapd touched" "" "$cmds"
+WIFI_FLOW_QUEUES=
+echo phy1 > "$T/net/bcawl2/phy80211/name"
+check "two radios on one wiphy: set once there" "0 phy0 8192 phy1 8192 phy3 8192 on" "$(WIFI_FLOW_QUEUES=1; fqcmds)"
+echo phy2 > "$T/net/bcawl2/phy80211/name"
+: > "$T/notxq-phy2"
+check "a driver that refuses them: the others set, no failed apply, said" "0 phy0 8192 phy1 8192 phy2 8192 phy3 8192 refused" "$(WIFI_FLOW_QUEUES=1; fqcmds)"
+check "a driver without them, off: that is off" "0 phy0 1 phy1 1 phy2 1 phy3 1 off" "$(fqcmds)"
+rm -f "$T/notxq-phy2"
+# (the real ap_override, stubbed above for the other checks, on a file of the web UI)
+fqfile() {	# $1: its line, $2: the setting of conf.d
+	( eval "$(sed -n '/^ap_override() {/,/^}/p' "${SVC:-$here/../src/init.d/gt-be98-wifi}")"
+	printf 'WIFI_NETWORKS="%s"\n%s\n' "$T/nets" "$1" > "$T/ap-conf"
+	WIFI_AP_CONF="$T/ap-conf"; WIFI_FLOW_QUEUES=$2; ap_override; echo "$WIFI_NETWORKS $WIFI_FLOW_QUEUES" )
+}
+for v in 'WIFI_FLOW_QUEUES="1"|0|1' 'WIFI_FLOW_QUEUES=1|0|1' 'WIFI_FLOW_QUEUES="0"|1|0' '|1|1' 'WIFI_FLOW_QUEUES="2"|0|0' 'WIFI_FLOW_QUEUES="1; x"|0|0'; do
+	w=${v#*|}
+	check "the web UI's file [${v%%|*}], the settings ${w%|*}" "$T/nets ${w#*|}" "$(fqfile "${v%%|*}" "${w%|*}")"
+done
 # a monitor alone (no BSS anywhere): the process stops, the monitor is made
 { printf 'radio=5gl\nmonitor=1\n'; printf 'radio=2g\nmonitor=1\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
 : > "$T/iwlog"; apply
@@ -921,6 +1128,40 @@ check "R1 status: the previous-settings line, non-zero" "yes 1" \
 	"$(grep -q ' E radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed: ' "$T/out" && echo yes || echo no) $src"
 : > "$T/out"; ( prev_report ) >> "$T/out" 2>&1
 check "R1 prev_report outside the apply that restored: the same line, a warning" "1" "$(grep -c '! radio bcawl0 (5gl): previous settings running (country=FR); the saved settings (country=FR channel=44 width=40) failed' "$T/out")"
+# R1a: the previous settings come back with the passwords of NOW: one that was taken out stays out, a kept one works
+rm -rf "$T/slots" "$T"/state-* "$T/fail" "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"; export GT_BE98_VSTA=1
+printf 'network=2 name=kids vlan=20\nnetwork=3 name=work vlan=30\n' > "$T/objs"
+xn() { net 1 a psk2 password1 "2g 5gl" 1; for x in "$@"; do echo "extra_password=$x"; done; }
+for c in "both gone" "one gone" "WPA3 now"; do
+	rm -f "$T/fail"; : > "$T/nets"; at 3990	# (nothing of the round before)
+	rm -rf "$T/slots" "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+	xn "20|kid|kidpassword" "30|work|workpassword" > "$T/nets"; at 4000; at 4001
+	case $c in
+	both*) xn > "$T/nets"; w="0 0|" ;;
+	one*) xn "30|work|workpassword" > "$T/nets"; w="0 1|30 bcawl0.v30 brwifi100003" ;;
+	*) xn | sed 's/=psk2$/=sae/' > "$T/nets"; w="0 0|" ;;
+	esac
+	sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4002
+	check "R1a previous settings, extra passwords, $c: put back, with the passwords of now" "ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf $w 1 -rw-------" \
+		"$(echo "$cmds" | tail -n1) $(grep -c kidpassword "$GD/bcawl0/psk-bcawl0") $(grep -c workpassword "$GD/bcawl0/psk-bcawl0")|$(grep . "$GD/bcawl0/vlan-bcawl0") $(grep -c '^wpa_passphrase=password1$' "$GD/bcawl0/hostapd-bcawl0.conf") $(ls -l "$GD/bcawl0/psk-bcawl0" | cut -c1-10)"
+done
+# R1a2: a password is taken out WHILE the previous settings run, on a later network of the radio: gone at once
+rm -f "$T/fail"; : > "$T/nets"; at 3990; rm -rf "$T/slots" "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+xn2() { net 1 a sae password1 "2g 5gl" 1; net 9 b psk2 password9 "2g 5gl" 9; for x in "$@"; do echo "extra_password=$x"; done; }
+xn2 "20|kid|kidpassword" > "$T/nets"; at 4000; at 4001
+{ printf 'radio=5gl\nchannel=44\nwidth=40\n'; xn2 "20|kid|kidpassword"; } > "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4002; at 4003
+a="$cmds $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"
+{ printf 'radio=5gl\nchannel=44\nwidth=40\n'; xn2; } > "$T/nets"; at 4004
+check "R1a2: previous settings run: left alone, the password works; taken out: the radio is started without it" " 1|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf 0" \
+	"$a|$(echo "$cmds" | tail -n1) $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"
+at 4005; check "R1a2: and then left alone again" "0 -" "$rc -$cmds"
+# the record of a radio's settings never holds a secret that stands in its block, however the list is written
+{ printf ' radio = 5gl\n channel=44\n passphrase=Inthewrongplace1\n network=1\n passphrase=password1\n'; } > "$T/rb"
+check "radio_block: an indented list: the radio's own options, no passphrase" "country=FR channel=44" "$(WIFI_NETWORKS=$T/rb; radio_block 5gl)"
+rm -f "$T/fail"; : > "$T/nets"; at 3991; rm -rf "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+unset GT_BE98_VSTA; rm -rf "$T/objs" "$T/slots" "$T/fail"
+{ net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"; at 3000; at 3001
+sed -i '1i radio=5gl\nchannel=44\nwidth=40' "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 3002
 # R1b: another new save that fails too: tried once, the previous ones back again, a new record
 sed -i 's/^channel=44$/channel=48/' "$T/nets"; at 3300
 check "R1b another new save (48): tried, failed, previous back; the record names 48" \
@@ -1112,6 +1353,12 @@ check "root: the backhaul BSS's accept_mac_file names gen/ (not gen.new/), the f
 	"$(grep -h '^accept_mac_file=' "$G"/bss-bcawl0-1.conf) $(cat "$G/accept-bcawl0-1")"
 rm -f "$T/l2bhs"; : > "$T/meshlog"; apply
 check "root unchanged: the hook kept (not started again), synced" "0|sync" "$(grep -c '^action' "$T/meshlog")|$(tr '\n' '|' < "$T/meshlog" | sed 's/|$//')"
+# hostapd died in this start: the hook never attaches. The start ends all the same (rc 1), leaves no hostapd_cli behind, and the next one attaches it
+kill "$(cat "$T/run/gt-be98-mesh-bcawl0-1.pid")"; rm -f "$T/run/gt-be98-mesh-bcawl0-1.pid"; : > "$T/noattach"; t0=$(date +%s); export GT_BE98_MESH_WAIT=1; apply; unset GT_BE98_MESH_WAIT
+check "root, no hostapd to attach to: rc 1 in under 8 s, the waiting hostapd_cli ended" "1 yes yes" \
+	"$rc $([ $(($(date +%s) - t0)) -lt 8 ] && echo yes || echo no) $(p=$(cat "$T/noattach"); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null && echo yes || echo no)"
+rm -f "$T/noattach"; : > "$T/meshlog"; apply
+check "... the next reload starts the hook" "0 1" "$rc $(grep -c '^action' "$T/meshlog")"
 { printf 'radio=5gl\nchannel=36\nwidth=80\n'; net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"
 p=$(cat "$T/run/gt-be98-mesh-bcawl0-1.pid"); : > "$T/meshlog"; apply
 check "backhaul removed: its hook stopped (pid file gone, process gone)" "no no" \
@@ -1182,6 +1429,18 @@ check "MLO start: the radios added MAP first (6g), then 2g, then 5gh, then 5gl; 
 check "MLO start: the MLD state recorded" "yes yes" "$([ -f "$T/run/gt-be98-wifi/mld" ] && echo yes || echo no) $([ -f "$T/run/gt-be98-wifi/mld.applied" ] && echo yes || echo no)"
 : > "$T/daemon"; apply
 check "MLO unchanged: no command, no restart" "|" "$(printf '%s' "$cmds" | tr '\n' ' ')|$(cat "$T/daemon")"
+# a blocked client on it: one list per link, each pushed to its own socket (hostapd refuses it there: no MAC ACL offload for an AP MLD)
+mkdir -p "$T/run/hostapd"; : > "$T/run/hostapd/mld0_link0"; : > "$T/run/hostapd/mld0_link1"
+{ mlo_nets; echo block=$B1; } > "$T/nets"; apply; c0=$cmds; dn
+check "MLO block: no BSS changed; pushed on both links, on the two plain BSSes and on the two placeholders (they have its password)" \
+	"- bcawl0 DENY_ACL ADD_MAC $B1|bcawl1 DENY_ACL ADD_MAC $B1|bcawl2 DENY_ACL ADD_MAC $B1|bcawl3 DENY_ACL ADD_MAC $B1|mld0_link0 DENY_ACL ADD_MAC $B1|mld0_link1 DENY_ACL ADD_MAC $B1|" \
+	"-$c0 $(echo "$dcmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+mlo_nets > "$T/nets"; apply; dn
+check "MLO unblock: taken off both links" 2 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^mld0_link[01] DENY_ACL DEL_MAC $B1$")"
+rm -f "$T"/denyl-* "$T/run/hostapd/mld0_link0" "$T/run/hostapd/mld0_link1"
+{ mlo_nets; echo allow=$B1; } > "$T/nets"; apply; mkdir -p "$T/run/hostapd"; : > "$T/run/hostapd/mld0_link0"; : > "$T/run/hostapd/mld0_link1"; an
+check "MLO allow: on both links, the two plain BSSes and the two placeholders" "bcawl0 bcawl1 bcawl2 bcawl3 mld0_link0 mld0_link1 " "$(echo "$acmds" | tr '|' '\n' | sed -n "s/ ACCEPT_ACL ADD_MAC $B1\$//p" | LC_ALL=C sort | tr '\n' ' ')"
+hap_down_all; rm -f "$T"/allowl-* "$T/run/hostapd/mld0_link0" "$T/run/hostapd/mld0_link1"; mlo_nets > "$T/nets"; apply
 # a link radio's change (6 GHz channel): the whole hostapd, the old one awaited, mld0 made again, the MAP first
 : > "$T/daemon"; : > "$T/iwlog"; mlo_nets 53 > "$T/nets"; apply
 check "MLO 6 GHz change: rc" 0 $rc
@@ -1247,7 +1506,7 @@ rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 check "MLO network isolated, alone on its bridge: the bridge whole" '0 "brwifi1" ""' \
 	"$rc $(sed -n 's/^WIFI_ISOLATE=//p' "$T/run/gt-be98-wifi/l2.conf") $(sed -n 's/^WIFI_ISOLATE_BSS=//p' "$T/run/gt-be98-wifi/l2.conf")"
 { mlo_nets; echo isolate=1; net 5 open sae password5 2g 10; } > "$T/nets"; apply
-check "MLO network isolated on a shared bridge: its plain BSSes and mld0, once" '0 "" "bcawl3 bcawl0 mld0"' \
+check "MLO network isolated on a shared bridge: its plain BSSes, the placeholders and mld0, once" '0 "" "bcawl3 bcawl0 bcawl1 mld0 bcawl2"' \
 	"$rc $(sed -n 's/^WIFI_ISOLATE=//p' "$T/run/gt-be98-wifi/l2.conf") $(sed -n 's/^WIFI_ISOLATE_BSS=//p' "$T/run/gt-be98-wifi/l2.conf")"
 rm -f "$T/run/gt-be98-wifi/mld.load"; hap_down_all; rm -f "$T/slots"
 # MLO-STALE-MLD-DELETE-TRAP: the last AP MLD of a module load gone -> the module reloaded (stop with
@@ -1323,6 +1582,17 @@ echo 'release-mode no' > "$T/release"; echo 'bcawl2 hw_mode=a' > "$T/fault"; mlo
 check "MLO RLG hook: the 6 GHz link's saved settings hooked, its previous settings put back unhooked, running" "1 yes 0 yes" \
 	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(cat "$GD"/bcawl2/*.conf | grep -c gt_be98_fault_injected) $(hapd | grep -qw bcawl2 && echo yes || echo no)"
 rm -f "$T/fault" "$T/release"; unset WIFI_FAULT_FILE GT_BE98_RELEASE_FILE; mlo_nets > "$T/nets"; apply; apply
+# the FIRST save after a start (no reload in between that saw the radios run): they have settings to go back to
+hap_down_all; rm -rf "$GD" "$PV" "$T/run/gt-be98-wifi/cand" "$T/run/gt-be98-wifi/failed"; mlo_nets > "$T/nets"; apply
+echo '/gen/hostapd-bcawl2' > "$T/fail"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG: a refused first save after a start: the previous settings run" "1 yes yes" \
+	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(hapd | grep -qw bcawl2 && echo yes || echo no)"
+rm -f "$T/fail"; mlo_nets > "$T/nets"; apply; apply
+# neither the saved nor the previous settings start: a record, so that somebody tries again
+echo 'hostapd-bcawl2' > "$T/fail"; mlo_nets 53 > "$T/nets"; apply
+check "MLO RLG: both refused: a failure record with a retry time, no previous record" "1 no 1 1" \
+	"$rc $([ -f "$PV/bcawl2" ] && echo yes || echo no) $(grep -c '^next=[1-9]' "$T/run/gt-be98-wifi/failed/bcawl2" 2>/dev/null) $(grep -c '^given_up=0' "$T/run/gt-be98-wifi/failed/bcawl2" 2>/dev/null)"
+rm -f "$T/fail"; mlo_nets > "$T/nets"; apply; apply
 # RC16 interaction: the last MLO network deleted (the module reloaded) and the 5 GHz-high radio's new
 # settings refused: its previous settings carried the MLD, so they are NOT put back (no MLD re-made)
 echo '/gen/hostapd-bcawl1' > "$T/fail"; mlo_nets 37 0 > "$T/nets"; RCS=started; : > "$T/modlog"; : > "$T/iwlog"; rc reload
@@ -1383,6 +1653,15 @@ check "KO-LIST-PATH: an AP MLD added, list path only in the -ap file: reloaded a
 unset WIFI_NETWORKS; check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (2 for mld_ap=1 without mld_2g)" "2" "$(mlo_members_want)"
 mlo_nets | sed 's/^mld_ap=1$/mld_ap=1\nmld_2g=1/' > "$T/nets"; unset WIFI_NETWORKS
 check "KO-LIST-PATH: mlo_members_want reads the -ap file's list (3 with mld_2g=1)" "3" "$(mlo_members_want)"
+# [MLD-STALE-LIST-PATH] mld_stale renders the list as apply will (the -ap file's path, ap_override): on the box (q48, 12-21)
+# every web UI add beside an AP MLD read "the last MLO network is gone" and reloaded the Wi-Fi module: with WIFI_NETWORKS
+# empty (conf.d: WIFI_NETWORKS= set but empty, as here) the render had no list at all. Scored on mld_stale itself, the MLD of this load recorded as on the box.
+echo "02:00:00:00:00:01" > "$T/run/gt-be98-wifi/mld.load"
+{ mlo_nets; printf 'network=2\nssid=guest\nsecurity=psk2\npassphrase=password2\nbands=2g 5gl\nvlan=20\n'; } > "$T/nets"; WIFI_NETWORKS=
+check "MLD-STALE-LIST-PATH: a plain network added beside the AP MLD, list path only in the -ap file: not stale (no module reload)" "1" "$(mld_stale; echo $?)"
+{ mlo_nets 37 0; printf 'network=2\nssid=guest\nsecurity=psk2\npassphrase=password2\nbands=2g 5gl\nvlan=20\n'; } > "$T/nets"; WIFI_NETWORKS=
+check "MLD-STALE-LIST-PATH control: the MLD deleted, list path only in the -ap file: stale" "0" "$(mld_stale; echo $?)"
+rm -f "$T/run/gt-be98-wifi/mld.load"
 WIFI_NETWORKS=$SAVE_NETS; WIFI_AP_CONF=/nonexistent/gt-be98-wifi-ap
 # [KO-IDENT] as on the box: no srcversion at all (no MODULE_SRCVERSION_ALL, no MODULE_VERSION); the loaded module
 # is known by its GNU build-id note (sysfs notes), found among the module file's bytes (q626: srcversion read
@@ -1517,6 +1796,13 @@ check "control: no listed bridge wants its VLAN: kept (net_prune's, after the ne
 check "apply calls net_yield before the first net_up" yes \
 	"$(awk '/^\tnet_yield$/ { y = NR } /net_up "\$b" "\$t" "\$v"/ && !u { u = NR } END { print (y && y < u) ? "yes" : "no" }' "$here/../src/init.d/gt-be98-wifi")"
 rm -f "$T/run/gt-be98-wifi/l2nets"
+
+# ---- 802.11r (ft=1): the bands of a network name one key holder; no key is kept ----
+G=$T/run/gt-be98-wifi/gen
+{ net 10 home sae "correct horse battery" "2g 5gl" 10; echo ft=1; } > "$T/nets"; apply
+check "ft=1: rc 0, one key holder in the sections of both bands, no key file" "0 2 1 no" \
+	"$rc $(grep -l '^nas_identifier=ft-' "$G"/sec-* | wc -l | tr -d ' ') $(grep -h '^nas_identifier=' "$G"/sec-* | sort -u | wc -l | tr -d ' ') $([ -e "$T/run/gt-be98-wifi/ft.key" ] && echo yes || echo no)"
+apply; check "the next apply sends hostapd nothing" "0 " "$rc $cmds"
 
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; cat "$T/out"; fi
 exit $fail

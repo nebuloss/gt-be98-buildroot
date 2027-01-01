@@ -4,7 +4,12 @@
 #
 # Healthy = an IPv4 address with global scope on some interface (the USB
 # lifeline or rnr0, from dhcpcd) AND a login service running (sshd, or the
-# optional gt-be98-telnet lifeline). The watchdog daemon (gt-be98-wdtd) uses
+# optional gt-be98-telnet lifeline). An address on a bridge none of whose ports
+# has a link (a gateway network's own address is there from the start) reaches
+# nobody: on a TRIAL start (the booted slot is not the committed one) it does not
+# count, else a new image with dead Ethernet and Wi-Fi never fell back. With our
+# slot committed it counts as before: a reset would bring back the same image,
+# and a router whose cables are out must not restart in circles. The watchdog daemon (gt-be98-wdtd) uses
 # this: a box that stays unhealthy is reset back to the committed slot
 # instead of being petted forever while nobody can reach it.
 # Extra check: HEALTH_EXTRA in /etc/conf.d/gt-be98-watchdog (a command; its
@@ -15,8 +20,29 @@ quiet=0
 say() { [ $quiet = 1 ] || echo "$*"; }
 ok=0
 
-addrs=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $2 "=" $4}' | tr '\n' ' ')
-if [ -n "$addrs" ]; then say "address: $addrs"; else say "address: NONE"; ok=1; fi
+SYSNET=${GT_BE98_SYSNET:-/sys/class/net}	# (the test's tree)
+linked() {	# is there a link behind device $1: a port of the bridge, or no bridge at all
+	local p
+	[ -d "$SYSNET/$1/brif" ] || return 0
+	for p in "$SYSNET/$1/brif"/*; do
+		[ "$(cat "$SYSNET/${p##*/}/carrier" 2>/dev/null)" = 1 ] && return 0
+	done
+	return 1
+}
+# booted slot and committed slot are known, and differ
+trial() {
+	local s
+	s=$(gt-be98-boot-other-slot --check 2>/dev/null | sed -n 's/^booted slot \([12]\), committed \([12]\),.*/\1 \2/p')
+	[ -n "$s" ] && [ "${s% *}" != "${s#* }" ]
+}
+addrs= dead=
+for a in $(ip -4 -o addr show scope global 2>/dev/null | awk '{print $2 "=" $4}'); do
+	if linked "${a%%=*}"; then addrs="$addrs$a "; else dead="$dead$a "; fi
+done
+if [ -n "$addrs" ]; then say "address: $addrs"
+elif [ -z "$dead" ]; then say "address: NONE"; ok=1
+elif trial; then say "address: NONE on a link (trial start; no port with a link: $dead)"; ok=1
+else say "address: $dead(no port with a link)"; fi
 
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
 login=

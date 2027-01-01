@@ -72,7 +72,10 @@
 #                                   generator's -Y) when it was not
 #                                   associated for STA_BAND_WAIT s (90; the
 #                                   order wraps: after the last band the
-#                                   first), or associated with a signal
+#                                   first; every round of the order without
+#                                   an association doubles that wait, up to
+#                                   STA_BAND_RETURN: each move restarts the
+#                                   access points of two radios), or associated with a signal
 #                                   weaker than -STA_BAND_WEAK dBm (82) for
 #                                   STA_BAND_WEAK_TIME s (120; forward only,
 #                                   never from the last band); on a band
@@ -719,16 +722,30 @@ band_move() {	# dev from to why
 	[ -z "$RELOAD" ] || $RELOAD > /dev/null 2>&1
 	return 0
 }
+# how long to wait on a band for an association: STA_BAND_WAIT in the first round
+# of the order $1, twice as long in each further one ($BANDF.tries: the moves
+# since the last association)
+band_wait() {
+	local w=$STA_BAND_WAIT n k=1 o=$1
+	n=$(cat "$BANDF.tries" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	while [ "$o" != "${o#*,}" ]; do o=${o#*,}; k=$((k + 1)); done
+	while [ "$n" -ge "$k" ] && [ "$w" -lt "$STA_BAND_RETURN" ]; do w=$((w * 2)); n=$((n - k)); done
+	# (never under the wait asked for)
+	[ "$w" -le "$STA_BAND_RETURN" ] || [ "$w" = "$STA_BAND_WAIT" ] || w=$STA_BAND_RETURN
+	echo "$w"
+}
 bandstep() {
-	local d=$1 r cur ord first t st since ok weak rssi nx why=''
-	r=$(band_plan) || { rm -f "$S/band" "$BANDF"; return 0; }
+	local d=$1 r cur ord first t st since ok weak rssi nx why='' w
+	r=$(band_plan) || { rm -f "$S/band" "$BANDF" "$BANDF.tries"; return 0; }
 	cur=${r%% *}; ord=${r#* }; first=${ord%%,*}; t=$(now)
 	[ "$(bs_get band)" = "$cur" ] || { rm -f "$S/band"; bs_set "band $cur" "since $t"; }
 	since=$(bs_get since); ok=$(bs_get ok); weak=$(bs_get weak)
 	st=$(wpa_state "$d")
 	nx=$(band_next "$cur" "$ord")
+	w=$(band_wait "$ord")
 	if [ "$st" = COMPLETED ]; then
 		bs_set "ok $t"
+		rm -f "$BANDF.tries"
 		rssi=$(wcli "$d" signal_poll | sed -n 's/^RSSI=\(-\{0,1\}[0-9][0-9]*\)$/\1/p' | head -n1)
 		if [ -n "$rssi" ] && [ "$rssi" -lt "-$STA_BAND_WEAK" ]; then
 			[ -n "$weak" ] || { weak=$t; bs_set "weak $t"; }
@@ -743,8 +760,9 @@ bandstep() {
 			band_move "$d" "$cur" "$first" "on a fallback band for ${STA_BAND_RETURN}s: the first band of the order is tried again"
 			return 0
 		fi
-	elif [ $((t - ${ok:-$since})) -ge "$STA_BAND_WAIT" ] && [ $((t - since)) -ge "$STA_BAND_WAIT" ]; then
-		why="not associated for ${STA_BAND_WAIT}s (${st:-no supplicant})"
+	elif [ $((t - ${ok:-$since})) -ge "$w" ] && [ $((t - since)) -ge "$w" ]; then
+		why="not associated for ${w}s (${st:-no supplicant})"
+		[ "${nx% *}" = "$cur" ] || echo $(($(cat "$BANDF.tries" 2>/dev/null || echo 0) + 1)) > "$BANDF.tries"
 	fi
 	[ -n "$why" ] && [ "${nx% *}" != "$cur" ] || return 0
 	band_move "$d" "$cur" "${nx% *}" "$why"

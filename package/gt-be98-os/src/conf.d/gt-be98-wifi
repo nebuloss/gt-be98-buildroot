@@ -59,6 +59,10 @@ WIFI_ISOLATE=
 # election against the LAN router's, so only where the LAN has no querier).
 WIFI_MCAST_TO_UNICAST=1
 WIFI_MCAST_QUERIER=0
+# 1 = a queue per connection of each client, taken in turn: a call or a game is
+# not held up by a download of the same device. Off by default. No effect on
+# traffic the network chip sends by itself (Wi-Fi acceleration "full").
+WIFI_FLOW_QUEUES=0
 # the one hostapd process: extra options, global control socket, and the
 # ctrl_interface of the generated BSSes
 HOSTAPD_ARGS=

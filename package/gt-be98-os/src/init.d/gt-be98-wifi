@@ -183,6 +183,15 @@
 # by the regulatory limits); $STATE/txpower lists the radios set, and a
 # radio no longer listed goes back to `auto` (the firmware's own target).
 #
+# Flow queues (WIFI_FLOW_QUEUES=1, off by default; one switch for the router: the
+# radios of the MLO build share one wiphy): the driver keeps a queue per
+# connection of each client and takes them in turn, so a call is not behind a
+# download of the same device (`iw phy <phy> set txq limit 8192` frames per
+# radio; 1 = off). Set on each radio's wiphy after every start and reload: a
+# radio that was re-probed has a new wiphy, and the reload that follows sets it
+# again. A driver that refuses it is a warning, never a failed start.
+# $STATE/flow-queues, for the web UI: on, off or refused.
+#
 # Station (Wi-Fi uplink, client mode: a station= block of the list): the
 # radio's netdev bcawlN becomes a STATION run by wpa_supplicant (the
 # firmware's AP+STA model: the station is bsscfg 0, the APs are
@@ -240,9 +249,12 @@
 # network: as before), else its isolated SSIDs' BSS netdevs go into
 # WIFI_ISOLATE_BSS (l2.conf; gt-be98-netguard keeps both). An MLO network
 # (mld_ap=1) has its plain BSSes and its AP MLD mld<k>, ONE port for all its
-# links: isolate=1 holds for each of them (not for the hidden placeholder
-# BSSes gt-be98-mlo-<band>: isolated only with the whole bridge). The port of
-# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS. A Linux bridge
+# links: isolate=1 holds for each of them, and for the hidden placeholder
+# BSSes gt-be98-mlo-<band> of the first MLO network (its password opens them:
+# D-MLO-ISO-3). The port of
+# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS, and so does the
+# port of an extra password's devices (extra_password=: <netdev>.v<vlan>, in the
+# bridge of THAT VLAN, which counts the SSID as one of its own: plan pwnet). A Linux bridge
 # isolates PORT FROM PORT: an isolated BSS reaches the non-isolated members
 # of its network (the trunk VLAN, the jacks, the gateway address, a
 # non-isolated SSID's clients), never another isolated port.
@@ -415,6 +427,8 @@ ap_override() {
 	WIFI_NETWORKS=$(sed -n 's/^WIFI_NETWORKS="\{0,1\}\([A-Za-z0-9/_.-]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
 	t=$(sed -n 's/^WIFI_MAX_BSS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$f" | tail -n1)
 	[ -z "$t" ] || WIFI_MAX_BSS=$t
+	t=$(sed -n 's/^WIFI_FLOW_QUEUES="\{0,1\}\([01]\)"\{0,1\}$/\1/p' "$f" | tail -n1)
+	[ -z "$t" ] || WIFI_FLOW_QUEUES=$t
 }
 
 # rnr0..rnr3 (the GT-BE98's ports); rnr4..rnr6 only where the board has the
@@ -515,18 +529,19 @@ vlan_prune() {
 # isolate the Wi-Fi ports (bcawl*, an AP MLD's mld<k>: the names of
 # gt-be98-netguard's rule 3) of the WIFI_ISOLATE bridges and the
 # WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header)
-# with their 4-address clients' ports <netdev>.sta<n> (matched by the
+# with their 4-address clients' ports <netdev>.sta<n> and the ports of their
+# extra passwords <netdev>.v<vlan> (matched by the
 # netdev, never listed: the guard reads no name with a dot), never the trunk
 # VLAN
 isolate_ports() {
-	local b p f
+	local b p f o
 	for b in $1; do
 		for p in "/sys/class/net/$b/brif"/*; do
 			[ -e "$p" ] || continue
 			p=${p##*/}
 			case "$p" in bcawl*|mld[0-9]*) ;; *) continue ;; esac
-			f=off
-			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" ${p%%.sta[0-9]*} "*) f=on ;; esac
+			f=off; o=${p%%.sta[0-9]*}; o=${o%%.v[0-9]*}
+			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" $o "*) f=on ;; esac
 			bridge link set dev "$p" isolated $f
 		done
 	done
@@ -783,9 +798,29 @@ br_prune() {
 	done
 }
 
+# extra passwords whose network has no bridge (not in $1: net_up refused it, said there): those passwords alone are
+# left out, not the radio. The BSS gets another sum, so it starts again once the bridge is there
+pw_bridges() {
+	local f i v b bad rc=0
+	for f in "$STATE"/gen/vlan-*; do
+		[ -f "$f" ] || continue
+		i=${f##*/vlan-}; bad=
+		while read -r v _ b; do case " $1 " in *" $b "*) ;; *) bad="$bad $v" ;; esac; done < "$f"
+		for v in $bad; do
+			eerror "BSS $i: its extra passwords for VLAN $v are left out: that network has no bridge"
+			rc=1
+			# (contents replaced, not the files: they are for root alone)
+			b=$(grep -v "^$v " "$f"); echo "$b" > "$f"
+			b=$(grep -v "^vlanid=$v " "$STATE/gen/psk-$i"); echo "$b" > "$STATE/gen/psk-$i"
+			sed -i "s/^\(bss [^ ]* $i .*\)\$/\1-no$v/" "$STATE/gen/plan"
+		done
+	done
+	return $rc
+}
+
 # a config may only name bcawl* netdevs (bss= also mld<k>) and listed bridges
 conf_check() {
-	local c=$1 brs=$2 v
+	local c=$1 brs=$2 v w
 	# shellcheck disable=SC2013 # netdev names: no whitespace
 	for v in $(sed -nE 's/^(interface|bss)=/\1:/p' "$c"); do
 		case "$v" in
@@ -802,6 +837,30 @@ conf_check() {
 		*) eerror "$c: bridge=$v is not in WIFI_BRIDGES"; return 1 ;;
 		esac
 	done
+	# the bridges of extra passwords (vlan_file=): hostapd makes one that is not there, and deletes it at its stop
+	# shellcheck disable=SC2013 # generated paths and bridge names: no whitespace
+	for v in $(sed -n 's/^vlan_file=//p' "$c"); do
+		[ -f "$v" ] || { eerror "$c: vlan_file=$v: missing"; return 1; }
+		for w in $(awk '{ print $3 }' "$v"); do
+			case " $brs " in *" $w "*) ;; *) eerror "$c: vlan_file= names $w, not in WIFI_BRIDGES"; return 1 ;; esac
+		done
+	done
+}
+
+# an extra password's VLAN interface (<BSS>.v<vlan>) belongs in the bridge of its network; hostapd starts also when it did not
+# get there, and its devices would then talk to this router itself: nothing from such an interface is taken or forwarded
+# (in its bridge a frame enters by the bridge, so these rules never see it)
+pw_guard() {
+	local i t=gt_be98_wifi_vlan
+	i=$(cat "$STATE"/gen/vlan-* "$STATE"/good/*/vlan-* 2>/dev/null | awk 'NF > 2 { print "\"" $2 "\"" }' | sort -u | paste -sd, -)
+	[ -n "$i" ] || [ -e "$STATE/pw-guard" ] || return 0
+	{
+		echo "table inet $t"; echo "delete table inet $t"
+		[ -z "$i" ] || { echo "table inet $t {"
+			for c in input forward; do echo "	chain $c { type filter hook $c priority -10; policy accept; iifname { $i } counter drop; }"; done
+			echo "}"; }
+	} | nft -f - || { eerror "the rules for the interfaces of extra passwords could not be loaded"; return 1; }
+	if [ -n "$i" ]; then : > "$STATE/pw-guard"; else rm -f "$STATE/pw-guard"; fi
 }
 
 # interface= of a config (the first one: bss= sections follow it)
@@ -850,13 +909,24 @@ hap_daemon_stop() {
 			--retry "TERM/${HOSTAPD_STOP_WAIT:-30}/KILL/5"
 		eend $?
 	fi
-	rm -f "$HAP_PID" "$STATE/hostapd.args" "$(hap_global)"
+	rm -f "$HAP_PID" "$STATE/hostapd.args" "$STATE/hostapd.failed" "$(hap_global)"
 	rm -rf "$STATE/applied"
 	mld_down
 }
 
 # hostapd with only its global control socket; the radios are added to it
+# $STATE/hostapd.failed: it should run and could not be started. $STATE/applied
+# is empty then and names no radio, so gt-be98-wifi-reprobe needs it said to try
+# again (as after a death: bounded)
 hap_daemon_start() {
+	hap_daemon_try && { rm -f "$STATE/hostapd.failed"; return 0; }
+	ewarn "hostapd did not start: once more"
+	hap_daemon_stop
+	hap_daemon_try && { rm -f "$STATE/hostapd.failed"; return 0; }
+	: > "$STATE/hostapd.failed"
+	return 1
+}
+hap_daemon_try() {
 	local g n=0
 	g=$(hap_global)
 	mkdir -p "$STATE/applied" "${g%/*}" "${HOSTAPD_CTRL:-$RUNDIR/hostapd}"
@@ -918,6 +988,24 @@ id_record() {
 	mkdir -p "$STATE/ids" && echo "$i" > "$STATE/ids/$1"
 }
 
+# $STATE/missing/<dev>: a radio of this box whose netdev was not there when the
+# service looked for it (a firmware that died while it loaded and is probed
+# again, a slow probe). It is in no plan, so nothing else would ever start it:
+# gt-be98-wifi-reprobe runs a reload once it is there
+missing_record() {
+	local p d
+	rm -rf "$STATE/missing"; mkdir -p "$STATE/missing"
+	[ -n "${WIFI_NETWORKS:-}${HOSTAPD_CONFS:-}" ] || return 0
+	for p in ${WIFI_RADIO_DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
+		d=${p#*=}
+		# one this service started and that went away is the re-probe's (ids)
+		if [ -e "$SYSNET/$d" ] || [ -f "$STATE/ids/$d" ]; then continue; fi
+		echo absent > "$STATE/missing/$d"
+		ewarn "radio $d (${p%%=*}) is not there: its networks are off the air until it comes"
+		slog "radio $d (${p%%=*}) is not there: its networks are off the air until it comes"
+	done
+}
+
 # the radios the driver re-probed since this service started them (netdev
 # present under another ifindex than the one recorded) -> REPROBED, taken
 # once at the start of an apply: the station and the hostapd unit of one
@@ -964,6 +1052,10 @@ ids_prune() {
 #                          virtual interface on a station radio
 
 unit_line() { sed -n "s/^$2 //p" "$1" 2>/dev/null; }
+
+# what a radio's saved settings are known by while its previous ones run: every BSS counts, so a password that was
+# changed or taken out on any of its networks has the saved settings tried again and the previous ones lose it
+unit_key() { { unit_line "$1" radio; unit_line "$1" bss; } | paste -sd' ' -; }
 
 # the first interface of unit file $1 (a unit without one: radio netdev $2)
 unit_first() {
@@ -1122,9 +1214,11 @@ band_of() { awk -v d="$1" '$1 == "radio" && $3 == d { print $2; exit }' "$STATE/
 # radio block holds none)
 radio_block() {
 	awk -v b="$1" '
-		/^[ \t]*(#|$)/ { next }
+		{ sub(/^[ \t]+/, ""); sub(/[ \t]*=[ \t]*/, "=") }
+		/^(#|$)/ { next }
 		/^country=/ && !inb { c = $0; next }
 		/^(network|radio|station|backhaul)=/ { inb = ($0 == "radio=" b); next }
+		inb && /^[^=]*(pass|secret|psk|ssid|pkex|sae|key)/ { next }	# no setting of a radio: never in the log
 		inb && /=/ { s = s " " $0 }
 		END { print (c == "" ? "country=FR" : c) s }' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null |
 		tr -d '\000-\037' | cut -c1-240
@@ -1142,7 +1236,7 @@ cand_save() {
 		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
 	done
 	# shellcheck disable=SC2013 # generated paths: no whitespace
-	for f in $(sed -n 's/^accept_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	for f in $(sed -n 's/^\(accept_mac_file\|deny_mac_file\|wpa_psk_file\|vlan_file\)=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
 	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
 	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
 	f=$(band_of "$d"); echo "$f" > "$t/band"
@@ -1155,6 +1249,19 @@ good_promote() {
 	[ -d "$STATE/cand/$1" ] || return 0
 	rm -rf "$STATE/good/$1"; mkdir -p "$STATE/good"
 	mv "$STATE/cand/$1" "$STATE/good/$1"
+}
+
+# every radio that runs, before the process is stopped for a change of one: the
+# stop forgets what is applied, and without this the first save after a start
+# had no settings to go back to
+good_promote_all() {
+	local a d
+	for a in "$STATE"/applied/*; do
+		[ -f "$a" ] || continue
+		d=${a##*/}
+		[ -d "$STATE/cand/$d" ] && [ "$(bss_state "$(unit_first "$a" "$d")")" = ENABLED ] || continue
+		good_promote "$d"
+	done
 }
 
 # can radio $1's previous settings be put back? Sets PREV_LINK (1: an AP MLD
@@ -1188,6 +1295,31 @@ prev_restorable() {
 	return 0
 }
 
+# the network of BSS $2 in the generated configs of directory $1
+bss_net() {
+	awk -v i="$2" '/^(interface|bss)=/ { c = substr($0, index($0, "=") + 1) } c == i && /^# network / { print $3; exit }' "$1/hostapd-${2%%-*}.conf" 2>/dev/null
+}
+
+# extra passwords (extra_password=) are no setting that fails a radio: the previous settings run with those of the
+# wanted list, or with none where that network has none any more. So a password that was taken out stays out, and no
+# port goes into a bridge that this service has let go or no longer isolates. Empty files: hostapd reads no password
+prev_passwords() {
+	local g f i
+	for g in "$STATE"/good/*; do
+		for f in "$g"/psk-*; do
+			[ -f "$f" ] || continue
+			i=${f##*/psk-}
+			if [ -f "$STATE/gen/psk-$i" ] && [ "$(bss_net "$g" "$i")" = "$(bss_net "$STATE/gen" "$i")" ]; then
+				cat "$STATE/gen/psk-$i" > "$f"
+				cat "$STATE/gen/vlan-$i" > "$g/vlan-$i" 2>/dev/null
+			else
+				: > "$f"; : > "$g/vlan-$i"
+			fi
+		done
+	done
+	return 0
+}
+
 # the previous-settings record of radio $1: failed state $2, reason $3, the
 # automatic retry $4 (pending|running|failed|skipped), due at $5, note $6
 prev_write() {
@@ -1198,7 +1330,7 @@ prev_write() {
 		echo "dev=$d"; echo "band=$b"; echo "since=$(now_s)"
 		echo "state=$2"; echo "reason=$3"
 		echo "saved=$(radio_block "$b")"; echo "running=$(cat "$STATE/good/$d/settings" 2>/dev/null)"
-		echo "saved_key=$(unit_line "$STATE/want/$d" radio)"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
+		echo "saved_key=$(unit_key "$STATE/want/$d")"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
 		echo "retry=${4:-skipped}"; echo "retry_at=${5:-}"; echo "retry_note=${6:-}"
 	} > "$STATE/previous/$d.new" && mv -f "$STATE/previous/$d.new" "$STATE/previous/$d"
 	# restored by this start/reload (prev_report: an error, not a warning)
@@ -1230,13 +1362,14 @@ restore_radio() {
 prev_restore() {
 	local d=$1 rs=pending ra note=''
 	prev_restorable "$d" || return 1
+	prev_passwords
 	rm -rf "$STATE/cand/$d"
 	# the ONE automatic retry of the failed settings (owner/coordinator
 	# 2026-12-07): after WIFI_PREV_RETRY_S (600) s; it failed: none more; an
 	# AP MLD link radio: none (it would restart the whole hostapd, dropping
 	# the clients on the MLD)
 	ra=$(( $(now_s) + ${WIFI_PREV_RETRY_S:-600} ))
-	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$STATE/want/$d" radio)" ]; then
+	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_key "$STATE/want/$d")" ]; then
 		rs=failed; ra=''; note="the automatic retry failed too: the previous settings stay until the settings are saved again"
 		slog "radio $d: the automatic retry of its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; back on its previous settings, no further retry"
 	elif [ "$PREV_LINK" = 1 ]; then
@@ -1344,7 +1477,7 @@ unit_apply() {
 	fi
 	# [RESTORE-LAST-GOOD] the saved settings failed and the previous ones run:
 	# kept, not retried, until a new save (other settings) or until they stop
-	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ] &&
+	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_key "$w")" ] && [ -f "$a" ] &&
 	   [ "$(prev_get "$d" retry)" = running ]; then
 		# the automatic retry of the saved settings runs: ENABLED, it worked
 		# (the record goes); DISABLED or lost, the normal path notes the
@@ -1359,7 +1492,7 @@ unit_apply() {
 			return 0
 		fi
 	elif [ -f "$STATE/previous/$d" ]; then
-		if [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ]; then
+		if [ "$(prev_get "$d" saved_key)" = "$(unit_key "$w")" ] && [ -f "$a" ]; then
 			s=$(bss_state "$(unit_first "$a" "$d")")
 			if in_list "$(hap_live)" "$(unit_first "$a" "$d")" && [ "$s" != DISABLED ]; then
 				p=$(prev_get "$d" retry_at)
@@ -1536,7 +1669,7 @@ six_top() {
 # VLANs and isolation (WIFI_ISOLATE, WIFI_ISOLATE_BSS) stay those of the first
 # run, which l2.conf already holds (gt-be98-netguard)
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' mlds='' macs now='' up bp st sb sm ex
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' pwi='' mlds='' macs now='' up bp st sb sm ex
 	[ "${1:-}" = again ] || WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1548,9 +1681,9 @@ gen_networks() {
 	# the first run had not seen. gt-be98-wifi-sched catches up within a minute
 	if [ "${1:-}" != again ]; then
 		GEN_NOW=
-		if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
-			GEN_NOW=$("$WIFI_SCHED" now 2>/dev/null) ||
-				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
+		if grep -q '^[[:space:]]*\(schedule\|until\)=[^[:space:]]' "$n"; then
+			GEN_NOW=$("$WIFI_SCHED" now epoch 2>/dev/null) ||
+				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off), a network that ends by itself (until=) is off"
 		fi
 	fi
 	now=${GEN_NOW:-}
@@ -1582,6 +1715,11 @@ gen_networks() {
 		-X "${WPA_CTRL:-$RUNDIR/wpa_supplicant}" ${up:+-U "$up"} ${bp:+-B "$bp"} ${st:+-6 "$st"} ${now:+-T "$now"} ${sb:+-Y "$sb"} \
 		-L "$NETWORKS_FILE" $cc -S -G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" ${mz:+-Z "$mz"} ${ex:+-E "$ex"} $sm ||
 		{ eerror "$n refused: nothing changed"; rm -rf "$STATE/gen.new"; return 1; }
+	# the options the list was judged with, one per line: gt-be98-wifi-sched
+	# asks with the same ones whether a schedule has changed
+	# shellcheck disable=SC2086 # as above
+	printf '%s\n' -C "$MAX_BSS" ${up:+-U "$up"} ${st:+-6 "$st"} ${sb:+-Y "$sb"} -L "$NETWORKS_FILE" $cc \
+		-G "$(cat "$STATE/mlo.members" 2>/dev/null || echo 2)" $sm > "$STATE/gen.new/query"
 	# -S: a network that fails its own checks is left out (the generator's
 	# warning says why); the other networks and the radios run
 	t=$(awk '$1 == "skipped" { printf "%s%s", s, $2; s = " " }' "$STATE/gen.new/plan")
@@ -1590,17 +1728,20 @@ gen_networks() {
 	mv "$STATE/gen.new" "$STATE/gen"
 	# the generator wrote the configs under gen.new: point the plan at gen
 	sed -i "s#$STATE/gen.new/#$STATE/gen/#g" "$STATE/gen/plan"
-	# the backhaul BSS's leaf list (accept_mac_file=) names a file of gen too
+	# the backhaul BSS's leaf list (accept_mac_file=) and every BSS's
+	# blocked clients (deny_mac_file=) name a file of gen too, and so do the
+	# extra passwords (wpa_psk_file=, vlan_file=)
 	for t in "$STATE"/gen/hostapd-*.conf "$STATE"/gen/bss-*.conf; do
-		[ -f "$t" ] && grep -q "^accept_mac_file=$STATE/gen.new/" "$t" &&
-			sed -i "s#^accept_mac_file=$STATE/gen.new/#accept_mac_file=$STATE/gen/#" "$t"
+		[ -f "$t" ] && grep -q "^\(accept_mac\|deny_mac\|wpa_psk\|vlan\)_file=$STATE/gen.new/" "$t" &&
+			sed -i "s#^\(accept_mac\|deny_mac\|wpa_psk\|vlan\)_file=$STATE/gen.new/#\1_file=$STATE/gen/#" "$t"
 	done
 	[ "${1:-}" = again ] && return 0
 	while read -r t a b c d; do
 		case $t in
 		# net <id> <bridge> <vlan> <isolate>: one line per SSID, several
 		# SSIDs of one network on the same bridge (listed once)
-		net)	case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$c" ;; esac
+		# pwnet: the same for the network on another VLAN of an extra_password= of SSID <id>
+		net|pwnet) case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$c" ;; esac
 			if [ "$d" = 1 ]; then iso_ids="$iso_ids $a"; case " $net_isb " in *" $b "*) ;; *) net_isb="$net_isb $b" ;; esac
 			else case " $net_opn " in *" $b "*) ;; *) net_opn="$net_opn $b" ;; esac; fi
 			continue ;;
@@ -1624,14 +1765,18 @@ gen_networks() {
 		case " $net_opn " in *" $b "*) mixed="$mixed $b" ;; *) net_iso="$net_iso $b" ;; esac
 	done
 	if [ -n "$mixed" ]; then
+		# an isolated SSID with an extra password into a mixed bridge: its port there (<bss>.v<vlan>) goes by its BSS
+		pwi=" $(awk -v m=" $mixed " '$1 == "pwnet" && $5 == 1 && index(m, " " $3 " ") { printf "%s ", $2 }' "$STATE/gen/plan")"
 		while read -r t a b c d _ _ e _; do
 			[ "$t" = bss ] || continue
-			case " $mixed " in *" $e "*) ;; *) continue ;; esac
+			case " $mixed " in *" $e "*) ;; *) case "$pwi" in *" $d "*) ;; *) continue ;; esac ;; esac
 			# an AP MLD: one bss line per link, one port
 			case "$mlds" in *" $b:"*)
 				case " $iso_bss " in *" $b "*) continue ;; esac
 				d=${mlds#*" $b:"}; d=${d%% *} ;;
 			esac
+			# a hidden placeholder (the generator's MLPH*): with the first MLO network
+			case $d in 100002|100003|100006) d=${mlds#*:}; d=${d%% *} ;; esac
 			case " $iso_ids " in *" $d "*) iso_bss="$iso_bss $b" ;; esac
 		done < "$STATE/gen/plan"
 	fi
@@ -1753,6 +1898,25 @@ txp_apply() {
 	done
 	mv -f "$STATE/txpower.new" "$STATE/txpower"
 	return $rc
+}
+
+# the driver's flow queues (header: Flow queues), once per wiphy
+fq_apply() {
+	local d p seen=" " limit=1 is=off
+	[ "${WIFI_FLOW_QUEUES:-0}" = 1 ] && { limit=8192; is=on; }
+	for d in "$SYSNET"/bcawl[0-9]; do
+		p=$(cat "$d/phy80211/name" 2>/dev/null)
+		case "$p" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+		case "$seen" in *" $p "*) continue ;; esac
+		seen="$seen$p "
+		iw phy "$p" set txq limit "$limit" 2>/dev/null && continue
+		# off, and a driver without them: that is off
+		[ $limit = 1 ] && continue
+		ewarn "flow queues: $p (${d##*/}) refuses them, its downloads and calls share one queue"
+		is=refused
+	done
+	mkdir -p "$STATE"
+	echo $is > "$STATE/flow-queues"
 }
 
 # the effective L2 settings, for gt-be98-netguard
@@ -2109,9 +2273,14 @@ mlo_members_stale() {
 # clears the record. Any other MLO change keeps the MLD-RADIO-RESTART path.
 # 0 = the loaded module held an MLD and the network list plans none (the list
 # rendered in a subshell, nothing of the running config changed)
+# [MLD-STALE-LIST-PATH] rendered as apply_hostapd renders it: ap_override first (the web UI writes the list's
+# path to the -ap file only; conf.d has WIFI_NETWORKS= empty). Without it the render saw no list, so every
+# reload (and every start with the module loaded) beside an AP MLD read "the last MLO network is gone" and
+# reloaded the Wi-Fi module (q48 12-21: each web UI network add = every client off ~35 s)
 mld_stale() {
 	[ -s "$STATE/mld.load" ] || return 1
-	( gen_networks ) > /dev/null 2>&1
+	# (ap_override as apply; then wifi_networks_path, the KO-LIST-PATH reader, for a run whose -ap read is stubbed)
+	( ap_override; WIFI_NETWORKS=$(wifi_networks_path); gen_networks ) > /dev/null 2>&1
 	[ -z "$(mld_want)" ]
 }
 # after hostapd is gone: the MLD control sockets and interfaces of every
@@ -2230,6 +2399,7 @@ apply_hostapd() {
 	2) gen_networks again || rc=1 ;;
 	*) rc=1 ;;
 	esac
+	pw_bridges "$brs" || rc=1
 	# the units: generated radios, then ready-made configs
 	rm -rf "$STATE/want"; mkdir -p "$STATE/want"
 	if [ -f "$plan" ]; then
@@ -2261,6 +2431,7 @@ apply_hostapd() {
 		{ echo "conf $c"; echo "first $i"; echo "radio $(conf_sum "$c")"; } > "$STATE/want/$i"
 		want="$want $i"
 	done
+	pw_guard || rc=1
 	if [ -z "$want" ]; then
 		einfo "no Wi-Fi network or HOSTAPD_CONFS: driver only"
 		hap_daemon_stop
@@ -2270,6 +2441,7 @@ apply_hostapd() {
 		sta_mon_apply
 		mon_apply || rc=1
 		txp_apply || rc=1
+		fq_apply
 		members_up
 		ids_prune "$(ids_want "")"
 		mesh_apply || rc=1
@@ -2286,6 +2458,7 @@ apply_hostapd() {
 	if [ -n "$m" ] || [ -f "$STATE/mld" ]; then
 		if [ -z "$m" ] || [ "$(mld_sum)" != "$(cat "$STATE/mld.tried" 2>/dev/null)" ] || mld_missing; then
 			hap_running && einfo "the AP MLD or one of its link radios changed: full hostapd restart (MLD-RADIO-RESTART)"
+			good_promote_all
 			hap_daemon_stop
 			MLD_FULL_DONE=1
 		fi
@@ -2295,6 +2468,7 @@ apply_hostapd() {
 	if ! hap_running || [ "$(cat "$STATE/hostapd.args" 2>/dev/null)" != "$(hap_args_sum)" ] ||
 	   [ "$(hap_cmd PING)" != PONG ]; then
 		[ -f "$HAP_PID" ] && ! hap_running && ewarn "hostapd had died"
+		good_promote_all
 		hap_daemon_stop
 		hap_daemon_start || { APPLY_HARD=1; vlan_prune "$subs"; br_prune "$brs"; net_prune "$brs"; return 1; }
 	fi
@@ -2330,6 +2504,10 @@ apply_hostapd() {
 				if ! unit_restart "$d" "$STATE/good/$d/unit"; then
 					eerror "radio $d: its previous settings could not be put back either"
 					rm -f "$STATE/previous/$d"; rm -rf "$STATE/good/$d"
+					# without a record nobody would try the radio again (gt-be98-wifi-reprobe)
+					fail_write "$d" "$(unit_line "$STATE/want/$d" radio)" ADD-FAILED "its saved and its previous settings failed" \
+						0 $(($(now_s) + $(fail_backoff 0))) 0 "$(now_s)"
+					rc=1
 				fi
 			elif mld_radio "$d"; then
 				rm -f "$STATE/applied/$d"
@@ -2376,6 +2554,7 @@ apply_hostapd() {
 	# the monitors, now that hostapd released their radios
 	mon_apply || rc=1
 	txp_apply || rc=1
+	fq_apply
 	members_up
 	ids_prune "$(ids_want "$want")"
 	mesh_apply || rc=1
@@ -2410,8 +2589,10 @@ mesh_apply() {
 	i=$(awk '$1 == "backhaul" { print $4; exit }' "$STATE/gen/plan" 2>/dev/null)
 	mesh_hooks_stop "$i"
 	if [ -n "$i" ] && ! pid_alive "$RUNDIR/gt-be98-mesh-$i.pid"; then
-		# -r: it re-attaches by itself when hostapd restarts the BSS
-		if ! hostapd_cli -B -r -P "$RUNDIR/gt-be98-mesh-$i.pid" -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" \
+		# -r: it re-attaches by itself when hostapd restarts the BSS. Its FIRST attach has no end of its own: with a
+		# hostapd that died during this start it waited for ever, the start kept the service lock, and no stop or
+		# start got through until a reboot (qwf95, 2026-12-30). -B leaves the foreground once it is attached.
+		if ! timeout "${GT_BE98_MESH_WAIT:-10}" hostapd_cli -B -r -P "$RUNDIR/gt-be98-mesh-$i.pid" -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" \
 			-i "$i" -a "$WIFI_MESH" > /dev/null 2>&1; then
 			eerror "mesh: hostapd_cli did not attach to the backhaul BSS $i: the leaves get no trunk until the next reload"
 			rc=1
@@ -2470,6 +2651,89 @@ hap_bss() {
 	hostapd_cli -p "${HOSTAPD_CTRL:-$RUNDIR/hostapd}" -i "$i" "$@" 2>&1
 }
 
+# [clients] the blocked clients (block= of the list): the generator writes
+# every BSS's list to $STATE/gen/deny-<ifname> (deny_mac_file=, read by
+# hostapd whenever it starts or reloads the BSS; the BSS config itself does
+# not change with it). A list that changed while the BSS runs is pushed
+# live: DENY_ACL ADD_MAC (hostapd disconnects a blocked station that is
+# associated; then the firmware refuses its probes and association, open-wifi's
+# MAC ACL offload, or, on a multi-link network, hostapd its login) and DEL_MAC
+# for what this service pushed before and the list no longer holds. Entries it
+# never pushed (the steer daemon's band holds) are left alone.
+# $STATE/deny/<ifname>: what hostapd holds of this service.
+deny_apply() {
+	local plan="$STATE/gen/plan" ctrl="${HOSTAPD_CTRL:-$RUNDIR/hostapd}" live i f s k n bad
+	[ -f "$plan" ] || return 0
+	live=$(hap_live)
+	mkdir -p "$STATE/deny"
+	for i in $(awk '$1 == "bss" && !x[$3]++ { print $3 }' "$plan"); do
+		f="$STATE/gen/deny-$i"
+		[ -f "$f" ] && in_list "$live" "$i" || { rm -f "$STATE/deny/$i"; continue; }
+		# nobody blocked, now or before: the usual case costs no command. Else hostapd is asked each time: a
+		# radio put back on its last good config has that config's list
+		[ -s "$f" ] || [ -s "$STATE/deny/$i" ] || { : > "$STATE/deny/$i"; continue; }
+		# a multi-link device: one list per link, each behind its own socket
+		k=
+		for s in "$ctrl/${i}_link"*; do [ -e "$s" ] && k="$k ${s##*/}"; done
+		n=0 bad=0
+		for s in ${k:-$i}; do deny_push "$s" "$f" "$STATE/deny/$i"; done
+		[ "$n" = 0 ] || slog "clients: BSS $i blocked-client list updated live ($n change(s))"
+		# not all taken: the record stays as it was, the next apply looks again
+		if [ "$bad" = 0 ]; then cp "$f" "$STATE/deny/$i"
+		else ewarn "BSS $i: hostapd refused $bad change(s) of the blocked-client list"; fi
+	done
+	for f in "$STATE"/deny/*; do
+		[ -f "$f" ] || continue
+		awk -v i="${f##*/}" '$1 == "bss" && $3 == i { x = 1 } END { exit !x }' "$plan" || rm -f "$f"
+	done
+	return 0
+}
+
+# [clients] "only these devices" (allow= of the list): $STATE/gen/allow-<ifname> is the whole accept list of the
+# BSS (nobody else writes hostapd's), so hostapd is brought to it: what is missing first, then what is too much
+# (hostapd disconnects that device). The mode itself (macaddr_acl=1) is in the BSS config.
+allow_apply() {
+	local ctrl="${HOSTAPD_CTRL:-$RUNDIR/hostapd}" live= f i s k m shown n bad
+	for f in "$STATE"/gen/allow-*; do
+		[ -f "$f" ] || continue
+		i=${f##*/allow-}
+		[ -n "$live" ] || live=$(hap_live)
+		in_list "$live" "$i" || continue
+		k=
+		for s in "$ctrl/${i}_link"*; do [ -e "$s" ] && k="$k ${s##*/}"; done
+		n=0 bad=0
+		for s in ${k:-$i}; do
+			shown=" $(hap_bss "$s" raw ACCEPT_ACL SHOW < /dev/null | awk '{ print tolower($1) }' | tr '\n' ' ') "
+			for m in $(cat "$f"); do
+				in_list "$shown" "$m" && continue
+				if [ "$(hap_bss "$s" raw ACCEPT_ACL ADD_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+			done
+			for m in $shown; do
+				grep -qxF "$m" "$f" && continue
+				if [ "$(hap_bss "$s" raw ACCEPT_ACL DEL_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+			done
+		done
+		[ "$n" = 0 ] || slog "clients: BSS $i allowed-device list updated live ($n change(s))"
+		[ "$bad" = 0 ] || ewarn "BSS $i: hostapd refused $bad change(s) of the allowed-device list"
+	done
+	return 0
+}
+
+# deny_push SOCKET WANTED PUSHED: bring one deny list from PUSHED to WANTED; counts in n and bad
+deny_push() {
+	local m shown
+	shown=" $(hap_bss "$1" raw DENY_ACL SHOW | awk '{ print tolower($1) }' | tr '\n' ' ') "
+	while read -r m; do
+		[ -n "$m" ] && ! in_list "$shown" "$m" || continue
+		if [ "$(hap_bss "$1" raw DENY_ACL ADD_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done < "$2"
+	[ -f "$3" ] || return 0
+	while read -r m; do
+		[ -n "$m" ] && ! grep -qxF "$m" "$2" && in_list "$shown" "$m" || continue
+		if [ "$(hap_bss "$1" raw DENY_ACL DEL_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done < "$3"
+}
+
 # [wifisched] THE PARKED ANCHORS (plan: park <band> <dev> <ifname> <id>): a
 # network scheduled off that is its radio's first BSS while another network
 # of the radio runs. Its BSS stops ALONE: every station deauthenticated
@@ -2516,6 +2780,167 @@ park_apply() {
 	done
 	mkdir -p "$STATE"
 	echo "$want" > "$STATE/parked"
+}
+
+# [DPP] Wi-Fi Easy Connect (plan: dpp <ifname> <id> <conf> <ssid hex> <cred>
+# <akm> <anchor> <pkex|->, gt-be98-wifi-gen dpp=): hostapd is the
+# configurator of each dpp=1 network. Run after every apply, the hostapd
+# process kept: its DPP state is cleared (configurators, bootstraps, PKEX)
+# and built again from the plan.
+#  - ONE configurator for the process, its private key kept in
+#    $DPP_DIR/configurator.key (generated by hostapd on first use and saved
+#    with /etc/hostapd), so every Connector it signed stays valid;
+#  - every BSS of the network with dpp_akm=1: the AP's own Connector (hostapd
+#    patch 0027 applies it to the BSS). ⛔No BSS gets a configuration object
+#    of its own (dpp_configurator_params): any BSS may answer for any code,
+#    and a guest's code then fetched the main network's password;
+#  - the anchor BSS (the first band of the network): the QR bootstrap with
+#    the network's kept key ($DPP_DIR/net-<id>.key), its MAC address and
+#    its channel; the URI goes to $STATE/dpp/<id>.uri (the web UI's Wi-Fi QR
+#    page); and the PKEX code (dpp_pkex=). Each is bound to the network's
+#    configuration object (SSID + passphrase/PSK, + a Connector with the DPP
+#    AKM; dpp_bind, hostapd patch 0030); one that cannot be bound is removed.
+#    A code somebody has seen must not outlive what it was shown for: another
+#    name or password of the network makes a new key, and the key goes with the
+#    network or its dpp=1 (network numbers are given again).
+DPP_DIR=${GT_BE98_DPP_DIR:-/etc/hostapd/dpp}
+# hostapd control command $2.. on BSS $1: its last line
+dpp_cmd() {
+	local i=$1
+	shift
+	hap_bss "$i" raw "$*" | tail -n1
+}
+# the private key (hex DER) named $1, made by hostapd through BSS $2 once
+dpp_key() {
+	local f="$DPP_DIR/$1.key" i=$2 id k
+	if [ -s "$f" ] && grep -qxE '[0-9a-f]{64,512}' "$f"; then cat "$f"; return 0; fi
+	id=$(dpp_cmd "$i" DPP_CONFIGURATOR_ADD)
+	case $id in ''|*[!0-9]*) return 1 ;; esac
+	k=$(dpp_cmd "$i" "DPP_CONFIGURATOR_GET_KEY $id")
+	dpp_cmd "$i" "DPP_CONFIGURATOR_REMOVE $id" > /dev/null
+	echo "$k" | grep -qxE '[0-9a-f]{64,512}' || return 1
+	(umask 077; mkdir -p "$DPP_DIR" && echo "$k" > "$f.new" && mv -f "$f.new" "$f") || return 1
+	slog "dpp: new key $1 kept in $DPP_DIR"
+	echo "$k"
+}
+# the key of network $1's code (through BSS $2); a new one when name and password ($3) are not those it was made for
+# (net-<id>.of: also written by gt-be98-wifi-dpp new)
+dpp_netkey() {
+	local f="$DPP_DIR/net-$1" k was is
+	k=$(cat "$f.key" 2>/dev/null)
+	was=$(cat "$f.of" 2>/dev/null)
+	is=$(echo "$k $3" | sha256sum | cut -d' ' -f1)
+	[ "$was" = "$is" ] && [ -n "$k" ] && { echo "$k"; return 0; }
+	if [ -n "$k" ]; then	# (or nobody knows what it was made for: no record)
+		rm -f "$f.key" "$f.of"
+		slog "dpp: network $1 has another name or password: its old code is worth nothing now"
+	fi
+	k=$(dpp_key "net-$1" "$2") || return 1
+	(umask 077; echo "$k $3" | sha256sum | cut -d' ' -f1 > "$f.of")
+	echo "$k"
+}
+# may code word $2 of network $1 be used with name and password $3? Whoever was told a word before they changed would be
+# given the new password, so a word is good for the ones it was first used with (net-<id>.pkex: the word, the word with
+# them; both hashed). The state for the web page: $STATE/dpp/<id>.pkex says on, or old (another word is needed)
+dpp_word() {
+	local f="$DPP_DIR/net-$1.pkex" w all st=on
+	w=$(echo "word $2" | sha256sum | cut -d' ' -f1)
+	all=$(echo "$2 $3" | sha256sum | cut -d' ' -f1)
+	if [ "$(sed -n 1p "$f" 2>/dev/null)" != "$w" ]; then
+		(umask 077; mkdir -p "$DPP_DIR" && printf '%s\n%s\n' "$w" "$all" > "$f.new" && mv -f "$f.new" "$f") || st=old	# not recorded: not used
+	elif [ "$(sed -n 2p "$f")" != "$all" ]; then st=old; fi
+	echo "$st" > "$STATE/dpp/$1.pkex"
+	[ "$st" = on ]
+}
+# the codes of networks that left the list, or their dpp=1
+dpp_forget() {
+	local f k id
+	f=$(wifi_networks_path)
+	[ -f "$f" ] || return 0		# no list to be read: nothing is decided
+	for k in "$DPP_DIR"/net-*.key; do
+		[ -f "$k" ] || continue
+		id=${k##*/net-}; id=${id%.key}
+		awk -v n="network=$id" '{ gsub(/^[ \t]+|[ \t]+$/, ""); sub(/[ \t]*=[ \t]*/, "=") } /^(network|radio|station)=/ { c = ($0 == n) } c && /^dpp=/ { d = $0 } END { exit d != "dpp=1" }' "$f" && continue
+		rm -f "$k" "${k%.key}.of" "${k%.key}.pkex"
+		slog "dpp: network $id is gone or has no dpp=1 any more: its code is forgotten"
+	done
+}
+# code $2 (hostapd's number) hands out configuration object $3, through BSS $1; a code without one is taken away
+dpp_bind() {
+	[ "$(dpp_cmd "$1" "DPP_BOOTSTRAP_SET $2  $3")" = OK ] && return 0
+	dpp_cmd "$1" "DPP_BOOTSTRAP_REMOVE $2" > /dev/null
+	return 1
+}
+# the DPP channel list entry (operating class/channel) of BSS $1, from its frequency
+dpp_chan() {
+	local f
+	f=$(hap_bss "$1" status | sed -n 's/^freq=\([0-9]*\)$/\1/p' | head -n1)
+	[ -n "$f" ] || return 0
+	if [ "$f" -ge 2412 ] && [ "$f" -le 2472 ]; then echo "81/$(((f - 2407) / 5))"
+	elif [ "$f" = 2484 ]; then echo "82/14"
+	elif [ "$f" -ge 5180 ] && [ "$f" -le 5240 ]; then echo "115/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5260 ] && [ "$f" -le 5320 ]; then echo "118/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5500 ] && [ "$f" -le 5720 ]; then echo "121/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5745 ] && [ "$f" -le 5805 ]; then echo "124/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5825 ] && [ "$f" -le 5885 ]; then echo "125/$(((f - 5000) / 5))"
+	elif [ "$f" -ge 5955 ] && [ "$f" -le 7115 ]; then echo "131/$(((f - 5950) / 5))"
+	fi
+}
+dpp_apply() {
+	local plan="$STATE/gen/plan" live first='' cid key nk mac ch bid uri n=0 want=0 i x
+	local t ifn id conf ssid cred akm anc pkex obj
+	rm -rf "$STATE/dpp"
+	dpp_forget
+	[ -f "$plan" ] && want=$(grep -c '^dpp ' "$plan")
+	[ "$want" -gt 0 ] || [ -f "$STATE/dpp.on" ] || return 0
+	live=$(hap_live)
+	# what an earlier apply set: every BSS's PKEX code and configuration
+	# object, the process's bootstraps and configurators
+	for i in $live; do
+		[ -n "$first" ] || first=$i
+		dpp_cmd "$i" "DPP_PKEX_REMOVE *" > /dev/null
+		dpp_cmd "$i" "SET dpp_configurator_params " > /dev/null
+	done
+	if [ -n "$first" ]; then
+		for x in DPP_BOOTSTRAP_REMOVE DPP_CONFIGURATOR_REMOVE; do dpp_cmd "$first" "$x *" > /dev/null; done
+	fi
+	rm -f "$STATE/dpp.on"
+	[ "$want" -gt 0 ] && [ -n "$first" ] || return 0
+	mkdir -p "$STATE/dpp"
+	if ! key=$(dpp_key configurator "$first"); then
+		ewarn "dpp: no configurator key (hostapd built without DPP?): Wi-Fi Easy Connect is off"
+		slog "dpp: no configurator key: Wi-Fi Easy Connect off"
+		return 0
+	fi
+	cid=$(dpp_cmd "$first" "DPP_CONFIGURATOR_ADD key=$key")
+	case $cid in ''|*[!0-9]*) ewarn "dpp: hostapd refused the configurator key ($cid)"; return 0 ;; esac
+	echo "$cid" > "$STATE/dpp.on"	# the configurator, for gt-be98-wifi-dpp add
+	while read -r t ifn id conf ssid cred akm anc pkex; do
+		[ "$t" = dpp ] || continue
+		in_list "$live" "$ifn" || continue
+		obj="conf=sta-$conf ssid=$ssid $cred configurator=$cid"
+		if [ "$akm" = 1 ] && [ "$(dpp_cmd "$ifn" "DPP_CONFIGURATOR_SIGN  conf=ap-dpp ssid=$ssid configurator=$cid")" != OK ]; then
+			ewarn "dpp: BSS $ifn: its own Connector was not signed: DPP AKM joins fail there"
+		fi
+		[ "$anc" = 1 ] || continue
+		nk=$(dpp_netkey "$id" "$ifn" "$ssid $cred") || { ewarn "dpp: network $id: no bootstrap key"; continue; }
+		mac=$(cat "$SYSNET/$ifn/address" 2>/dev/null)
+		ch=$(dpp_chan "$ifn")
+		bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=qrcode${mac:+ mac=$mac}${ch:+ chan=$ch} key=$nk")
+		case $bid in ''|*[!0-9]*) ewarn "dpp: network $id: hostapd refused the bootstrap ($bid)"; continue ;; esac
+		dpp_bind "$ifn" "$bid" "$obj" || { ewarn "dpp: network $id: hostapd did not bind the code to the network: no code"; continue; }
+		uri=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GET_URI $bid")
+		case $uri in DPP:*) echo "$uri" > "$STATE/dpp/$id.uri"; echo "$ifn" > "$STATE/dpp/$id.bss"; echo "$bid" > "$STATE/dpp/$id.bid" ;; esac
+		if [ "$pkex" != - ] && ! dpp_word "$id" "$pkex" "$ssid $cred"; then
+			ewarn "dpp: network $id has another name or password than its code word was made for: the word is off, choose another (dpp_pkex=)"
+		elif [ "$pkex" != - ]; then	# a code word has a key of its own kind, a new one each time
+			bid=$(dpp_cmd "$ifn" "DPP_BOOTSTRAP_GEN type=pkex")
+			dpp_bind "$ifn" "$bid" "$obj" || { ewarn "dpp: network $id: hostapd did not bind the PKEX code to the network: no PKEX"; bid=x; }
+			[ "$bid" = x ] || case $(dpp_cmd "$ifn" "DPP_PKEX_ADD own=$bid code=$pkex") in ''|*[!0-9]*) ewarn "dpp: network $id: hostapd refused the PKEX code" ;; esac
+		fi
+		n=$((n + 1))
+	done < "$plan"
+	slog "dpp: Wi-Fi Easy Connect on $n network(s) (configurator $cid)"
 }
 
 sched_stop() {
@@ -2684,7 +3109,7 @@ stop_hostapd() {
 	# the stations after the APs, then their routing and interfaces
 	# shellcheck disable=SC2013 # one validated name per line
 	for d in $(cat "$STATE/stations" 2>/dev/null); do "$WIFI_STA" down "$d"; done
-	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band"
+	rm -f "$STATE/stations" "$STATE/stations.new" "$STATE/routed" "$STATE/sta-band" "$STATE/sta-band.tries"
 	sta_mon_apply
 	"$WIFI_STA" unroute
 	vif_prune ""
@@ -2694,7 +3119,7 @@ stop_hostapd() {
 	br_prune ""
 	net_prune ""
 	rm -f "$STATE/l2.conf"
-	rm -rf "$STATE/ids" "$STATE/reprobe" "$STATE/failed" "$STATE/previous" "$STATE/cand"
+	rm -rf "$STATE/ids" "$STATE/missing" "$STATE/reprobe" "$STATE/failed" "$STATE/previous" "$STATE/cand"
 }
 
 start() {
@@ -2750,9 +3175,14 @@ start() {
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
 	rm -f "$STATE/parked"	# a fresh start: nothing of an earlier park runs
+	rm -rf "${STATE:?}/deny"	# nor of an earlier blocked-client push
 	WAIT_RADIOS=1 apply_hostapd
 	local rc=$?
+	missing_record
 	park_apply
+	deny_apply
+	allow_apply
+	dpp_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
 		# run stop, so nothing of it may stay running
@@ -2838,7 +3268,11 @@ reload() {
 	fi
 	apply_hostapd
 	rc=$?
+	missing_record
 	park_apply
+	deny_apply
+	allow_apply
+	dpp_apply
 	sched_start
 	reprobe_start
 	steer_apply	# a kv network added or gone
@@ -2885,7 +3319,7 @@ mlo_recover() {
 }
 
 status() {
-	local rc i d p live ports iso isb
+	local rc i d p o live ports iso isb
 	default_status
 	rc=$?
 	if wifi_loaded; then einfo "driver: bca_pcie_ipc loaded"; else einfo "driver: not loaded"; fi
@@ -2900,7 +3334,8 @@ status() {
 			for p in "/sys/class/net/$i/brif"/*; do
 				[ -e "$p" ] || continue
 				p=${p##*/}
-				case " $isb " in *" ${p%%.sta[0-9]*} "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
+				o=${p%%.sta[0-9]*}; o=${o%%.v[0-9]*}
+				case " $isb " in *" $o "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
 			done
 			einfo "bridge $i: ports $ports$(case " $iso " in *" $i "*) echo "(Wi-Fi ports isolated)" ;; esac)"
 		else
@@ -2934,6 +3369,9 @@ status() {
 	done
 	[ -s "$STATE/gen/sched" ] && einfo "schedules: $(tr '\n' ' ' < "$STATE/gen/sched")"
 	[ -n "$(tr -d ' \n' < "$STATE/parked" 2>/dev/null)" ] && einfo "parked (scheduled off, the radio's first BSS stopped alone): $(cat "$STATE/parked")"
+	for p in "$STATE"/dpp/*.uri; do
+		[ -f "$p" ] && einfo "dpp: network $(basename "$p" .uri) on $(cat "${p%.uri}.bss" 2>/dev/null): $(cat "$p")"
+	done
 	live=$(hap_live)
 	for p in "$STATE"/applied/*; do
 		[ -f "$p" ] || continue

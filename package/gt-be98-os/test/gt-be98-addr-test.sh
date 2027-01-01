@@ -216,6 +216,22 @@ check "control: an SSH row: SSH on its address only (no device-wide 22)" "no yes
 printf 'service=1 type=admin address=4 enabled=1\n' > "$T/services.conf"; A apply
 interface=brwifi100005 reason=BOUND new_ip_address=10.55.0.9 new_subnet_cidr=24 sh "$AT" 2>/dev/null
 check "its lease: the filter rebuilt with it" yes "$(grep -q 'ip daddr { 10.55.0.9 } tcp dport { 80, 443 } accept' "$f" && echo yes || echo no)"
+# the same for the untagged trunk, whose lease is dhcpcd's: its hook rebuilds the filter
+H="$here/../src/dhcpcd-hooks/09-gt-be98-addr"; cp "$T/addresses.conf" "$T/a.keep"; cp "$T/services.conf" "$T/s.keep"
+printf 'address=4 network=5 mode=dhcp\naddress=9 network=1 mode=dhcp\n' > "$T/addresses.conf"
+printf 'service=1 type=admin address=9 enabled=1\nservice=2 type=ssh address=9 enabled=1\n' > "$T/services.conf"
+grep -v '^rnr0 ' "$T/addrs" > "$T/a.new"; mv "$T/a.new" "$T/addrs"; A apply
+hook() { ( export GT_BE98_ADDR="$T/bin/addrtool"; interface=$1 reason=$2 new_ip_address=${3:-} old_ip_address=${4:-}; . "$H"; wait ); }
+printf '#!/bin/sh\necho "tool $*" >> "$FAKE/log"\nexec sh "%s" "$@"\n' "$AT" > "$T/bin/addrtool"; chmod +x "$T/bin/addrtool"
+check "trunk without a lease: no rule names an address" 0 "$(grep -c daddr "$f")"
+echo 'rnr0 10.77.0.5/24' >> "$T/addrs"; hook rnr0 BOUND 10.77.0.5
+check "its lease comes later: admin page and SSH open on it" 2 "$(grep -c 'ip daddr { 10.77.0.5 } tcp dport' "$f")"
+sed -i 's/10.77.0.5/10.77.0.6/' "$T/addrs"; hook rnr0 RENEW 10.77.0.6 10.77.0.5
+check "its lease has another address: open on the new one only" "2 0" "$(grep -c 'ip daddr { 10.77.0.6 } tcp dport' "$f") $(grep -c '10.77.0.5' "$f")"
+: > "$T/log"; hook rnr0 RENEW 10.77.0.6 10.77.0.6; hook eth0 BOUND 10.77.0.6; hook rnr0 ROUTERADVERT
+check "the same address again, another interface, an RA: nothing runs" 0 "$(grep -c '^tool' "$T/log")"
+check "gt-be98-os.mk installs the hook" 1 "$(grep -c 'dhcpcd-hooks/09-gt-be98-addr$' "$here/../gt-be98-os.mk")"
+cp "$T/a.keep" "$T/addresses.conf"; cp "$T/s.keep" "$T/services.conf"; A apply
 # no DHCP service left: dnsmasq stopped; no service list: the addresses' filter as before
 p=$(cat "$D/dnsmasq.pid"); A apply
 check "no DHCP service left: dnsmasq stopped" "no no" "$(kill -0 "$p" 2>/dev/null && echo yes || echo no) $([ -f "$D/dnsmasq.pid" ] && echo yes || echo no)"

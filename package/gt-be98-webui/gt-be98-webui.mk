@@ -11,6 +11,12 @@
 # installed to /usr/share/webui when the delivery carries them (a delivery
 # older than the guest portal port has none: nothing installed).
 #
+# platform.conf is installed twice: /etc/webui is kept over a restart and a
+# flash, so the image's lines are read from /usr/share/webui/platform.conf; the
+# web UI makes the one in /etc/webui from them and the owner's lines
+# (/etc/webui/platform.local.conf) at every start. An older web UI reads the
+# one in /etc/webui as it always did.
+#
 # Web UI pin of the build (the delivery is chosen by WEBUI_DIR in the build conf, built on the build host with
 # gt-be98-webui-go tools/build-delivery.sh; nothing in this file selects it):
 # dev-int 2026-12-08 (imgdev2+): wu-features-2026-12-08 2e8e4e3df83dff8216510c6bfa6774978400fcad,
@@ -63,7 +69,8 @@ define GT_BE98_WEBUI_INSTALL_DELIVERY
 	$(INSTALL) -D -m 0755 $$S/openrc/webui $(TARGET_DIR)/etc/init.d/webui; \
 	$(INSTALL) -D -m 0644 $$S/openrc/webui.confd $(TARGET_DIR)/etc/conf.d/webui; \
 	$(INSTALL) -D -m 0600 $$S/platform.conf.example $(TARGET_DIR)/etc/webui/platform.conf; \
-	$(GT_BE98_WEBUI_PKGDIR)/platform-defaults.sh $(TARGET_DIR)/etc/webui/platform.conf
+	$(GT_BE98_WEBUI_PKGDIR)/platform-defaults.sh $(TARGET_DIR)/etc/webui/platform.conf; \
+	$(INSTALL) -D -m 0644 $(TARGET_DIR)/etc/webui/platform.conf $(TARGET_DIR)/usr/share/webui/platform.conf
 endef
 else
 define GT_BE98_WEBUI_INSTALL_DELIVERY

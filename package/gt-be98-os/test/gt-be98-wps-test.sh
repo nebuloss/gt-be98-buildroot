@@ -69,6 +69,7 @@ case "\${FAKE_CRED:-pass}" in
 pass) printf 'network={\n\tssid="home net"\n\tpsk="pass word1"\n\tkey_mgmt=WPA-PSK\n}\n' >> "\$c" ;;
 hex) printf 'network={\n\tssid="home"\n\tpsk=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n}\n' >> "\$c" ;;
 ctl) printf 'network={\n\tssid="a\001b"\n\tpsk="password1"\n}\n' >> "\$c" ;;
+esc) printf '%s\n' 'network={' '	ssid="x\\nnetwork=9"' '	psk="pa\\tss\\word1"' '}' >> "\$c" ;;
 esac
 exit 0
 EOF
@@ -114,6 +115,10 @@ cp "$T/nets.orig" "$T/nets"
 FAKE_CRED=none ej join; check "join, no registrar: exit 1, the list unchanged, the station back (reload)" "1 same yes" \
 	"$? $(cmp -s "$T/nets" "$T/nets.orig" && echo same || echo changed) $(grep -qx reload "$T/seq" && echo yes || echo no)"
 FAKE_CRED=ctl ej join; check "join, an SSID with a control character: refused, the list unchanged" "1 same" "$? $(cmp -s "$T/nets" "$T/nets.orig" && echo same || echo changed)"
+cp "$T/nets.orig" "$T/nets"
+FAKE_CRED=esc ej join; check "join, a backslash in the name and the passphrase: kept as it is, no line more" "0 yes yes 0" \
+	"$? $(grep -qxF 'ssid=x\nnetwork=9' "$T/nets" && echo yes || echo no) $(grep -qxF 'passphrase=pa\tss\word1' "$T/nets" && echo yes || echo no) $(grep -c '^network=9' "$T/nets")"
+cp "$T/nets.orig" "$T/nets"
 ej join extra; check "join with a wrong argument: usage, exit 2" "2" "$?"
 # the button: a station not associated -> join; on a leaf (bhtrunk) -> join backhaul; associated with a WPS network -> pbc
 ej button; check "button, station not associated, no WPS network: join (the registrar not asked)" "yes|" "$(grep -q 'wps_pbc$' "$T/seq" && echo yes || echo no)|$(cat "$T/cli.log")"

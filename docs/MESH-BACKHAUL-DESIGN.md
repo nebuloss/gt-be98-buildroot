@@ -565,8 +565,9 @@ Two EasyMesh pieces that need no 1905 stack, added to the static backhaul:
   the leaf's firmware then tags its own EAPOL) is handled in the driver: open-wifi `om-multiap-2026-12-08`
   `bca_rx_untag_map_eapol` removes the tag of an EAPOL frame addressed to the netdev's own MAC, on both ends
   (open-wifi `docs/MESH-BACKHAUL-DRIVER.md` §2b). ⚠Needs that driver: with an older ko the 4-way stalls.
-- **The leaf says profile 2.** A `repeater=multiap` station also gets `multi_ap_profile=2` in its wpa_supplicant
-  network block (wpa_supplicant 2.12 parses the root's primary VLAN but applies nothing: the leaf's trunk already tags).
+- **The leaf is a profile-1 station** (since 12-17). It got `multi_ap_profile=2` before; the firmware then added a VLAN ID 0
+  subelement that hostapd refuses, on every join. The generator writes no profile on a station, and the driver joins as
+  profile 1 whatever is asked for (open-wifi 1ff89540). The leaf's trunk tags its VLANs itself.
 - **Onboarding (`network=` … `wps=1 onboard=1`).** The WPS network becomes a Multi-AP fronthaul BSS (`multi_ap=2`,
   or 3 with `wds=1`) with `multi_ap_backhaul_ssid` / `multi_ap_backhaul_wpa_passphrase`: hostapd's registrar gives a
   Multi-AP backhaul STA enrollee (`wpa_supplicant wps_pbc multi_ap=1`, an EasyMesh agent) the backhaul BSS instead of

@@ -1,0 +1,47 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] RSN: check an EAPOL-Key frame against the MIC length that is
+ used on it (CVE-2026-151535)
+
+Two commits of hostapd's master by Laurenz Kruty (2026-12-11), on 2.12, unchanged
+but for the context (master's wpa_mic_len() has one argument more):
+  7da34adc RSN: Verify EAPOL-Key frame length against the MIC length in use
+  09891aa1 RSN: Clear EAPOL-Key hash algorithm when removing the PTK
+wpa_receive() checked the length of a received EAPOL-Key frame with the MIC length
+of the station's PREVIOUS login (sm->hash_alg), wpa_verify_key_mic() then read,
+cleared and wrote as many octets as the NEW key asks for. A station that logs in to
+an OWE network with group 19 and again with group 20 or 21 has a MIC of 16 octets
+in the first check and of 24 or 32 in the second: a frame of 100 octets made hostapd
+write up to 13 octets behind the heap buffer that holds it. OWE has no password, so
+anybody in radio range could do that; on a WPA3 network with SAE-EXT-KEY (groups 19,
+then 20 or 21) it needs the password.
+7da34adc refuses the frame. 09891aa1 takes the cause away: the hash algorithm goes
+with the PTK it belongs to, so that a station that changes its group also gets in
+(its 4-way handshake failed until now).
+
+It applies to a driver that owns the login, as ours: the firmware parks the OWE
+association, the driver hands its elements to hostapd (EVENT_UPDATE_DH), and the
+same state machine is used again when the station comes back without having left.
+Test: package/gt-be98-os/test/build-hostapd-owe-group-test.sh.
+Not needed in a hostapd newer than 2.12.2. That one also lacks 852aa865 (OWE for a
+driver that owns the login was removed): our OWE needs a revert of it.
+
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -2431,7 +2431,8 @@
+ 	u8 mic[WPA_EAPOL_KEY_MIC_MAX_LEN], *mic_pos;
+ 	size_t mic_len = wpa_mic_len(akmp, pmk_len, PTK->hash_alg);
+ 
+-	if (data_len < sizeof(*hdr) + sizeof(*key))
++	if (mic_len > sizeof(mic) ||
++	    data_len < sizeof(*hdr) + sizeof(*key) + mic_len)
+ 		return -1;
+ 
+ 	hdr = (struct ieee802_1x_hdr *) data;
+@@ -2624,6 +2625,7 @@
+ 	if (remove_ptk) {
+ 		sm->PTK_valid = false;
+ 		os_memset(&sm->PTK, 0, sizeof(sm->PTK));
++		sm->hash_alg = RSN_HASH_NOT_SPECIFIED;
+ 
+ 		if (event != WPA_REAUTH_EAPOL)
+ 			wpa_remove_ptk(sm);
