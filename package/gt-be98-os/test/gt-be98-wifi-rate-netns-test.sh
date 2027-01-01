@@ -7,7 +7,8 @@
 # user namespaces.
 here=$(cd "$(dirname "$0")" && pwd); PATH=$PATH:/usr/sbin:/sbin; export PATH
 if [ "${1:-}" != in ]; then
-	command -v tc iperf3 python3 > /dev/null && unshare -rn true 2> /dev/null || { echo "SKIP: needs tc, iperf3, python3 and user namespaces"; exit 0; }
+	# one by one: with several names bash's command -v succeeds when it finds any
+	command -v tc > /dev/null && command -v iperf3 > /dev/null && command -v python3 > /dev/null && unshare -rn true 2> /dev/null || { echo "SKIP: needs tc, iperf3, python3 and user namespaces"; exit 0; }
 	exec unshare -rn --kill-child bash "$0" in
 fi
 T=$(mktemp -d); TC=tc; P=
