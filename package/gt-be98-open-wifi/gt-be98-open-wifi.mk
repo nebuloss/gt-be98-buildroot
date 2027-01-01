@@ -181,9 +181,9 @@
 # 2027-01-01 eedfb720 (ow-24g-r2-2027-01-01, imgint24g) = eb60f3ba + the broadcasts of each radio's first network, a client that
 #  leaves, 802.11r beside a multi-link network (key-holder names kept), a link added to a running multi-link network starts at
 #  once. Without 790824f7 (several passwords: its devices still heard the main network's broadcasts). Number 10.
-# 2027-01-01 d4ed347e (ow-24i-2027-01-01, imgint24i) = eedfb720 + the Wi-Fi client joins an Enhanced Open (OWE) network, a colliding
-#  BSS colour is reported while there is a colour (off by default), and one WPA2 name with several passwords, each on its own VLAN. Number 10.
-GT_BE98_OPEN_WIFI_VERSION = d4ed347efd2e77ee9c53b086e3422311862b2640
+# 2027-01-01 3fa1f800 (ow-24j-2027-01-01, imgint24j) = d4ed347e + a 2.4 GHz ring may hold 320 frames instead of 192, an idle ring's end
+#  leaves the station's other flows in the network chip, and a multi-link device whose 5 GHz link went off keeps full speed on 6 GHz. Number 10.
+GT_BE98_OPEN_WIFI_VERSION = 3fa1f800e4700a7a9efc39d1586df7df70db00a0
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only
