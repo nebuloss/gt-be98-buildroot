@@ -10,11 +10,11 @@
 #   gt-be98-rfscan survey <band>    refresh the channel times (no excursion), then show
 #   gt-be98-rfscan scan <band>      scan now: one AP-safe train over the band's
 #                                   scan list, then a survey refresh, then show
-#   gt-be98-rfscan step <band>      one channel of the round-robin (the
-#                                   background refresh's unit), then show
-#   gt-be98-rfscan run              the daemon: every TICK s, each serving
-#                                   radio: one step, then a survey refresh
-#                                   (gt-be98-wifi starts and stops it)
+#   gt-be98-rfscan step <band>      one channel of the scan list, the next one at
+#                                   every call, with the daemon's short dwell
+#   gt-be98-rfscan run              the daemon: every TICK s, the radios whose
+#                                   settings need it (gt-be98-wifi starts and
+#                                   stops it)
 # <band> is 2g, 5gl, 5gh or 6g. Exit 0 with a JSON object on stdout; 2 on a
 # usage error (a JSON {"error":...} on stdout too).
 #
@@ -33,7 +33,9 @@
 #  - `iw dev <dev> scan ap-force freq <list>`: on a beaconing radio the driver
 #    runs it as a TRAIN of single-channel scans (F-SCAN): 40 ms active (110 ms
 #    passive on radar / 6 GHz channels) away, at least 200 ms home between
-#    two, refused (-EBUSY) during a CSA, a CAC or a background CAC. The BSS
+#    two, refused (-EBUSY) during a CSA, a CAC or a background CAC. A step of
+#    the daemon asks for a shorter dwell (`duration`, the driver's scan dwell;
+#    a driver without it takes its own, seen at the first step). The BSS
 #    records (SSID, BSSID, frequency, signal, the HT/VHT/HE/EHT operation
 #    elements that give the width) are cfg80211's.
 #
@@ -47,13 +49,28 @@
 # (channel 5 + 16k) plus our own channel (6 GHz discovery uses PSCs; a
 # 59-channel passive sweep would keep the radio away ~18 s in all).
 #
-# THE BACKGROUND REFRESH (run): stock acsd2's shape (one CI step every 10 s)
-# made slower: one channel every TICK=30 s per serving radio, so a 5 GHz
-# radio's 12 channels refresh in 6 min and the radio is away at most one
-# dwell (40/110 ms) per 30 s. A step is skipped while the radio's BSSes moved
-# more than BG_MAX_KBPS kbit/s since the previous tick, at most BG_MAX_SKIP
-# ticks in a row (then one step goes anyway: a radio always busy still gets a
-# refresh every ~5 min).
+# THE DAEMON (run) works only for a setting that needs it: a radio with
+# channel=auto (RE-ACS below) or punct=auto (PUNCTURING below). Every TICK s it
+# reads that radio's channel times: on the channel, no excursion. A radio with a
+# fixed channel and no puncturing is left alone: nothing is read, nothing sent;
+# the page has the channel times of its own refresh and the networks of the last
+# "Scan now".
+#  - IT LEAVES THE CHANNEL ONLY WITH A REASON, as stock acsd2 does (RT-BE98
+#    x39274): acsd2 scans one other channel, 20 ms (0x3a2e8, 0x3b894), and only
+#    while tx_score + free + 10 <= 70, that is while others fill 40 % of the air
+#    or more (0x3d978). (Its full scan stays 250 ms on a channel, 110 ms at 6 GHz,
+#    0x3ab74 and 0x3be88, by a timer of 900 s; what else holds that one back was
+#    not read to the end. We have no such scan.) Here: one channel a tick, STEP_TU, while an automatic
+#    move is being prepared; PUNCT_TU on a piece of our own channel for the
+#    puncturing (it has to hear a beacon there).
+#  - A RADIO WITH TRAFFIC STAYS: no step while our own frames (sent and received)
+#    fill OURS_PCT of the air, at most BG_MAX_SKIP ticks in a row. Airtime, not
+#    bytes: a far client at a low rate fills the air with few of them, it is in
+#    the survey that is read anyway, and it is what acsd2 goes by (tx_score).
+#  - COST: a shell start, an awk start, an iw start are 5 to 10 million cycles
+#    each on this CPU. So: no process for a value (the record of a band is read
+#    and written by the shell itself), one awk for one job, the page's JSON only
+#    when the page asks for it.
 #
 # THE RECOMMENDATION: each candidate block of our width (2.4 GHz: primaries 1,
 # 6, 11 and 13 when enabled; 5/6 GHz: the aligned 40/80/160/320 MHz blocks
@@ -90,6 +107,10 @@
 #    (compiled default 70, not set in stock nvram): i.e. it acts at others >= 40 %.
 #  - REACS_HOT 2 consecutive fresh windows (one per tick, 2 x TICK s) above
 #    it: a burst does not move the radio (ours, not acsd2's).
+#  - then ONE PASS over the channels a move may choose (our own, and those outside
+#    our block without a radar check; 2.4 GHz: 1, 6, 11, 13), one a tick; then the
+#    decision, with all of them fresh. Nothing better: the next pass is
+#    REACS_DWELL later, if the channel is still congested.
 #  - REACS_DWELL 900 s on a channel before any automatic move, restarted by
 #    every change of channel (ACS's pick, a radar move, our own move):
 #    acsd2's acs_chan_dwell_time has a 900 s FLOOR (stock nvram says 70; the
@@ -118,9 +139,8 @@
 #    switch was refused or not made is left out for REACS_BAD s: the next try
 #    is the next best one, not the same one again. A channel that changes by
 #    another hand ends the back-off.
-#  - a moment of traffic (more than BG_MAX_KBPS, the background step's own
-#    gate: a call, a game, a stream) holds the move back, at most REACS_HOLD
-#    ticks in a row: a congested busy radio still gets its move.
+#  - traffic (OURS_PCT: a download, a stream) holds the pass and the move back,
+#    at most REACS_HOLD ticks: a congested busy radio still gets its move.
 #  - reacs=0 on the radio (gt-be98-wifi-gen; "#reacs=0" in the hostapd config)
 #    keeps hostapd's own pick at start and turns the later moves off.
 # After a move (or a refused one) the dwell clock restarts. The JSON's "reacs"
@@ -155,12 +175,14 @@
 #    against our own channel in the score.
 # The JSON's "puncture" object says what it does and why.
 #
-# STATE: $RUNDIR/gt-be98-rfscan/<band>/ (tmpfs). One lock per band: a scan
-# and the daemon's step never overlap.
+# STATE: $RUNDIR/gt-be98-rfscan/<band>/ (tmpfs), written in n/ and moved into
+# place. One lock per band: a scan and the daemon's step never overlap.
 set -u
 
 TICK=30
-BG_MAX_KBPS=10000
+STEP_TU=20
+PUNCT_TU=40
+OURS_PCT=15
 BG_MAX_SKIP=10
 NBR_TTL=3600
 MARGIN_PCT=20
@@ -195,9 +217,11 @@ ST=$RUNDIR/gt-be98-rfscan
 
 log() { $LOGGER -t gt-be98-rfscan -- "$*" 2>/dev/null || echo "gt-be98-rfscan: $*" >&2; }
 
-# seconds since boot (monotonic: no RTC, NTP may step the wall clock)
-now() { local u; read -r u _ < "$UPTIME" 2>/dev/null || u=0; echo "${u%%.*}"; }
+# NOW = seconds since boot (monotonic: no RTC, NTP may step the wall clock)
+clock() { read -r NOW _ < "$UPTIME" 2>/dev/null || NOW=0; NOW=${NOW%%.*}; }
 
+NL='
+'
 valid_band() { case "$1" in 2g | 5gl | 5gh | 6g) return 0 ;; *) return 1 ;; esac; }
 
 # the radio netdev of band $1: the plan's radio line, else the driver's fixed
@@ -211,60 +235,54 @@ band_dev() {
 	echo "$d"
 }
 
-# the plan's radio line of band $1: its hostapd config ($4) and first BSS ($NF)
+# the hostapd config of band $1
 band_conf() { awk -v b="$1" '$1 == "radio" && $2 == b { print $4; exit }' "$PLAN" 2>/dev/null; }
-band_bss0() { awk -v b="$1" '$1 == "radio" && $2 == b && $NF ~ /^[A-Za-z0-9_.-]+$/ { print $NF; exit }' "$PLAN" 2>/dev/null; }
 # the last <key>= of hostapd config $1
 conf_get() { [ -n "$1" ] && sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n1; }
-# the radio's mode words for chan_switch (" ht vht he eht"), from its config
-conf_modes() {
-	local m=''
-	[ "$(conf_get "$1" ieee80211n)" = 1 ] && m="$m ht"
-	[ "$(conf_get "$1" ieee80211ac)" = 1 ] && m="$m vht"
-	[ "$(conf_get "$1" ieee80211ax)" = 1 ] && m="$m he"
-	[ "$(conf_get "$1" ieee80211be)" = 1 ] && m="$m eht"
-	echo "$m"
-}
 
-# the plan's BSS lines of radio $1: "<ifname> <bssid>" (all radios with -)
-plan_bss() {
-	awk -v d="$1" '$1 == "bss" && (d == "-" || $2 == d) && $3 ~ /^[A-Za-z0-9_.-]+$/ { print $3, tolower($7) }' "$PLAN" 2>/dev/null
-}
-
-# the PCIe domain of netdev $1 (the driver's bca/domN directory)
-dev_dom() {
-	local p
-	p=$(readlink -f "$SYSNET/$1/device" 2>/dev/null) || return 1
-	p=${p##*/}
-	case "$p" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:*) printf '%d\n' "0x${p%%:*}" ;; *) return 1 ;; esac
-}
-
-# our own operating channel on $1: "<freq> <width> <center1>", empty when the
-# netdev is not an AP on a channel
-op_read() { op_full "$1" | cut -d' ' -f1-3; }
-# the same and the puncturing in force, as a number: "<freq> <width> <center1> <bitmap>"
-op_full() {
-	local o
-	o=$(op_raw "$1"); [ -n "$o" ] && echo "${o% *} $((${o##* }))"
-}
-op_raw() {
-	$IW dev "$1" info 2>/dev/null | awk '
-		/^[[:space:]]*type / { t = $2 }
-		/^[[:space:]]*channel [0-9]+ \(/ {
-			f = $3; sub(/^\(/, "", f)
-			for (i = 1; i <= NF; i++) {
-				if ($i == "width:") w = $(i + 1)
-				if ($i == "center1:") c = $(i + 1)
-				if ($i == "punctured:" && $(i + 1) ~ /^0x[0-9a-f]+$/) p = $(i + 1)
-			}
+# the plan's radios and what each needs of the daemon:
+# "<band> <dev> <hostapd config> <first BSS> <channel: auto|fixed|once> <puncturing: 1|0>"
+needs() {
+	awk '$1 == "radio" && $3 ~ /^[A-Za-z0-9_.-]+$/ && $NF ~ /^[A-Za-z0-9_.-]+$/ {
+		ch = ""; re = ""; pu = ""
+		while ((getline l < $4) > 0) {
+			if (l ~ /^channel=/) ch = substr(l, 9)
+			else if (l ~ /^#reacs=/) re = substr(l, 8)
+			else if (l ~ /^#punct=/) pu = substr(l, 8)
 		}
-		END { if (t == "AP" && f > 0) print f, (w > 0 ? w : 20), (c > 0 ? c : f), (p != "" ? p : 0) }'
+		close($4)
+		print $2, $3, $4, $NF, (ch != "acs_survey") ? "fixed" : (re == "0") ? "once" : "auto", (pu == "auto") ? 1 : 0
+	}' "$PLAN" 2>/dev/null
+}
+
+# DOM = the PCIe domain of netdev $1 (the driver's bca/domN directory)
+dev_dom() {
+	local o=$PWD
+	DOM=''
+	cd -P "$SYSNET/$1/device" 2>/dev/null || return 1
+	DOM=${PWD##*/}; cd "$o" || cd /
+	case "$DOM" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:*) DOM=$((0x${DOM%%:*})) ;; *) DOM=''; return 1 ;; esac
+}
+
+# our own operating channel on $1: OP = "<freq> <width> <center1>", empty when the
+# netdev is not an AP on a channel; OPP = the puncturing in force, a number
+op_get() {
+	local o f w c
+	OP='' OPP=0
+	o=$($IW dev "$1" info 2>/dev/null)
+	case "$o" in *"type AP"*"channel "[0-9]*" ("[0-9]*" MHz)"*) ;; *) return 0 ;; esac
+	o=${o##*channel }; o=${o%%"$NL"*}
+	f=${o#*(}; f=${f%% *}; w=20 c=$f
+	case "$o" in *"width: "[0-9]*) w=${o#*width: }; w=${w%%[!0-9]*} ;; esac
+	case "$o" in *"center1: "[0-9]*) c=${o#*center1: }; c=${c%%[!0-9]*} ;; esac
+	case "$o" in *"punctured: 0x"[0-9a-f]*) OPP=${o#*punctured: 0x}; OPP=$((0x${OPP%%[!0-9a-f]*})) ;; esac
+	OP="$f $w $c"
 }
 
 # the radio's channel table: "<freq> <ch> <disabled> <radar> <dfs state> <cac ms>"
 phy_channels() {
 	local p
-	p=$(cat "$SYSNET/$1/phy80211/name" 2>/dev/null) || return 0
+	read -r p < "$SYSNET/$1/phy80211/name" 2>/dev/null || return 0
 	$IW phy "$p" channels 2>/dev/null | awk '
 		function flush() { if (f) print f, c, dis, rad, (ds == "" ? "-" : ds), cac + 0 }
 		/^[[:space:]]*\* [0-9]+ MHz \[[0-9]+\]/ {
@@ -276,40 +294,69 @@ phy_channels() {
 		END { flush() }'
 }
 
+# the lock: a file that only one can make (set -C), our pid in it
 lock_band() {
-	local L=$ST/$1/lock p
-	mkdir -p "$ST/$1"
-	if ! mkdir "$L" 2>/dev/null; then
-		p=$(cat "$L/pid" 2>/dev/null)
-		if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then return 1; fi
-		rm -rf "$L"
-		mkdir "$L" 2>/dev/null || return 1
-	fi
-	echo $$ > "$L/pid"
-	return 0
+	local L=${ST:?}/${1:?}/lock p='' k
+	[ -d "$ST/$1/n" ] || mkdir -p "$ST/$1/n"
+	for k in 1 2; do
+		set -C
+		if { echo $$ > "$L"; } 2>/dev/null; then set +C; return 0; fi
+		set +C
+		[ $k = 1 ] || return 1
+		read -r p < "$L" 2>/dev/null
+		if [ -z "$p" ] || kill -0 "$p" 2>/dev/null; then return 1; fi
+		rm -f "$L"	# its process is gone
+	done
 }
-unlock_band() { rm -rf "$ST/$1/lock"; }
+unlock_band() { rm -f "${ST:?}/${1:?}/lock"; }
 
-meta_get() { sed -n "s/^$2=//p" "$ST/$1/meta" 2>/dev/null | tail -n1; }
-meta_set() {	# meta_set <band> <key> <value>
-	local m=$ST/$1/meta
-	{ grep -v "^$2=" "$m" 2>/dev/null; echo "$2=$3"; } > "$m.n"
-	mv "$m.n" "$m"
+# <key>=<value> lines of file $1 into the shell variables $2<key>
+kv_load() {
+	local l k
+	[ -r "$1" ] || return 0
+	while IFS= read -r l; do
+		k=${l%%=*}
+		case "$k" in '' | *[!a-z_]*) continue ;; esac
+		eval "$2$k=\${l#*=}"
+		[ "$2" != M_ ] || case " $MK " in *" $k "*) ;; *) MK="$MK $k" ;; esac
+	done < "$1"
+}
+# the record of a band (file meta): M_<key>, read at the start, written at the end by record()
+MK=''
+meta_load() {
+	local k
+	for k in $MK; do unset "M_$k"; done
+	MK=''
+	kv_load "$ST/$1/meta" M_
+}
+meta_set() {	# <key> <value>
+	eval "M_$1=\$2"
+	case " $MK " in *" $1 "*) ;; *) MK="$MK $1" ;; esac
+}
+# what this run made goes into place, in one move
+record() {	# <band>
+	local sd=$ST/$1 k l=''
+	for k in $MK; do eval "printf '%s=%s\n' $k \"\$M_$k\""; done > "$sd/n/meta"
+	for k in cum win nbr meta; do [ ! -e "$sd/n/$k" ] || l="$l $sd/n/$k"; done
+	# shellcheck disable=SC2086 # the files
+	mv $l "$sd/"
 }
 
 # ---- the survey refresh ----
 # One `survey dump` (the driver's refresh) + the node's split, folded into
 # cum (last cumulative per channel) and win (the last window per channel).
-survey_refresh() {	# <band> <dev>
-	local b=$1 d=$2 sd=$ST/$1 t dom node
-	t=$(now)
-	$IW dev "$d" survey dump > "$sd/survey.raw" 2>/dev/null
-	: > "$sd/node.raw"
-	dom=$(dev_dom "$d") && node=$DEBUGFS/bca/dom$dom/fscan && [ -r "$node" ] &&
-		grep '^surv freq=' "$node" > "$sd/node.raw" 2>/dev/null
-	touch "$sd/cum" "$sd/win"
-	awk -v now="$t" -v sd="$sd" '
-		FILENAME ~ /survey\.raw$/ {
+# Our own channel's window: S_OTH = the airtime of others (percent, one decimal)
+# and S_OURS = that of our own frames, sent and received (whole percent), both "-"
+# without a split window; S_AT = when it was read.
+survey_refresh() {	# <band> <dev>, after op_get
+	local sd=$ST/$1 node='' r
+	clock
+	$IW dev "$2" survey dump > "$sd/survey.raw" 2>/dev/null
+	if dev_dom "$2" && [ -r "$DEBUGFS/bca/dom$DOM/fscan" ]; then node=$DEBUGFS/bca/dom$DOM/fscan; fi
+	[ -e "$sd/cum" ] || : > "$sd/cum"
+	[ -e "$sd/win" ] || : > "$sd/win"
+	r=$(awk -v now="$NOW" -v sd="$sd/n" -v of="${OP%% *}" '
+		T == "iw" {
 			if ($1 == "frequency:") { f = $2 + 0; seen[f] = 1; next }
 			if (!f) next
 			if ($1 == "noise:") noise[f] = $2
@@ -319,8 +366,9 @@ survey_refresh() {	# <band> <dev>
 			else if ($0 ~ /channel transmit time:/) tt[f] = $(NF - 1)
 			next
 		}
-		FILENAME ~ /node\.raw$/ {
-			delete kv
+		T == "node" {
+			if (!/^surv freq=/) next
+			sp = 1; split("", kv)
 			for (i = 2; i <= NF; i++) { split($i, p, "="); kv[p[1]] = p[2] }
 			g = kv["freq"] + 0
 			if (!g) next
@@ -329,10 +377,10 @@ survey_refresh() {	# <band> <dev>
 			if (kv["noise"] !~ /^\?/ && !(g in noise)) noise[g] = kv["noise"]
 			next
 		}
-		FILENAME ~ /\/cum$/ { pc[$1] = $0; next }
-		FILENAME ~ /\/win$/ { pw[$1] = $0; next }
+		T == "cum" { pc[$1] = $0; next }
+		T == "win" { pw[$1] = $0; next }
 		END {
-			out = sd "/cum.n"; wout = sd "/win.n"
+			out = sd "/cum"; wout = sd "/win"; of += 0
 			printf "" > out; printf "" > wout
 			# a channel this dump does not list keeps its last record and window
 			for (g in pw) if (!(g in seen) && !(g in nd)) print pw[g] > wout
@@ -345,7 +393,7 @@ survey_refresh() {	# <band> <dev>
 					# no time record (yet): the noise floor alone; a previous record is kept
 					if (f in pc) { split(pc[f], q, " "); if (f in noise) q[3] = noise[f]; print q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10] > out }
 					else if (f in noise) print f, now, noise[f], "-", "-", "-", "-", "-", "-", "-" > out
-					if (f in pw) print pw[f] > wout
+					if (f in pw) { print pw[f] > wout; if (f == of) own = pw[f] }
 					continue
 				}
 				N = (f in noise) ? noise[f] : "?"
@@ -356,23 +404,34 @@ survey_refresh() {	# <band> <dev>
 				if ((f in pc) && split(pc[f], q, " ") && q[4] != "-") {
 					if (T + 0 > q[4] + 0) {
 						dt = T - q[4]
-						printf "%s %s %d %s %s %s %s %s %s\n", f, now, dt, dd(B, q[5]), dd(X, q[7]), dd(S, q[8]), dd(O, q[9]), dd(W, q[10]), "delta" > wout
+						l = sprintf("%s %s %d %s %s %s %s %s delta", f, now, dt, dd(B, q[5]), dd(X, q[7]), dd(S, q[8]), dd(O, q[9]), dd(W, q[10]))
+						print l > wout; if (f == of) own = l
 						continue
 					}
 					if (T + 0 == q[4] + 0 && (f in pw)) {
 						# nothing new: keep the window, refresh its noise only through cum
-						print pw[f] > wout; continue
+						print pw[f] > wout; if (f == of) own = pw[f]
+						continue
 					}
 				}
-				printf "%s %s %d %s %s %s %s %s cumulative\n", f, now, T, B, X, S, O, W > wout
+				l = sprintf("%s %s %d %s %s %s %s %s cumulative", f, now, T, B, X, S, O, W)
+				print l > wout; if (f == of) own = l
 			}
+			# our own channel: others = busy - our tx - our BSSes rx
+			oth = "-"; us = "-"
+			if (split(own, q, " ") == 9 && q[3] > 0 && q[9] == "delta" && q[4] != "-" && q[5] != "-" && q[6] != "-") {
+				v = (q[4] - q[5] - q[6]) / q[3]; oth = sprintf("%.1f", 100 * (v < 0 ? 0 : v > 1 ? 1 : v))
+				us = sprintf("%d", 100 * (q[5] + q[6]) / q[3])
+			}
+			print oth, us, (q[2] != "" ? q[2] : "-"), sp + 0
 		}
 		function dd(c, p) { if (c == "-" || p == "-" || c + 0 < p + 0) return "-"; return c - p }
-	' "$sd/survey.raw" "$sd/node.raw" "$sd/cum" "$sd/win"
-	mv "$sd/cum.n" "$sd/cum"
-	mv "$sd/win.n" "$sd/win"
-	meta_set "$b" survey_at "$t"
-	meta_set "$b" split "$([ -s "$sd/node.raw" ] && echo 1 || echo 0)"
+	' T=iw "$sd/survey.raw" ${node:+T=node "$node"} T=cum "$sd/cum" T=win "$sd/win")
+	meta_set survey_at "$NOW"
+	# shellcheck disable=SC2086 # the four words
+	set -- $r
+	S_OTH=${1:--} S_OURS=${2:--} S_AT=${3:--}
+	meta_set split "${4:-0}"
 }
 
 # ---- neighbours ----
@@ -428,75 +487,97 @@ parse_scan() {	# <now>
 		END { flush() }'
 }
 
-# merge freshly parsed records (file $2) into band $1's cache: a BSSID seen
+# merge freshly parsed records into band $1's cache: a BSSID seen
 # again replaces its record; records older than NBR_TTL and our own BSSIDs go
-nbr_merge() {	# <band> <new records> <now>
+nbr_merge() {	# <band>: scan.rec into nbr
 	local sd=$ST/$1
-	touch "$sd/nbr"
-	plan_bss - | awk '{ print $2 }' > "$sd/own"
-	awk -v now="$3" -v ttl="$NBR_TTL" '
-		FILENAME ~ /\/own$/ { own[$1] = 1; next }
-		FILENAME ~ /\/nbr$/ { if (!($1 in own) && now - $7 <= ttl) r[$1] = $0; next }
+	[ -e "$sd/nbr" ] || : > "$sd/nbr"
+	awk -v now="$NOW" -v ttl="$NBR_TTL" '
+		T == "plan" { if ($1 == "bss") own[tolower($7)] = 1; next }
+		T == "nbr" { if (!($1 in own) && now - $7 <= ttl) r[$1] = $0; next }
 		{ if (!($1 in own)) r[$1] = $0 }
-		END { for (b in r) print r[b] }' "$sd/own" "$sd/nbr" "$2" > "$sd/nbr.n"
-	mv "$sd/nbr.n" "$sd/nbr"
+		END { for (b in r) print r[b] }' T=plan "$PLAN" T=nbr "$sd/nbr" T=new "$sd/scan.rec" > "$sd/n/nbr"
 }
 
-# the scan list of band $1 on dev $2: enabled channels OF THAT BAND (6 GHz:
-# PSCs + ours). Every radio's wiphy lists all three bands (the BCM6726 is
+# the channels (frequencies) of band $1 to visit, from its table (file phych) and
+# our channel OP. Every radio's wiphy lists all three bands (the BCM6726 is
 # tri-band silicon), but its firmware serves one: a channel of another band is
 # refused (BADCHAN, then -EINVAL from the driver), so an unfiltered list made
 # most of the 5/6 GHz round-robin steps fail (RC17.1 syslog: rc=234 -22).
 # Ranges: 2g < 3000 MHz, 5gl 5150..5350, 5gh 5470..5895, 6g >= 5925.
-scan_list() {
-	local op
-	op=$(op_read "$2")
-	phy_channels "$2" | awk -v b="$1" -v of="${op%% *}" '
-		$3 == 1 { next }
+#   all   the scan list: every enabled channel, not in a radar NOP; 6 GHz: PSCs + ours
+#   pass  where an automatic move may go (RE-ACS): our own first, then those outside
+#         our block that need no radar check; 2.4 GHz: 1 6 11 13, 6 GHz: the PSCs
+#   own   the pieces of our own block but the primary (PUNCTURING)
+chan_list() {	# <band> <all|pass|own>
+	awk -v b="$1" -v k="$2" -v op="$OP" '
+		BEGIN { split(op, o, " "); of = o[1] + 0; lo = o[3] - o[2] / 2; hi = o[3] + o[2] / 2; if (k == "pass") { printf "%s", of; n = 1 } }
+		$3 == 1 || $5 == "unavailable" { next }
 		b == "2g" && $1 >= 3000 { next }
 		b == "5gl" && ($1 < 5150 || $1 > 5350) { next }
 		b == "5gh" && ($1 < 5470 || $1 > 5895) { next }
 		b == "6g" && $1 < 5925 { next }
-		b == "6g" && ($2 - 5) % 16 != 0 && $1 != of { next }
-		$5 == "unavailable" { next }
-		{ printf "%s%s", (n++ ? " " : ""), $1 }
-		END { if (n) print "" }'
+		k == "own" && ($1 < lo || $1 > hi || $1 == of) { next }
+		k != "own" && b == "6g" && ($2 - 5) % 16 != 0 && $1 != of { next }
+		k == "pass" && $1 >= lo && $1 <= hi { next }
+		k == "pass" && $4 == 1 && $5 != "available" { next }
+		k == "pass" && b == "2g" && $2 != 1 && $2 != 6 && $2 != 11 && $2 != 13 { next }
+		{ printf "%s%s", (n++ ? " " : ""), $1 }' "$ST/$1/phych"
 }
 
-do_scan() {	# <band> <dev> <freq list> <kind: scan|step>
-	local b=$1 d=$2 sd=$ST/$1 t rc
-	t=$(now)
-	meta_set "$b" scan_state running
-	# shellcheck disable=SC2086 # the frequency list
-	$TIMEOUT "$SCAN_TIMEOUT" $IW dev "$d" scan ap-force freq $3 > "$sd/scan.raw" 2> "$sd/scan.err"
-	rc=$?
+NO_DWELL=''
+do_scan() {	# <band> <dev> <freq list> <kind: scan|step> [<dwell, TU>]
+	local b=$1 sd=$ST/$1 t rc=0 e='' tu=${5:-}
+	clock; t=$NOW
+	[ "$4" = step ] || { meta_set scan_state running; record "$b"; }	# the page sees it running
+	[ -z "$NO_DWELL" ] || tu=''
+	# shellcheck disable=SC2086 # the frequency list, the dwell
+	$TIMEOUT "$SCAN_TIMEOUT" $IW dev "$2" scan ap-force freq $3 ${tu:+duration $tu} > "$sd/scan.raw" 2> "$sd/scan.err" || rc=$?
+	if [ $rc != 0 ] && [ -n "$tu" ]; then
+		read -r e < "$sd/scan.err"
+		case "$e" in *"(-95)"*)	# a driver without the scan dwell: its own
+			NO_DWELL=1; rc=0
+			# shellcheck disable=SC2086 # the frequency list
+			$TIMEOUT "$SCAN_TIMEOUT" $IW dev "$2" scan ap-force freq $3 > "$sd/scan.raw" 2> "$sd/scan.err" || rc=$? ;;
+		esac
+	fi
 	if [ $rc != 0 ]; then
-		meta_set "$b" scan_state "refused:$(tr -c 'A-Za-z0-9 ()-' '_' < "$sd/scan.err" | cut -c1-80)"
-		meta_set "$b" refused "$(($(meta_get "$b" refused) + 1))"
-		log "SCAN $4 band=$b dev=$d n=$(echo "$3" | wc -w) rc=$rc $(head -n1 "$sd/scan.err")"
+		e="refused:$(tr -c 'A-Za-z0-9 ()-' '_' < "$sd/scan.err" | cut -c1-80)"
+		[ "$4" = step ] && [ "${M_scan_state:-}" = "$e" ] || log "SCAN $4 band=$b dev=$2 freq=$3 rc=$rc $(head -n1 "$sd/scan.err")"
+		meta_set scan_state "$e"
 		return 1
 	fi
-	parse_scan "$(now)" < "$sd/scan.raw" > "$sd/scan.rec"
-	nbr_merge "$b" "$sd/scan.rec" "$(now)"
-	meta_set "$b" scan_state idle
-	meta_set "$b" scan_at "$t"
-	[ "$4" = scan ] && meta_set "$b" full_at "$t"
-	meta_set "$b" scans "$(($(meta_get "$b" scans) + 1))"
-	log "SCAN $4 band=$b dev=$d n=$(echo "$3" | wc -w) rc=0 bss=$(wc -l < "$sd/scan.rec") in $(($(now) - t)) s"
-	return 0
+	clock
+	parse_scan "$NOW" < "$sd/scan.raw" > "$sd/scan.rec"
+	nbr_merge "$b"
+	meta_set scan_state idle
+	meta_set scan_at "$t"
+	meta_set scans $((${M_scans:-0} + 1))	# (the bench counts them)
+	[ "$4" = scan ] || return 0
+	meta_set full_at "$t"
+	log "SCAN scan band=$b dev=$2 n=$(echo "$3" | wc -w) bss=$(wc -l < "$sd/scan.rec") in $((NOW - t)) s"
+}
+# the next channel of list $3 (one at every call, over and over), $4 TU there
+step_next() {	# <band> <dev> <list: all|own> <TU>
+	local b=$1 d=$2 i=${M_step_idx:-0} tu=$4
+	# shellcheck disable=SC2046 # the frequencies
+	set -- $(chan_list "$b" "$3")
+	[ $# -gt 0 ] || return 0
+	i=$((i % $#)); meta_set step_idx $((i + 1))
+	shift "$i"
+	do_scan "$b" "$d" "$1" step "$tu"
 }
 
 # ---- the view ----
-render() {	# <band> <dev>
-	local b=$1 d=$2 sd=$ST/$1 op serving=0 conf
-	op=$(op_full "$d")
-	[ -n "$op" ] && serving=1
-	conf=$(band_conf "$b")
-	phy_channels "$d" > "$sd/phych"
-	touch "$sd/cum" "$sd/win" "$sd/nbr" "$sd/meta"
-	awk -v band="$b" -v dev="$d" -v now="$(now)" -v op="$op" -v serving="$serving" -v margin="$MARGIN_PCT" \
-		-v chl="$(conf_get "$conf" chanlist)" -v fql="$(conf_get "$conf" freqlist)" -v modes="$(conf_modes "$conf")" \
-		-v maxage="$REACS_MAX_AGE" -v pol="$sd/reacs.n" -v ppol="$sd/punct.n" -v pdbm="$PUNCT_DBM" '
+# The channel table comes on stdin. $4 = page: the JSON of the page; policy: only what
+# the daemon reads, files reacs and punct (the page's lists are left out: nobody reads them)
+render() {	# <band> <dev> <hostapd config> <page|policy> [<scan_state to show>]
+	local sd=$ST/$1 f pol=/dev/null ppol=/dev/null
+	if [ "$4" = policy ]; then pol=$sd/reacs ppol=$sd/punct; fi
+	for f in cum win nbr meta; do [ -e "$sd/$f" ] || : > "$sd/$f"; done
+	clock
+	awk -v band="$1" -v dev="$2" -v now="$NOW" -v op="${OP:+$OP $OPP}" -v serving="${OP:+1}" -v margin="$MARGIN_PCT" \
+		-v maxage="$REACS_MAX_AGE" -v pol="$pol" -v ppol="$ppol" -v pdbm="$PUNCT_DBM" -v page="$4" -v ttl="$NBR_TTL" -v busy="${5:-}" '
 		function clamp(v) { return v < 0 ? 0 : (v > 1 ? 1 : v) }
 		# a JSON string, escaped one character at a time (gsub replacement backslashes are not
 		# portable: busybox awk and gawk/mawk disagree); control characters are dropped
@@ -515,12 +596,19 @@ render() {	# <band> <dev>
 		function lo(c, w) { return c - w / 2 }
 		function hi(c, w) { return c + w / 2 }
 		function ovl(a1, a2, b1, b2,   x, y) { x = a1 > b1 ? a1 : b1; y = a2 < b2 ? a2 : b2; return y > x ? y - x : 0 }
-		FILENAME ~ /\/phych$/ { n++; F[n] = $1; C[n] = $2; DIS[$1] = $3; RAD[$1] = $4; DS[$1] = $5; CAC[$1] = $6; IDX[$2] = $1; next }
-		FILENAME ~ /\/cum$/ { NOI[$1] = $3; next }
-		FILENAME ~ /\/win$/ { WT[$1] = $3; WB[$1] = $4; WX[$1] = $5; WS[$1] = $6; WO[$1] = $7; WN[$1] = $8; WBASIS[$1] = $9; WAT[$1] = $2; next }
-		FILENAME ~ /\/nbr$/ { m++; NB[m] = $1; NF_[m] = $2; NC[m] = $3; NW[m] = $4; NCT[m] = $5; NS[m] = $6; NSEEN[m] = $7; NH[m] = $8; NX[m] = ($9 == "-") ? "" : $9; next }
-		FILENAME ~ /\/meta$/ { k = $0; sub(/=.*/, "", k); v = $0; sub(/^[^=]*=/, "", v); META[k] = v; next }
+		T == "ch" { n++; F[n] = $1; C[n] = $2; DIS[$1] = $3; RAD[$1] = $4; DS[$1] = $5; CAC[$1] = $6; IDX[$2] = $1; next }
+		T == "cum" { NOI[$1] = $3; next }
+		T == "win" { WT[$1] = $3; WB[$1] = $4; WX[$1] = $5; WS[$1] = $6; WO[$1] = $7; WN[$1] = $8; WBASIS[$1] = $9; WAT[$1] = $2; next }
+		# (the page shows what the last scan heard, with its age; a decision takes the last NBR_TTL s only)
+		T == "nbr" && page == "policy" && now - $7 > ttl { next }
+		T == "nbr" { m++; NB[m] = $1; NF_[m] = $2; NC[m] = $3; NW[m] = $4; NCT[m] = $5; NS[m] = $6; NSEEN[m] = $7; NH[m] = $8; NX[m] = ($9 == "-") ? "" : $9; next }
+		T == "meta" { k = $0; sub(/=.*/, "", k); v = $0; sub(/^[^=]*=/, "", v); META[k] = v; next }
+		T == "conf" { if (/^(chanlist|freqlist|ieee80211(n|ac|ax|be))=/) { k = $0; sub(/=.*/, "", k); KF[k] = substr($0, length(k) + 2) }; next }
 		END {
+			if (busy != "") META["scan_state"] = busy
+			# the config: where a move may go, and the mode words of chan_switch (" ht vht he eht")
+			chl = KF["chanlist"]; fql = KF["freqlist"]
+			modes = (KF["ieee80211n"] == 1 ? " ht" : "") (KF["ieee80211ac"] == 1 ? " vht" : "") (KF["ieee80211ax"] == 1 ? " he" : "") (KF["ieee80211be"] == 1 ? " eht" : "")
 			split(op, o, " "); of = o[1] + 0; ow = o[2] + 0; oc = o[3] + 0; op_ = o[4] + 0
 			# per-neighbour overlap with our channel
 			for (i = 1; i <= m; i++) {
@@ -541,7 +629,12 @@ render() {	# <band> <dev>
 			# leaving out the piece of a narrow neighbour (the daemon)
 			printf ",\"puncture\":{\"on\":%s,\"state\":%s,\"bitmap\":%d,\"changes\":%d,\"not_made\":%d}", (("punct" in META) && META["punct"] !~ /^off$/) ? "true" : "false", js(("punct" in META) ? META["punct"] : "not running yet"), op_, META["punct_changes"] + 0, META["punct_failed"] + 0
 			puncture()
-			# channels
+			if (page == "page") lists()
+			recommend()
+			printf "}\n"
+		}
+		# the page: every channel, every neighbour
+		function lists(   i, j, k, f, nn, us, v, ord) {
 			printf ",\"channels\":["
 			for (i = 1; i <= n; i++) {
 				f = F[i]; nn = 0
@@ -564,8 +657,6 @@ render() {	# <band> <dev>
 				printf "%s{\"bssid\":%s,\"ssid\":%s,\"ssid_hex\":%s,\"hidden\":%s,\"freq\":%d,\"ch\":%d,\"width\":%d,\"center_freq\":%d,\"signal_dbm\":%s,\"overlap\":%s,\"last_seen_s\":%d}", (k > 1 ? "," : ""), js(NB[i]), NH[i] ? "null" : js(txt(NX[i])), js(NX[i]), NH[i] ? "true" : "false", NF_[i], NC[i], NW[i], NCT[i], num(NS[i]), js(NOV[i]), now - NSEEN[i]
 			}
 			printf "]"
-			recommend()
-			printf "}\n"
 		}
 		function sg(i) { return (NS[i] == "?") ? -999 : NS[i] + 0 }
 		# the bytes of the SSID as text: printable ASCII as is, any other byte "?" (the
@@ -728,15 +819,9 @@ render() {	# <band> <dev>
 			print "args=" csargs(0) > ppol
 			close(ppol)
 		}
-		# the re-ACS inputs of the daemon (file pol): the airtime of others on a fresh, split window, and the
-		# best CAC-free allowed block beating ours by the margin (action move), else stay / none
+		# the re-ACS input of the daemon (file pol): the best CAC-free allowed block beating ours by
+		# the margin (action move), else stay / none
 		function policy(act, why, k, cs, bs) {
-			printf "" > pol
-			oth = "-"
-			if (serving && (of in WT) && WT[of] > 0 && WBASIS[of] == "delta" && WB[of] != "-" && WX[of] != "-" && WS[of] != "-")
-				oth = sprintf("%.1f", 100 * clamp((WB[of] - WX[of] - WS[of]) / WT[of]))
-			print "others=" oth > pol
-			print "win_at=" ((of in WAT) ? WAT[of] : "-") > pol
 			print "action=" act > pol
 			print "why=" why > pol
 			if (act == "move") {
@@ -778,219 +863,235 @@ render() {	# <band> <dev>
 			printf ",\"reason\":%s", js(sprintf("channel %d is quieter than channel %d (score %.2f vs %.2f)%s: move?", chn(KP[best]), chn(of), bs, cs, KNA[best] ? sprintf("; a radar channel: %d s of radar check (CAC) before it serves", KCAC[best] / 1000) : ""))
 			printf ",\"chan_switch\":%s}", js("5 " csargs(best))
 		}
-	' "$sd/phych" "$sd/cum" "$sd/win" "$sd/nbr" "$sd/meta" > "$sd/json.n"
-	mv "$sd/json.n" "$sd/json"
-	[ -f "$sd/reacs.n" ] && mv "$sd/reacs.n" "$sd/reacs"
-	[ -f "$sd/punct.n" ] && mv "$sd/punct.n" "$sd/punct"
-	cat "$sd/json"
+	' T=ch - T=cum "$sd/cum" T=win "$sd/win" T=nbr "$sd/nbr" T=meta "$sd/meta" ${3:+T=conf "$3"}
+}
+# the view of the page
+page() {	# <band> <dev> [<scan_state>]
+	local c
+	c=$(band_conf "$1"); [ -r "$c" ] || c=''
+	op_get "$2"
+	phy_channels "$2" | render "$1" "$2" "$c" page "${3:-}"
+}
+# the decisions of the daemon: P_<key> of the files reacs and punct
+decide() {	# <band> <dev> <hostapd config>
+	record "$1"
+	P_action='' P_why='' P_ch='' P_args='' P_score_ours='' P_score_best=''
+	Q_why='' Q_cur='' Q_heard='' Q_cur_busy='' Q_cur_win='' Q_hole='' Q_busy='' Q_win='' Q_nbr='' Q_args=''
+	render "$1" "$2" "$3" policy < "$ST/$1/phych" > /dev/null
+	kv_load "$ST/$1/reacs" P_; kv_load "$ST/$1/punct" Q_
 }
 
 # ---- re-ACS: the automatic move of a channel=auto radio (header) ----
-pol_get() { sed -n "s/^$2=//p" "$ST/$1/reacs" 2>/dev/null | tail -n1; }
 # the channel number of an "<freq> <width> <centre>" ("no channel" when empty)
 pol_ch() { echo "$1" | awk '{ f = $1 + 0; if (f == 2484) c = 14; else if (f < 3000) c = (f - 2407) / 5; else if (f < 5950) c = (f - 5000) / 5; else c = (f - 5950) / 5; if (f > 0) print c "/" $2; else print "no channel" }'; }
 # "<freq> <width> <centre>" of the chan_switch words "<freq> center_freq1=<c> bandwidth=<w> ..."
 args_op() { echo "$1" | awk '{ for (i = 2; i <= NF; i++) { if (sub(/^center_freq1=/, "", $i)) c = $i; else if (sub(/^bandwidth=/, "", $i)) w = $i } print $1, w, c }'; }
 # a switch to "<freq> <width> <centre>" was refused or not made: that block is left out for REACS_BAD s
-bad_add() {	# <band> <freq> <width> <centre> <t>
-	meta_set "$1" reacs_bad "$(meta_get "$1" reacs_bad | tr ' ' '\n' | awk -F@ -v t="$5" -v k="$2/$3" 'NF == 2 && $2 + 0 > t && $1 != k { printf "%s ", $0 }')$2/$3@$(($5 + REACS_BAD))"
+bad_add() {	# <freq> <width> <centre> <t>
+	meta_set reacs_bad "$(echo "${M_reacs_bad:-}" | tr ' ' '\n' | awk -F@ -v t="$4" -v k="$1/$2" 'NF == 2 && $2 + 0 > t && $1 != k { printf "%s ", $0 }')$1/$2@$(($4 + REACS_BAD))"
 }
-reacs() {	# <band> <dev> <kbit/s since the last tick>, after this tick's survey refresh and render
-	local b=$1 d=$2 kb=${3:-0} conf op t since hot oth wat bss0 ctrl st args r want fl hold dwell
-	conf=$(band_conf "$b")
-	if [ "$(conf_get "$conf" channel)" != acs_survey ]; then meta_set "$b" reacs "off: a fixed channel"; return 0; fi
-	if [ "$(conf_get "$conf" '#reacs')" = 0 ]; then meta_set "$b" reacs "off: reacs=0"; return 0; fi
-	t=$(now); op=$(op_read "$d")
+# our own frames fill OURS_PCT of the air
+traffic() { [ "$S_OURS" != - ] && [ "$S_OURS" -ge "$OURS_PCT" ]; }
+# the next congestion starts a pass from its first channel
+pass_end() { meta_set reacs_pass 0; meta_set reacs_hold 0; meta_set reacs_next 0; }
+
+reacs() {	# <band> <dev> <hostapd config> <first BSS>, after this tick's survey refresh
+	local b=$1 d=$2 conf=$3 bss0=$4 op=$OP t=$NOW want fl since hot dwell hold i n f ctrl st r
 	# the switch asked for at an earlier tick: is the AP there?
-	want=$(meta_get "$b" reacs_want)
-	fl=$(meta_get "$b" reacs_fails); fl=${fl:-0}
+	want=${M_reacs_want:-}
+	fl=${M_reacs_fails:-0}
 	if [ -n "$want" ]; then
-		meta_set "$b" reacs_want ''
+		meta_set reacs_want ''
 		if [ "$op" = "$want" ]; then
-			meta_set "$b" reacs_moves "$(($(meta_get "$b" reacs_moves) + 1))"; fl=0
-			meta_set "$b" reacs_last "moved to $(pol_ch "$want")"
+			meta_set reacs_moves $((${M_reacs_moves:-0} + 1)); fl=0
+			meta_set reacs_last "moved to $(pol_ch "$want")"
 			log "REACS band=$b dev=$d: the AP is on $op (moved)"
 		else
-			meta_set "$b" reacs_failed "$(($(meta_get "$b" reacs_failed) + 1))"
+			meta_set reacs_failed $((${M_reacs_failed:-0} + 1))
 			[ "$fl" -lt "$REACS_BACKOFF" ] && fl=$((fl + 1))
 			# shellcheck disable=SC2086 # freq, width, centre
-			bad_add "$b" $want "$t"
-			meta_set "$b" reacs_last "not made: asked $(pol_ch "$want"), on $(pol_ch "$op")"
+			bad_add $want "$t"
+			meta_set reacs_last "not made: asked $(pol_ch "$want"), on $(pol_ch "$op")"
 			log "REACS band=$b dev=$d: the switch to $want was NOT made, the AP is on ${op:-no channel}; next try after $((REACS_DWELL * (fl + 1))) s"
 		fi
-		meta_set "$b" reacs_fails "$fl"
-		meta_set "$b" reacs "$(meta_get "$b" reacs_last)"
-		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
+		meta_set reacs_fails "$fl"
+		meta_set reacs "$M_reacs_last"
+		meta_set reacs_op "$op"; meta_set reacs_since "$t"; meta_set reacs_hot 0
 		return 0
 	fi
 	# the dwell clock restarts at every change of our channel (ACS's pick, a radar move, ours); one we did
 	# not make also ends the back-off: the failures were counted on another channel
-	if [ "$(meta_get "$b" reacs_op)" != "$op" ]; then
-		meta_set "$b" reacs_op "$op"; meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
-		fl=0; meta_set "$b" reacs_fails 0
+	if [ "${M_reacs_op:-}" != "$op" ]; then
+		meta_set reacs_op "$op"; meta_set reacs_since "$t"; meta_set reacs_hot 0
+		fl=0; meta_set reacs_fails 0
+		pass_end
 	fi
 	dwell=$((REACS_DWELL * (fl + 1)))
-	since=$(meta_get "$b" reacs_since); since=${since:-$t}
-	oth=$(pol_get "$b" others); wat=$(pol_get "$b" win_at)
-	hot=$(meta_get "$b" reacs_hot); hot=${hot:-0}
+	since=${M_reacs_since:-$t}
+	hot=${M_reacs_hot:-0}
 	# only this tick's fresh window of our channel counts (a stale one neither adds nor clears)
-	if [ "$wat" = "$t" ]; then
-		if [ "${oth:--}" != - ] && [ "${oth%.*}" -ge "$REACS_OTHERS_PCT" ]; then hot=$((hot + 1)); else hot=0; fi
-		meta_set "$b" reacs_hot "$hot"
+	if [ "$S_AT" = "$t" ]; then
+		if [ "$S_OTH" != - ] && [ "${S_OTH%.*}" -ge "$REACS_OTHERS_PCT" ]; then hot=$((hot + 1)); else hot=0; fi
+		meta_set reacs_hot "$hot"
 	fi
-	if [ "${oth:--}" = - ]; then meta_set "$b" reacs "watching: no split window of our channel"; return 0; fi
-	if [ "$hot" -lt "$REACS_HOT" ]; then meta_set "$b" reacs "watching: others ${oth} % ($hot/$REACS_HOT)"; return 0; fi
-	if [ $((t - since)) -lt "$dwell" ]; then meta_set "$b" reacs "congested: dwell $((t - since))/$dwell s"; return 0; fi
-	if [ "$(pol_get "$b" action)" != move ]; then meta_set "$b" reacs "congested: $(pol_get "$b" why)"; return 0; fi
-	bss0=$(band_bss0 "$b"); ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
-	[ -n "$bss0" ] || return 0
-	st=$($HAPCLI -p "$ctrl" -i "$bss0" status 2>/dev/null | sed -n 's/^state=//p')
-	if [ "$st" != ENABLED ]; then meta_set "$b" reacs "congested: hostapd ${st:-unreachable}"; return 0; fi
-	hold=$(meta_get "$b" reacs_hold); hold=${hold:-0}
-	if [ "$kb" -gt "$BG_MAX_KBPS" ] && [ "$hold" -lt "$REACS_HOLD" ]; then
-		meta_set "$b" reacs_hold $((hold + 1)); meta_set "$b" reacs "congested: traffic, the move waits ($((hold + 1))/$REACS_HOLD)"
+	if [ "$S_OTH" = - ]; then meta_set reacs "watching: no split window of our channel"; return 0; fi
+	if [ "$hot" -lt "$REACS_HOT" ]; then pass_end; meta_set reacs "watching: others $S_OTH % ($hot/$REACS_HOT)"; return 0; fi
+	if [ $((t - since)) -lt "$dwell" ]; then meta_set reacs "congested: dwell $((t - since))/$dwell s"; return 0; fi
+	# a pass found nothing better: what it said stands until the next one
+	[ "$t" -ge "${M_reacs_next:-0}" ] || return 0
+	hold=${M_reacs_hold:-0}
+	if traffic && [ "$hold" -lt "$REACS_HOLD" ]; then
+		meta_set reacs_hold $((hold + 1)); meta_set reacs "congested: traffic, the move waits ($((hold + 1))/$REACS_HOLD)"
 		return 0
 	fi
-	meta_set "$b" reacs_hold 0
-	args=$(pol_get "$b" args)
+	# the pass: one channel a tick
+	phy_channels "$d" > "$ST/$b/phych"
+	i=${M_reacs_pass:-0}
+	# shellcheck disable=SC2046 # the frequencies
+	set -- $(chan_list "$b" pass)
+	n=$#
+	if [ "$n" -lt 2 ]; then meta_set reacs "congested: no other channel without a radar check"; return 0; fi
+	if [ "$i" -lt "$n" ]; then
+		shift "$i"; f=$1
+		STEPPED=1
+		if ! do_scan "$b" "$d" "$f" step "$STEP_TU"; then
+			# busy (a channel switch, a radar check): the same one again; any other refusal is that channel's
+			case "$M_scan_state" in *"(-16)"*) meta_set reacs "congested: the radio is busy, the scan waits"; return 0 ;; esac
+		fi
+		meta_set reacs_pass $((i + 1)); meta_set reacs "congested: looks at the other channels ($((i + 1))/$n)"
+		return 0
+	fi
+	# all of them seen (the last one's times came with this tick's survey): the decision
+	[ -n "$bss0" ] || return 0
+	ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
+	st=$($HAPCLI -p "$ctrl" -i "$bss0" status 2>/dev/null | sed -n 's/^state=//p')
+	if [ "$st" != ENABLED ]; then meta_set reacs "congested: hostapd ${st:-unreachable}"; return 0; fi
+	decide "$b" "$d" "$conf"
+	pass_end
+	if [ "$P_action" != move ]; then meta_set reacs_next $((t + REACS_DWELL)); meta_set reacs "congested: $P_why"; return 0; fi
 	# shellcheck disable=SC2086 # the chan_switch words
-	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $args 2>&1)
+	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $P_args 2>&1)
 	# a refused switch backs off a whole dwell too (no retry storm)
-	meta_set "$b" reacs_since "$t"; meta_set "$b" reacs_hot 0
+	meta_set reacs_since "$t"; meta_set reacs_hot 0
 	if [ "$r" = OK ]; then
-		meta_set "$b" reacs "switching to $(pol_get "$b" ch)"; meta_set "$b" reacs_want "$(args_op "$args")"
-		log "REACS band=$b dev=$d others=${oth}% score $(pol_get "$b" score_ours) -> $(pol_get "$b" score_best): chan_switch 5 $args OK"
+		meta_set reacs "switching to $P_ch"; meta_set reacs_want "$(args_op "$P_args")"
+		log "REACS band=$b dev=$d others=$S_OTH% score $P_score_ours -> $P_score_best: chan_switch 5 $P_args OK"
 	else
-		meta_set "$b" reacs_refused "$(($(meta_get "$b" reacs_refused) + 1))"
+		meta_set reacs_refused $((${M_reacs_refused:-0} + 1))
 		# shellcheck disable=SC2046 # freq, width, centre
-		bad_add "$b" $(args_op "$args") "$t"
-		meta_set "$b" reacs "refused: $(echo "$r" | head -n1 | tr -d '\n' | tr -c 'A-Za-z0-9 ._-' '_' | cut -c1-60)"
-		log "REACS band=$b dev=$d chan_switch 5 $args refused: $(echo "$r" | head -n1)"
+		bad_add $(args_op "$P_args") "$t"
+		meta_set reacs "refused: $(echo "$r" | head -n1 | tr -d '\n' | tr -c 'A-Za-z0-9 ._-' '_' | cut -c1-60)"
+		log "REACS band=$b dev=$d chan_switch 5 $P_args refused: $(echo "$r" | head -n1)"
 	fi
 }
 
 # ---- puncturing: a narrow neighbour's piece left out (header) ----
-pun_get() { sed -n "s/^$2=//p" "$ST/$1/punct" 2>/dev/null | tail -n1; }
-puncture() {	# <band> <dev>, after this tick's render and re-ACS
-	local b=$1 d=$2 conf t cur want op since why hole busy win n bss0 ctrl st args r to what
-	conf=$(band_conf "$b")
-	if [ "$(conf_get "$conf" '#punct')" != auto ]; then meta_set "$b" punct off; return 0; fi
-	t=$(now); op=$(op_full "$d"); cur=${op##* }; op=${op% *}
-	[ -n "$op" ] || return 0
+puncture() {	# <band> <dev> <hostapd config> <first BSS>, after this tick's survey and re-ACS
+	local b=$1 d=$2 conf=$3 bss0=$4 t=$NOW op=$OP cur=$OPP want since busy win n ctrl st r to what
 	# the change asked for at an earlier tick: does the radio have it?
-	want=$(meta_get "$b" punct_want)
+	want=${M_punct_want:-}
 	if [ -n "$want" ]; then
-		meta_set "$b" punct_want ''
+		meta_set punct_want ''
 		if [ "$want" = "$op $cur" ]; then
-			meta_set "$b" punct_changes "$(($(meta_get "$b" punct_changes) + 1))"
+			meta_set punct_changes $((${M_punct_changes:-0} + 1))
 			log "PUNCT band=$b dev=$d: the radio leaves out $(printf 0x%04x "$cur") of $op"
 		else
-			meta_set "$b" punct_failed "$(($(meta_get "$b" punct_failed) + 1))"
-			meta_set "$b" punct_bad "$want@$((t + REACS_BAD))"
+			meta_set punct_failed $((${M_punct_failed:-0} + 1))
+			meta_set punct_bad "$want@$((t + REACS_BAD))"
 			log "PUNCT band=$b dev=$d: asked for $want, the radio is on $op $cur: NOT made"
 		fi
 	fi
-	if [ "$(meta_get "$b" punct_op)" != "$op $cur" ]; then
-		meta_set "$b" punct_op "$op $cur"; meta_set "$b" punct_since "$t"; meta_set "$b" punct_n 0; meta_set "$b" punct_seen ''
+	if [ "${M_punct_op:-}" != "$op $cur" ]; then
+		meta_set punct_op "$op $cur"; meta_set punct_since "$t"; meta_set punct_n 0; meta_set punct_seen ''
+		: > "$ST/$b/phych"	# the channel table is read again below
 	fi
-	since=$(meta_get "$b" punct_since); since=${since:-$t}
-	[ -z "$(meta_get "$b" reacs_want)" ] || { meta_set "$b" punct "waits: the radio is changing its channel"; return 0; }
-	why=$(pun_get "$b" why)
-	if [ -n "$why" ]; then meta_set "$b" punct "not here: $why"; return 0; fi
-	n=$(meta_get "$b" punct_n); n=${n:-0}
+	since=${M_punct_since:-$t}
+	[ -z "${M_reacs_want:-}" ] || { meta_set punct "waits: the radio is changing its channel"; return 0; }
+	[ -s "$ST/$b/phych" ] || phy_channels "$d" > "$ST/$b/phych"
+	decide "$b" "$d" "$conf"
+	if [ -n "$Q_why" ]; then meta_set punct "not here: $Q_why"; return 0; fi
+	n=${M_punct_n:-0}
 	if [ "$cur" != 0 ]; then
 		# back when nobody is there any more, or the piece stayed free
 		to=0; what="$(printf 0x%04x "$cur") left out"
-		busy=$(pun_get "$b" cur_busy); win=$(pun_get "$b" cur_win)
-		if [ "$(pun_get "$b" heard)" != 1 ]; then n=$PUNCT_HOT
-		elif [ "${busy:--}" != - ] && [ "$win" != "$(meta_get "$b" punct_seen)" ]; then
+		busy=$Q_cur_busy; win=$Q_cur_win
+		if [ "$Q_heard" != 1 ]; then n=$PUNCT_HOT
+		elif [ "${busy:--}" != - ] && [ "$win" != "${M_punct_seen:-}" ]; then
 			if [ "$busy" -lt $((PUNCT_FREE_PCT * 10)) ]; then n=$((n + 1)); else n=0; fi
-			meta_set "$b" punct_seen "$win"
+			meta_set punct_seen "$win"
 		fi
 	else
-		to=$(pun_get "$b" hole)
-		if [ -z "$to" ]; then meta_set "$b" punct_n 0; meta_set "$b" punct "watching: no narrow network in our channel"; return 0; fi
-		busy=$(pun_get "$b" busy); win=$(pun_get "$b" win); what="$(pun_get "$b" nbr): busy $((busy / 10)) %"
+		to=$Q_hole
+		if [ -z "$to" ]; then meta_set punct_n 0; meta_set punct "watching: no narrow network in our channel"; return 0; fi
+		busy=$Q_busy; win=$Q_win; what="$Q_nbr: busy $((busy / 10)) %"
 		# the windows of one piece are counted, not those of two
-		[ "$(meta_get "$b" punct_to)" = "$to" ] || { n=0; meta_set "$b" punct_to "$to"; meta_set "$b" punct_seen ''; }
-		if [ "$win" != "$(meta_get "$b" punct_seen)" ]; then
+		[ "${M_punct_to:-}" = "$to" ] || { n=0; meta_set punct_to "$to"; meta_set punct_seen ''; }
+		if [ "$win" != "${M_punct_seen:-}" ]; then
 			if [ "$busy" -ge $((PUNCT_BUSY_PCT * 10)) ]; then n=$((n + 1)); else n=0; fi
-			meta_set "$b" punct_seen "$win"
+			meta_set punct_seen "$win"
 		fi
 	fi
-	meta_set "$b" punct_n "$n"
-	if [ "$n" -lt "$PUNCT_HOT" ]; then meta_set "$b" punct "$what"; return 0; fi
-	if [ $((t - since)) -lt "$PUNCT_DWELL" ]; then meta_set "$b" punct "$what, waits $((t - since))/$PUNCT_DWELL s"; return 0; fi
-	r=$(meta_get "$b" punct_bad)
-	if [ -n "$r" ] && [ "${r%@*}" = "$op $to" ] && [ "${r##*@}" -gt "$t" ]; then meta_set "$b" punct "$what, the radio did not take the change"; return 0; fi
-	bss0=$(band_bss0 "$b"); ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
+	meta_set punct_n "$n"
+	if [ "$n" -lt "$PUNCT_HOT" ]; then meta_set punct "$what"; return 0; fi
+	if [ $((t - since)) -lt "$PUNCT_DWELL" ]; then meta_set punct "$what, waits $((t - since))/$PUNCT_DWELL s"; return 0; fi
+	r=${M_punct_bad:-}
+	if [ -n "$r" ] && [ "${r%@*}" = "$op $to" ] && [ "${r##*@}" -gt "$t" ]; then meta_set punct "$what, the radio did not take the change"; return 0; fi
+	ctrl=$(conf_get "$conf" ctrl_interface); ctrl=${ctrl:-$RUNDIR/hostapd}
 	[ -n "$bss0" ] || return 0
 	st=$($HAPCLI -p "$ctrl" -i "$bss0" status 2>/dev/null)
 	# hostapd serves, and answers for this radio (a multi-link network has several behind one name)
-	if [ "$(echo "$st" | sed -n 's/^state=//p' | head -n1)/$(echo "$st" | sed -n 's/^freq=//p' | head -n1)" != "ENABLED/${op%% *}" ]; then meta_set "$b" punct "$what, hostapd is busy"; return 0; fi
-	args=$(pun_get "$b" args)
+	if [ "$(echo "$st" | sed -n 's/^state=//p' | head -n1)/$(echo "$st" | sed -n 's/^freq=//p' | head -n1)" != "ENABLED/${op%% *}" ]; then meta_set punct "$what, hostapd is busy"; return 0; fi
 	# shellcheck disable=SC2086 # the chan_switch words
-	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $args punct_bitmap="$to" 2>&1)
-	meta_set "$b" punct_since "$t"; meta_set "$b" punct_n 0
+	r=$($HAPCLI -p "$ctrl" -i "$bss0" chan_switch 5 $Q_args punct_bitmap="$to" 2>&1)
+	meta_set punct_since "$t"; meta_set punct_n 0
 	if [ "$r" = OK ]; then
-		meta_set "$b" punct_want "$op $to"; meta_set "$b" punct "changing to $(printf 0x%04x "$to")"
-		log "PUNCT band=$b dev=$d $what: chan_switch 5 $args punct_bitmap=$to OK"
+		meta_set punct_want "$op $to"; meta_set punct "changing to $(printf 0x%04x "$to")"
+		log "PUNCT band=$b dev=$d $what: chan_switch 5 $Q_args punct_bitmap=$to OK"
 	else
-		meta_set "$b" punct_failed "$(($(meta_get "$b" punct_failed) + 1))"; meta_set "$b" punct_bad "$op $to@$((t + REACS_BAD))"
-		meta_set "$b" punct "refused by hostapd"
-		log "PUNCT band=$b dev=$d chan_switch 5 $args punct_bitmap=$to refused: $(echo "$r" | head -n1)"
+		meta_set punct_failed $((${M_punct_failed:-0} + 1)); meta_set punct_bad "$op $to@$((t + REACS_BAD))"
+		meta_set punct "refused by hostapd"
+		log "PUNCT band=$b dev=$d chan_switch 5 $Q_args punct_bitmap=$to refused: $(echo "$r" | head -n1)"
 	fi
 }
-
-# ---- the daemon's traffic gate ----
-radio_bytes() {	# <dev>: rx + tx bytes of every BSS netdev of the radio
-	local s=0 i v
-	for i in $(plan_bss "$1" | awk '{ print $1 }'); do
-		for v in rx_bytes tx_bytes; do
-			read -r x < "$SYSNET/$i/statistics/$v" 2>/dev/null && s=$((s + x))
-		done
-	done
-	echo "$s"
+# the puncturing has to see the other pieces of our channel: one a tick, when the channel can have a
+# hole at all, no change is under way and re-ACS did not step in this tick
+punct_step() {	# <band> <dev>
+	local sk=${M_bg_skips:-0}
+	[ $STEPPED = 0 ] && [ -z "$Q_why${M_punct_want:-}${M_reacs_want:-}" ] || return 0
+	if traffic && [ "$sk" -lt "$BG_MAX_SKIP" ]; then meta_set bg_skips $((sk + 1)); return 0; fi
+	meta_set bg_skips 0
+	step_next "$1" "$2" own "$PUNCT_TU"
 }
 
-step_one() {	# <band> <dev>: the next channel of the round-robin
-	local b=$1 d=$2 list n i f
-	list=$(scan_list "$b" "$d")
-	n=$(echo "$list" | wc -w)
-	[ "$n" -gt 0 ] || return 1
-	i=$(meta_get "$b" step_idx); i=${i:-0}
-	f=$(echo "$list" | awk -v k=$((i % n + 1)) '{ print $k }')
-	meta_set "$b" step_idx $((i + 1))
-	do_scan "$b" "$d" "$f" step
+# ---- the daemon ----
+# what the page says of a radio that the daemon does not serve; written when it changes
+idle() {	# <band> <re-ACS state>
+	meta_load "$1"
+	[ "${M_reacs:-}/${M_punct:-}" = "$2/off" ] && return 0
+	lock_band "$1" || return 0
+	meta_load "$1"; meta_set reacs "$2"; meta_set punct off
+	record "$1"; unlock_band "$1"
 }
 
-tick() {	# one daemon pass over every serving radio
-	local b d t by pb pt kbps sk
-	for b in 2g 5gl 5gh 6g; do
-		d=$(band_dev "$b")
-		[ -e "$SYSNET/$d" ] || continue
-		[ -n "$(op_read "$d")" ] || continue
+tick() {	# one pass over the radios of the plan
+	local b d conf bss0 ch pu off
+	needs > "$ST/needs"
+	while read -r b d conf bss0 ch pu <&3; do
+		valid_band "$b" && [ -e "$SYSNET/$d" ] || continue
+		case "$ch" in fixed) off="off: a fixed channel" ;; once) off="off: reacs=0" ;; *) off='' ;; esac
+		if [ -n "$off" ] && [ "$pu" = 0 ]; then idle "$b" "$off"; continue; fi
+		op_get "$d"
+		[ -n "$OP" ] || continue
 		lock_band "$b" || continue
-		t=$(now); by=$(radio_bytes "$d")
-		pb=$(meta_get "$b" bg_bytes); pt=$(meta_get "$b" bg_at)
-		meta_set "$b" bg_bytes "$by"; meta_set "$b" bg_at "$t"
-		kbps=0
-		[ -n "$pb" ] && [ -n "$pt" ] && [ "$t" -gt "$pt" ] && [ "$by" -ge "$pb" ] && kbps=$(( (by - pb) * 8 / 1000 / (t - pt) ))
-		sk=$(meta_get "$b" bg_skips); sk=${sk:-0}
-		if [ "$kbps" -gt "$BG_MAX_KBPS" ] && [ "$sk" -lt "$BG_MAX_SKIP" ]; then
-			meta_set "$b" bg_skips $((sk + 1))
-		else
-			meta_set "$b" bg_skips 0
-			step_one "$b" "$d"
-		fi
-		# one survey dump per tick, after the step: the home channel's live record
-		# and the stepped channel's fresh one in the same refresh
+		meta_load "$b"
+		STEPPED=0 Q_why=''
+		# the survey of this tick has our channel's last TICK s and the channel of the last tick's step
 		survey_refresh "$b" "$d"
-		render "$b" "$d" > /dev/null
-		reacs "$b" "$d" "$kbps"
-		puncture "$b" "$d"
+		if [ -z "$off" ]; then reacs "$b" "$d" "$conf" "$bss0"; else meta_set reacs "$off"; fi
+		if [ "$pu" = 1 ]; then puncture "$b" "$d" "$conf" "$bss0"; punct_step "$b" "$d"; else meta_set punct off; fi
+		record "$b"
 		unlock_band "$b"
-	done
+	done 3< "$ST/needs"
 }
 
 usage_err() { printf '{"error":"%s"}\n' "$1"; exit 2; }
@@ -1004,30 +1105,34 @@ show | survey | scan | step)
 	mkdir -p "$ST/$b"
 	[ -e "$SYSNET/$d" ] || { printf '{"band":"%s","dev":"%s","serving":false,"error":"no such radio"}\n' "$b" "$d"; exit 0; }
 	if [ "$cmd" = show ]; then
-		render "$b" "$d"
+		page "$b" "$d"
 		exit 0
 	fi
-	lock_band "$b" || { meta_set "$b" scan_state busy; render "$b" "$d"; exit 0; }
+	lock_band "$b" || { page "$b" "$d" busy; exit 0; }
 	trap 'unlock_band "$b"' EXIT
+	meta_load "$b"
+	op_get "$d"
 	case "$cmd" in
 	survey) survey_refresh "$b" "$d" ;;
 	scan)
-		if [ -z "$(op_read "$d")" ]; then
-			meta_set "$b" scan_state "refused:the radio is not serving (no AP on a channel)"
+		if [ -z "$OP" ]; then
+			meta_set scan_state "refused:the radio is not serving (no AP on a channel)"
 		else
-			list=$(scan_list "$b" "$d")
+			phy_channels "$d" > "$ST/$b/phych"
+			list=$(chan_list "$b" all)
 			[ -n "$list" ] && do_scan "$b" "$d" "$list" scan
 			survey_refresh "$b" "$d"
 		fi ;;
 	step)
-		[ -n "$(op_read "$d")" ] && step_one "$b" "$d"
+		if [ -n "$OP" ]; then phy_channels "$d" > "$ST/$b/phych"; step_next "$b" "$d" all "$STEP_TU"; fi
 		survey_refresh "$b" "$d" ;;
 	esac
-	render "$b" "$d"
+	record "$b"
+	page "$b" "$d"
 	;;
 run)
 	mkdir -p "$ST"
-	log "started: tick ${TICK}s, background step skipped above ${BG_MAX_KBPS} kbit/s (at most ${BG_MAX_SKIP} in a row)"
+	log "started: every ${TICK} s, the radios with an automatic channel or puncturing"
 	k=0
 	while :; do
 		tick

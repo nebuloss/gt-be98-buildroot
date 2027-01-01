@@ -7,8 +7,10 @@
 # the uptime clock are fakes:
 #   iw dev IF info                 prints $T/iw/info.IF (absent = not an AP)
 #   iw dev IF survey dump          prints $T/iw/survey.IF (logged "IF survey")
-#   iw dev IF scan ap-force freq … prints $T/iw/scan.IF (logged "IF scan <freqs>");
-#                                  $T/iw/busy makes it fail as the driver's -EBUSY
+#   iw dev IF scan ap-force freq … prints $T/iw/scan.IF (logged "IF scan <freqs> [duration N]");
+#                                  $T/iw/busy makes it fail as the driver's -EBUSY,
+#                                  $T/iw/nodwell a scan with a duration as a driver without it
+#   every start of iw is a line of $T/iwall
 #   iw phy PHY channels            prints $T/iw/PHY.channels
 # Each check is two-way where it can be: what must be there, and what must not.
 # JSON validity is checked with python3 when the host has it (else SKIP, said).
@@ -33,11 +35,13 @@ export FAKE="$T" GT_BE98_RUN="$T/run" GT_BE98_IW="$T/bin/iw" GT_BE98_LOGGER="$T/
 	GT_BE98_UPTIME="$T/uptime" GT_BE98_SYSNET="$T/sys" GT_BE98_DEBUGFS="$T/dbg" GT_BE98_TIMEOUT="$T/bin/timeout"
 cat > "$T/bin/iw" <<'X'
 #!/bin/sh
+echo "$*" >> "$FAKE/iwall"
 case "$1 $3" in
 "dev info") cat "$FAKE/iw/info.$2" 2>/dev/null; exit 0 ;;
 "dev survey") echo "$2 survey" >> "$FAKE/cmds"; cat "$FAKE/iw/survey.$2"; exit 0 ;;
 "dev scan") d=$2; shift 5; echo "$d scan $*" >> "$FAKE/cmds"
 	[ -f "$FAKE/iw/busy" ] && { echo "command failed: Device or resource busy (-16)" >&2; exit 240; }
+	case " $* " in *" duration "*) [ -f "$FAKE/iw/nodwell" ] && { echo "command failed: Operation not supported (-95)" >&2; exit 161; } ;; esac
 	cat "$FAKE/iw/scan.$d"; exit 0 ;;
 "phy channels") cat "$FAKE/iw/$2.channels"; exit 0 ;;
 esac
@@ -294,7 +298,7 @@ fi
 rm -f "$T/iw/busy"
 
 # ---- T8 a held lock (another scan or the daemon's step): no second scan is sent ----
-mkdir -p "$T/run/gt-be98-rfscan/5gl/lock"; sleep 300 & SPID=$!; echo $SPID > "$T/run/gt-be98-rfscan/5gl/lock/pid"
+sleep 300 & SPID=$!; echo $SPID > "$T/run/gt-be98-rfscan/5gl/lock"
 : > "$T/cmds"
 $SH "$S" scan 5gl > "$O"
 check "T8 lock held by a live process: no scan, no survey" "" "$(cat "$T/cmds")"
@@ -344,27 +348,15 @@ if [ $PY = 1 ]; then
 	check "T11 6 GHz split absent (no dom2 node): split false, the node of dom0 is not read for dom2" "False" "$(jget "$O" "j['split']")"
 fi
 
-# ---- T12 the daemon: one tick = a survey and ONE single-channel step per serving radio ----
-rm -f "$T/iw/info.bcawl2"	# 6g not serving: skipped
+# ---- T12 `step`: one channel of the scan list, the next one at every call, a short dwell ----
+rm -f "$T/iw/info.bcawl2"	# 6g not serving
 : > "$T/cmds"
-GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
-check "T12 tick 1: 5gl one step (the next round-robin channel), then ONE survey; 6g (not serving) untouched" \
-	"bcawl0 scan 5180|bcawl0 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
-: > "$T/cmds"; tick 6030
-GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
-check "T12b tick 2: the NEXT channel" "bcawl0 scan 5200|bcawl0 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
-# T13 the traffic gate: 30 s at 80 Mbit/s on the second BSS -> the step is skipped
-echo 300000000 > "$T/sys/bcawl0-1/statistics/tx_bytes"
-: > "$T/cmds"; tick 6060
-GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
-check "T13 traffic above 10 Mbit/s: survey only, the step skipped" "bcawl0 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
-# T13b ... at most BG_MAX_SKIP (10) ticks in a row, then one step goes anyway
-i=0; b=300000000; t=6060
-while [ $i -lt 9 ]; do i=$((i + 1)); b=$((b + 300000000)); t=$((t + 30)); echo $b > "$T/sys/bcawl0-1/statistics/tx_bytes"; tick $t; GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1; done
-check "T13b 10 skips so far (no step since T12b)" "0" "$(grep -c 'scan 5220' "$T/cmds")"
-b=$((b + 300000000)); t=$((t + 30)); echo $b > "$T/sys/bcawl0-1/statistics/tx_bytes"; tick $t
-: > "$T/cmds"; GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
-check "T13c the 11th busy tick steps anyway (a busy radio is refreshed every ~5 min)" "bcawl0 scan 5220|bcawl0 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
+$SH "$S" step 5gl > /dev/null; $SH "$S" step 5gl > /dev/null
+check "T12 two steps: two channels, 20 TU each, a survey after each" \
+	"bcawl0 scan 5180 duration 20|bcawl0 survey|bcawl0 scan 5200 duration 20|bcawl0 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
+: > "$T/cmds"
+$SH "$S" step 6g > /dev/null
+check "T12b a radio that is not serving: no step" "bcawl2 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
 
 # ---- T14 2.4 GHz: candidates 1 / 6 / 11 / 13, a neighbour 2 channels away overlaps in part ----
 radio bcawl3 phy3 0003:01:00.0 2>/dev/null; mkdir -p "$T/pci/0003:01:00.0"
@@ -411,90 +403,115 @@ dfs52() {	# the DFS state of 52-64
 	awk -v s="$1" '/DFS state:/ && seen { sub(/DFS state: [a-z]+/, "DFS state: " s) } /\[52\]/ { seen = 1 } /\[100\]/ { seen = 0 } { print }' "$T/iw/phy0.channels" > "$T/phy0.n"
 	mv "$T/phy0.n" "$T/iw/phy0.channels"
 }
-# survey round k: ours (5180) 30 s per round, 70 % busy, our tx 10 % + our BSS 3.3 %: OTHERS 56.7 %;
-# 5200-5240 busy too; 52-64 quiet (5280: 8 of 110 ms)
-sround() {	# sround <k> [others share x1000 of 30000]
-	local k=$1 o=${2:-17000}
-	{ echo "Survey data from bcawl0"; sv 5180 1 -92 $((30000 * k)) $(((o + 4000) * k)) $(((o + 1000) * k)) $((3000 * k))
-	  sv 5200 0 -95 $((40 * k)) $((30 * k)) $((30 * k)) 0; sv 5220 0 -94 $((40 * k)) $((32 * k)) $((30 * k)) 0; sv 5240 0 -94 $((40 * k)) $((28 * k)) $((25 * k)) 0
-	  sv 5260 0 -96 $((110 * k)) $((5 * k)) $((5 * k)) 0; sv 5280 0 -96 $((110 * k)) $((8 * k)) $((8 * k)) 0; sv 5300 0 -96 $((110 * k)) $((3 * k)) $((3 * k)) 0; sv 5320 0 -96 $((110 * k)) $((4 * k)) $((4 * k)) 0; } > "$T/iw/survey.bcawl0"
+# survey round: 30 s more on ours (5180), 70 % busy, our tx 10 % + our BSS 3.3 %: OTHERS 56.7 % ($1 = their ms of
+# the 30000, TX = our tx ms); 5200-5240 busy too; 52-64 quiet (5280: 8 of 110 ms; QUIET ms more on each)
+TX=3000 QUIET=0 CT=0 CO=0 CX=0 CB=0 RK=0 RT=20000
+other() { echo "$1 $2 $(($3 * RK)) $(($4 * RK))"; }	# <freq> <noise> <ms> <busy ms> a round
+sround() {
+	RK=$((RK + 1)); CT=$((CT + 30000)); CO=$((CO + $1)); CX=$((CX + TX)); CB=$((CB + 1000))
+	{ other 5200 -95 40 30; other 5220 -94 40 32; other 5240 -94 40 28; other 5260 -96 110 $((5 + QUIET)); other 5280 -96 110 $((8 + QUIET))
+	  other 5300 -96 110 $((3 + QUIET)); other 5320 -96 110 $((4 + QUIET)); } > "$T/others"
+	{ echo "Survey data from bcawl0"; sv 5180 1 -92 $CT $((CO + CX + CB)) $((CO + CB)) $CX; while read -r of on ot ob; do sv "$of" 0 "$on" "$ot" "$ob" "$ob" 0; done < "$T/others"; } > "$T/iw/survey.bcawl0"
 	if [ -f "$T/nosplit" ]; then rm -f "$NODE"; else
-	{ echo "surv channels=8"; nd 5180 -92 $((30000 * k)) $(((o + 4000) * k)) $(((o + 1000) * k)) $((3000 * k)) $((1000 * k)) $((o * k)) 0
-	  nd 5260 -96 $((110 * k)) $((5 * k)) $((5 * k)) 0 0 3 2; nd 5280 -96 $((110 * k)) $((8 * k)) $((8 * k)) 0 0 5 3; nd 5300 -96 $((110 * k)) $((3 * k)) $((3 * k)) 0 0 1 2; nd 5320 -96 $((110 * k)) $((4 * k)) $((4 * k)) 0 0 2 2; } > "$NODE"; fi
+	{ echo "surv channels=8"; nd 5180 -92 $CT $((CO + CX + CB)) $((CO + CB)) $CX $CB $CO 0; while read -r of on ot ob; do nd "$of" "$on" "$ot" "$ob" "$ob" 0 0 "$ob" 0; done < "$T/others"; } > "$NODE"; fi
 }
-RK=0 RT=20000
 rtick() {	# one daemon tick, 30 s after the previous one (or $1 s)
-	RK=$((RK + 1)); RT=$((RT + ${1:-30})); tick $RT; sround $RK "${2:-17000}"
+	RT=$((RT + ${1:-30})); tick $RT; sround "${2:-17000}"
 	GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
 }
-reset5gl() { rm -rf "$T/run/gt-be98-rfscan/5gl" "$T/hap"; : > "$T/iw/scan.bcawl0"; RK=0; }
+rticks() { k=$1; while [ "$k" -gt 0 ]; do k=$((k - 1)); rtick; done; }
+# the first tick has no window yet, two congested ones, the dwell over; $1 channels to look at (the first in the
+# same tick), and the decision
+decided() { rtick; rtick; rtick; rtick 960; rticks "${1:-5}"; }
+reset5gl() { rm -rf "$T/run/gt-be98-rfscan/5gl" "$T/hap"; : > "$T/iw/scan.bcawl0"; : > "$T/cmds"; : > "$T/iwall"; RK=0 CT=0 CO=0 CX=0 CB=0; }
 meta() { sed -n "s/^$1=//p" "$T/run/gt-be98-rfscan/5gl/meta" | tail -n1; }
 sw() { cat "$T/hap" 2>/dev/null | grep -c chan_switch; }
+scans() { sed -n 's/^bcawl0 scan //p' "$T/cmds" | tr '\n' '|' | sed 's/|$//'; }
 dfs52 available
 printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
 
-# T16a a FIXED channel is never moved, however congested: hostapd is not even asked
+# T16a a FIXED channel is never moved, however congested: nothing is read, nothing sent, hostapd is not even asked
 reset5gl; conf5gl 36
 rtick; rtick; rtick; rtick 960
-check "T16a fixed channel (channel=36): no hostapd_cli at all, reacs off" "0 off: a fixed channel" "$(cat "$T/hap" 2>/dev/null | wc -l | tr -d ' ') $(meta reacs)"
+check "T16a fixed channel (channel=36): no iw, no hostapd_cli at all, reacs off" "0 0 off: a fixed channel" "$(wc -l < "$T/iwall" | tr -d ' ') $(cat "$T/hap" 2>/dev/null | wc -l | tr -d ' ') $(meta reacs)"
 
-# T16b channel=auto, congested, but inside the 900 s dwell: no move
+# T16b channel=auto, congested, but inside the 900 s dwell: no move, no step
 reset5gl; conf5gl acs_survey
-rtick; rtick; rtick
-check "T16b congested 2 windows, 60 s on the channel: dwell holds, no chan_switch" "0 congested: dwell 60/900 s" "$(sw) $(meta reacs)"
-# T16c the dwell elapsed, 52-64 still need a CAC (usable): NO move (never a CAC skipped, never dark)
+rtick
+check "T16b the first tick: read on the channel, nothing more" "bcawl0 survey" "$(tr '\n' '|' < "$T/cmds" | sed 's/|$//')"
+rtick; rtick
+check "T16b congested 2 windows, 60 s on the channel: dwell holds, no chan_switch, never off the channel" "0 congested: dwell 60/900 s []" "$(sw) $(meta reacs) [$(scans)]"
+# T16c the dwell elapsed, 52-64 still need a CAC (usable): NO move (never a CAC skipped, never dark), and nothing to look at
 dfs52 usable
 rtick 900
-check "T16c dwell elapsed, the only quieter block needs a CAC: no chan_switch" "0 congested: no CAC-free allowed channel measured" "$(sw) $(meta reacs)"
+check "T16c dwell elapsed, the only other block needs a CAC: no chan_switch, no step" "0 congested: no other channel without a radar check []" "$(sw) $(meta reacs) [$(scans)]"
+$SH "$S" show 5gl > "$O"
 [ $PY = 1 ] && check "T16c the page still recommends it, flagged cac_needed" "move 52 True" \
-	"$(jget "$T/run/gt-be98-rfscan/5gl/json" "j['recommendation']['action'], j['recommendation']['ch'], j['recommendation']['cac_needed']")"
-# T16d 52-64 available (CAC passed: the zero-wait chain, an earlier occupancy): ONE chan_switch, exact words
+	"$(jget "$O" "j['recommendation']['action'], j['recommendation']['ch'], j['recommendation']['cac_needed']")"
+# T16c2 52 and 56 passed their check, 60 and 64 did not: those two are looked at, the block is no target
+reset5gl; dfs52 available
+awk '/\[60\]/ { u = 1 } /\[100\]/ { u = 0 } u && /DFS state:/ { sub(/available/, "usable") } { print }' "$T/iw/phy0.channels" > "$T/phy0.n"; mv "$T/phy0.n" "$T/iw/phy0.channels"
+decided 3
+check "T16c2 a block with one piece unchecked: no chan_switch" "0 congested: no CAC-free allowed channel measured [5180 duration 20|5260 duration 20|5280 duration 20]" "$(sw) $(meta reacs) [$(scans)]"
+reset5gl; rtick; rtick; rtick; RT=$((RT + 900)); RK=3
+: > "$T/cmds"
+# T16d 52-64 available (CAC passed: the zero-wait chain, an earlier occupancy): first a look at each, 20 TU, one a tick
 dfs52 available
 rtick
-check "T16d CAC-free quieter block: chan_switch to 52/80 with offset and the radio's modes" \
+check "T16d the pass begins on our own channel" "0 congested: looks at the other channels (1/5) [5180 duration 20]" "$(sw) $(meta reacs) [$(scans)]"
+rticks 4
+check "T16d2 then those outside our block, each once; no decision before the last one's times are read" \
+	"0 congested: looks at the other channels (5/5) [5180 duration 20|5260 duration 20|5280 duration 20|5300 duration 20|5320 duration 20]" "$(sw) $(meta reacs) [$(scans)]"
+rtick
+check "T16d3 CAC-free quieter block: chan_switch to 52/80 with offset and the radio's modes" \
 	"-p /run/hostapd -i bcawl0 chan_switch 5 5260 center_freq1=5290 bandwidth=80 sec_channel_offset=1 ht vht he" "$(grep chan_switch "$T/hap")"
-check "T16d status asked first, then the switch; switching (not moved yet), logged" "status|chan_switch switching to 52 1" \
+check "T16d3 status asked first, then the switch; switching (not moved yet), logged" "status|chan_switch switching to 52 1" \
 	"$(sed 's/^-p [^ ]* -i bcawl0 \([a-z_]*\).*/\1/' "$T/hap" | tr '\n' '|' | sed 's/|$//') $(meta reacs) $(grep -c 'REACS band=5gl.*OK' "$T/log")"
 # the AP is on 52/80 at the next tick: only now it moved
 printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 52 (5260 MHz), width: 80 MHz, center1: 5290 MHz\n' > "$T/iw/info.bcawl0"
 rtick
-check "T16d2 the channel read back at the next tick: moved to 52/80, one move, none not made" "moved to 52/80 1 0" "$(meta reacs) $(meta reacs_moves) $(($(meta reacs_failed) + 0))"
+check "T16d4 the channel read back at the next tick: moved to 52/80, one move, none not made" "moved to 52/80 1 0" "$(meta reacs) $(meta reacs_moves) $(($(meta reacs_failed) + 0))"
 $SH "$S" show 5gl > "$O"
-[ $PY = 1 ] && check "T16d3 the page's reacs object: on, moved, 1 move" "True moved to 52/80 1 0" "$(jget "$O" "j['reacs']['on'], j['reacs']['state'], j['reacs']['moves'], j['reacs']['not_made']")"
+[ $PY = 1 ] && check "T16d5 the page's reacs object: on, moved, 1 move" "True moved to 52/80 1 0" "$(jget "$O" "j['reacs']['on'], j['reacs']['state'], j['reacs']['moves'], j['reacs']['not_made']")"
 printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
 # T16e the dwell restarts at the move: the next ticks (still congested) do not switch again
 rtick; rtick; rtick
 check "T16e after a move: no second switch inside the dwell" "1" "$(sw)"
 
-# T16f hostapd busy (a CAC / ACS under way: state DFS): no switch
+# T16f hostapd busy (a CAC / ACS under way: state DFS): no switch; the pass is not done again for it
 reset5gl; echo DFS > "$T/hapstate"
-rtick; rtick; rtick; rtick 960
+decided
 check "T16f hostapd state DFS: asked, not switched" "0 congested: hostapd DFS" "$(sw) $(meta reacs)"
-echo ENABLED > "$T/hapstate"
+echo ENABLED > "$T/hapstate"; rtick
+check "T16f2 it serves again: switched at once, five steps in all" "1 switching to 52 5" "$(sw) $(meta reacs) $(grep -c scan "$T/cmds")"
 
-# T16g quiet: others 20 % (< 40 %) — a quieter block exists but the channel is not congested
+# T16g quiet: others 20 % (< 40 %) — a quieter block exists but the channel is not congested: never off the channel
 reset5gl
 rtick 30 6000; rtick 30 6000; rtick 30 6000; rtick 960 6000
-check "T16g others 20 %: watching, no switch" "0 watching: others 20.0 % (0/2)" "$(sw) $(meta reacs)"
+check "T16g others 20 %: watching, no switch, no step" "0 watching: others 20.0 % (0/2) []" "$(sw) $(meta reacs) [$(scans)]"
 # T16h one congested window then a quiet one: the count restarts (a burst does not move the radio)
 reset5gl
 rtick 30 6000; rtick 30; rtick 960 6000; rtick
-check "T16h congested, quiet, congested: never 2 in a row, no switch" "0 1" "$(sw) $(meta reacs_hot)"
+check "T16h congested, quiet, congested: never 2 in a row, no switch, no step" "0 1 []" "$(sw) $(meta reacs_hot) [$(scans)]"
+# T16h2 the congestion ends in the middle of a pass: the next one starts again from the first channel
+reset5gl
+decided 2; rtick 30 6000; rtick; rtick
+check "T16h2 a pass broken off is begun again" "congested: looks at the other channels (1/5) 5180 duration 20|5260 duration 20|5280 duration 20|5180 duration 20" "$(meta reacs) $(scans)"
 
 # T16i no receive split (no driver node): our clients' uplink would read as interference: no switch
 reset5gl; touch "$T/nosplit"
 rtick; rtick; rtick; rtick 960
-check "T16i no split: watching, no switch" "0 watching: no split window of our channel" "$(sw) $(meta reacs)"
+check "T16i no split: watching, no switch, no step" "0 watching: no split window of our channel []" "$(sw) $(meta reacs) [$(scans)]"
 rm -f "$T/nosplit"
 
 # T16j the config's chanlist leaves 52-64 out: no switch there
 reset5gl; conf5gl acs_survey 36-48
-rtick; rtick; rtick; rtick 960
-check "T16j chanlist 36-48: no switch to 52-64" "0" "$(sw)"
+decided
+check "T16j chanlist 36-48: no switch to 52-64" "0 congested: no CAC-free allowed channel measured" "$(sw) $(meta reacs)"
 
 # T16k a refused switch backs off a whole dwell (no retry storm)
 reset5gl; conf5gl acs_survey; touch "$T/hapfail"
-rtick; rtick; rtick; rtick 960
+decided
 check "T16k a refused switch: named" "1 refused: FAIL" "$(sw) $(meta reacs)"
 rtick; rtick
 check "T16k ... then the dwell: no retry" "1 congested: dwell 60/900 s" "$(sw) $(meta reacs)"
@@ -502,57 +519,117 @@ rm -f "$T/hapfail"
 
 # T16l hostapd said OK and the radio did not go: said, counted apart, and the next try waits twice the dwell
 reset5gl; : > "$T/log"
-rtick; rtick; rtick; rtick 960
+decided
 check "T16l (premise) one accepted switch" "1 switching to 52" "$(sw) $(meta reacs)"
 rtick
 check "T16l the AP is still on 36/80: not made, no move counted, logged" "not made: asked 52/80, on 36/80 0 1 1" \
 	"$(meta reacs) $(($(meta reacs_moves) + 0)) $(meta reacs_failed) $(grep -c 'REACS band=5gl.*NOT made' "$T/log")"
 rtick; rtick; rtick 960
 check "T16l the first dwell over: no second try yet, the back-off holds" "1 congested: dwell 1020/1800 s" "$(sw) $(meta reacs)"
-rtick 900
+rtick 900; rticks 5
 check "T16l the back-off over: the same block is not tried again" "1 congested: every allowed channel was tried lately and not made" "$(sw) $(meta reacs)"
-[ $PY = 1 ] && check "T16l the page still recommends it" "move 52" "$(jget "$T/run/gt-be98-rfscan/5gl/json" "j['recommendation']['action'], j['recommendation']['ch']")"
-rtick 5400
+$SH "$S" show 5gl > "$O"
+[ $PY = 1 ] && check "T16l the page still recommends it" "move 52" "$(jget "$O" "j['recommendation']['action'], j['recommendation']['ch']")"
+rtick 5400; rticks 5
 check "T16l 2 h after the failure it may be tried again" "2 switching to 52" "$(sw) $(meta reacs)"
 
 # T16l2 with two quieter blocks (40 MHz) the next try is the other one; a refused one is left out too
 i40() { printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel %s (%s MHz), width: 40 MHz, center1: %s MHz\n' "$1" "$2" "$3" > "$T/iw/info.bcawl0"; }
 tgt() { sed -n 's/.* chan_switch 5 \([0-9]*\) .*/\1/p' "$T/hap" | tr '\n' ' '; }
 reset5gl; i40 36 5180 5190
-rtick; rtick; rtick; rtick 960
+decided 7
 check "T16l2 (premise) the best 40 MHz block first" "5300 " "$(tgt)"
-rtick; rtick; rtick 1800
+rtick; rtick; rtick 1800; rticks 7
 check "T16l2 not made: the second best next" "5300 5260 " "$(tgt)"
 reset5gl; touch "$T/hapfail"
-rtick; rtick; rtick; rtick 960; rtick; rtick 900
+decided 7; rtick; rtick 900; rticks 7
 check "T16l2 refused by hostapd: the second best next" "5300 5260 " "$(tgt)"
 rm -f "$T/hapfail"
 # T16l3 the user (or a radar) moves the AP: the back-off was counted on the old channel
 reset5gl
-rtick; rtick; rtick; rtick 960; rtick
+decided 7; rtick
 check "T16l3 (premise) one failure counted" "1" "$(meta reacs_fails)"
 i40 44 5220 5230
 rtick
 check "T16l3 the channel changed by another hand: no back-off left" "0" "$(meta reacs_fails)"
 printf 'Interface bcawl0\n\tifindex 7\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n' > "$T/iw/info.bcawl0"
 
-# T16m reacs=0 on the radio: ACS at start only, hostapd is not asked
+# T16m reacs=0 on the radio: ACS at start only, hostapd is not asked, nothing is read
 reset5gl; echo '#reacs=0' >> "$T/conf/hostapd-bcawl0.conf"
 rtick; rtick; rtick; rtick 960
-check "T16m reacs=0: off, no hostapd_cli" "0 off: reacs=0" "$(cat "$T/hap" 2>/dev/null | wc -l | tr -d ' ') $(meta reacs)"
+check "T16m reacs=0: off, no iw, no hostapd_cli" "0 0 off: reacs=0" "$(wc -l < "$T/iwall" | tr -d ' ') $(cat "$T/hap" 2>/dev/null | wc -l | tr -d ' ') $(meta reacs)"
 $SH "$S" show 5gl > "$O"
 [ $PY = 1 ] && check "T16m2 the page's reacs object: off" "False off: reacs=0" "$(jget "$O" "j['reacs']['on'], j['reacs']['state']")"
 conf5gl acs_survey
 
-# T16n traffic holds the move back, at most 10 ticks
-busy() { BB=$((${BB:-900000000} + $1 * 12500000)); echo $BB > "$T/sys/bcawl0-1/statistics/tx_bytes"; }	# <s> at 100 Mbit/s
+# T16n our own traffic (tx 20 % + 3.3 % of the air) holds the pass and the move back, at most 10 ticks
+reset5gl; TX=6000
+rtick; rtick; rtick; rtick 960
+check "T16n traffic: the radio stays on its channel" "0 congested: traffic, the move waits (1/10) []" "$(sw) $(meta reacs) [$(scans)]"
+rticks 9
+check "T16n ... still waiting at the 10th tick" "0 congested: traffic, the move waits (10/10) []" "$(sw) $(meta reacs) [$(scans)]"
+rtick
+check "T16n ... the 11th starts the pass anyway" "0 congested: looks at the other channels (1/5)" "$(sw) $(meta reacs)"
+rticks 5
+check "T16n ... and it moves" "1 switching to 52" "$(sw) $(meta reacs)"
+reset5gl; TX=3400	# 11.3 + 3.3 = 14.6 %: under the 15
+rtick; rtick; rtick; rtick 960
+check "T16n2 14 % is no traffic: the pass begins" "congested: looks at the other channels (1/5)" "$(meta reacs)"
+TX=3000
+
+# T16o nothing better: what the pass said stands, the next one is 900 s later
+reset5gl; QUIET=80
+decided
+check "T16o the other block is as busy: stays" "0 congested: within the margin 5" "$(sw) $(meta reacs) $(grep -c scan "$T/cmds")"
+rticks 3; rtick 780
+check "T16o ... no step for 870 s" "congested: within the margin 5" "$(meta reacs) $(grep -c scan "$T/cmds")"
+rtick
+check "T16o ... then again" "congested: looks at the other channels (1/5) 6" "$(meta reacs) $(grep -c scan "$T/cmds")"
+QUIET=0
+
+# T16p the driver is busy (a radar check, a channel switch): the same channel again, not the next
 reset5gl
-busy 30; rtick; busy 30; rtick; busy 30; rtick; busy 960; rtick 960
-check "T16n traffic above 10 Mbit/s: the move waits" "0 congested: traffic, the move waits (1/10)" "$(sw) $(meta reacs)"
-i=0; while [ $i -lt 9 ]; do i=$((i + 1)); busy 30; rtick; done
-check "T16n ... still waiting at the 10th tick" "0 congested: traffic, the move waits (10/10)" "$(sw) $(meta reacs)"
-busy 30; rtick
-check "T16n ... the 11th moves anyway" "1 switching to 52" "$(sw) $(meta reacs)"
+decided 1; touch "$T/iw/busy"; rtick; rtick
+check "T16p refused -16: waits" "congested: the radio is busy, the scan waits" "$(meta reacs)"
+rm -f "$T/iw/busy"; rtick
+check "T16p ... and asks for the same channel again" "5180 duration 20|5260 duration 20|5280 duration 20|5280 duration 20|5280 duration 20" "$(scans)"
+
+# T16q a driver without the scan dwell: asked once, then its own
+reset5gl; touch "$T/iw/nodwell"
+rtick; rtick; rtick
+RT=$((RT + 960)); tick $RT; sround 17000
+GT_BE98_TICKS=3 $SH "$S" run > /dev/null 2>&1	# (one window for the three ticks: the clock stands)
+check "T16q a driver that does not know the dwell: the scan goes without, asked for it once" "5180 duration 20|5180|5260|5280" "$(scans)"
+rm -f "$T/iw/nodwell"
+
+# T16s 2.4 GHz: only the channels that are candidates, 1 6 11 13 (ours first)
+mkdir -p "$T/dbg/bca/dom3"
+printf 'radio 2g bcawl3 %s bcawl3\nbss bcawl3 bcawl3 0 1 0 02:00:00:00:53:a0\n' "$T/conf/hostapd-bcawl3.conf" >> "$T/run/gt-be98-wifi/gen/plan"
+printf 'channel=acs_survey\n' > "$T/conf/hostapd-bcawl3.conf"
+reset5gl; conf5gl 36; c=0
+for dt in 30 30 30 960 30 30 30; do
+	c=$((c + 1)); RT=$((RT + dt)); tick $RT
+	{ echo "Survey data from bcawl3"; sv 2412 1 -90 $((30000 * c)) $((18000 * c)) $((18000 * c)) 0; } > "$T/iw/survey.bcawl3"
+	nd 2412 -90 $((30000 * c)) $((18000 * c)) $((18000 * c)) 0 0 $((18000 * c)) 0 > "$T/dbg/bca/dom3/fscan"
+	GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
+done
+check "T16s 2.4 GHz: 1 6 11 13, not all thirteen" "2412|2437|2462|2472" "$(sed -n 's/^bcawl3 scan \([0-9]*\) duration 20$/\1/p' "$T/cmds" | tr '\n' '|' | sed 's/|$//')"
+sed -i '/bcawl3/d' "$T/run/gt-be98-wifi/gen/plan"; conf5gl acs_survey
+
+# T16r the cost: programs started in one tick (the daemon ran 250 a radio until 2027)
+mkdir -p "$T/count"
+for p in awk sed tail cat cut mv mkdir rm grep tr wc head touch readlink printf; do r=$(command -v $p) && [ -x "$r" ] && printf '#!/bin/sh\necho %s >> "$FAKE/started"\nexec %s "$@"\n' "$p" "$r" > "$T/count/$p"; done
+chmod +x "$T/count/"*
+started() {	# <others ms>: one tick, the programs it started (without the mkdir of the daemon's own start), then iw's count
+	: > "$T/started"; : > "$T/iwall"; RT=$((RT + 30)); tick $RT; sround "$1"
+	PATH="$T/count:$PATH" GT_BE98_TICKS=1 $SH "$S" run > /dev/null 2>&1
+	echo "$(grep -v '^mkdir\|^cat' "$T/started" | tr '\n' ' ')$(wc -l < "$T/iwall" | tr -d ' ')"
+}
+reset5gl; rtick 30 6000; rtick 30 6000
+check "T16r a quiet radio with an automatic channel: the config, the window, one move, one unlock; iw: info and survey" "awk awk mv rm 2" "$(started 6000)"
+conf5gl 36; rtick
+check "T16r a fixed channel: the config is read, nothing else" "awk 0" "$(started 6000)"
+conf5gl acs_survey
 # ---- T17 every wiphy lists all three bands (the BCM6726): each radio scans its OWN band only ----
 tri() {	# the full tri-band table, as the real phys print it
 	echo "Band 1:"; for c in 1 5 6 13; do printf '\t* %d MHz [%d] \n' $((2407 + 5 * c)) $c; done

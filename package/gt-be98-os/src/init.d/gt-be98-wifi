@@ -69,10 +69,10 @@
 # steer=1 networks, sends 802.11v BSS transition requests (its header).
 #
 # RF environment: the daemon gt-be98-rfscan (pid /run/gt-be98-rfscan.pid)
-# runs while this service does: every 30 s, on each radio serving an AP, a
-# survey refresh (no excursion) and one single-channel AP-safe scan step,
-# skipped while the radio carries traffic (its header). The web UI reads its
-# cache and runs `gt-be98-rfscan scan <band>` for "Scan now".
+# runs while this service does, for the radios with channel=auto or punct=auto:
+# every 30 s it reads their channel times (on the channel), and leaves the
+# channel for 20 or 40 ms only when a setting needs it (its header). The web UI
+# runs `gt-be98-rfscan survey|scan <band>` for its page.
 #
 # Monitor radios (monitor=1 of a radio in the list): the radio carries no
 # BSS; once hostapd released it the radio netdev is set down (the driver

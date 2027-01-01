@@ -21,7 +21,7 @@ cat > "$T/bin/iw" <<'X'
 case "$1 $3" in
 "dev info") read -r f w c p < "$FAKE/op"; printf 'Interface %s\n\ttype AP\n\tchannel 1 (%s MHz), width: %s MHz, center1: %s MHz' "$2" "$f" "$w" "$c"; [ "$p" = 0 ] || printf ', punctured: 0x%x' "$p"; echo ;;
 "dev survey") cat "$FAKE/survey" ;;
-"dev scan") cat "$FAKE/scan" ;;
+"dev scan") echo "$*" >> "$FAKE/scans"; cat "$FAKE/scan" ;;
 "phy channels") cat "$FAKE/channels" ;;
 esac
 X
@@ -47,16 +47,19 @@ nb() { [ "${5:-}" = add ] || : > "$T/scan"; m=$(printf '%02x' $(($1 / 5 % 256)))
 	{ printf 'BSS 0a:11:22:33:44:%s(on bcawl2)\n\tfreq: %s\n\tsignal: %s.00 dBm\n\tlast seen: 0 ms ago\n\tSSID: n%s\n' "$m" "$1" "$4" "$1"; [ "$2" = 20 ] || printf '\tHE Operation:\n\t\t\tChannel Width: %s MHz\n\t\t\tCenter Frequency Segment 0: %s\n' "$2" "$3"; } >> "$T/scan"; }
 # the survey: dwell <MHz> <percent> = one more second there, filled so by other networks
 air() { { echo "Survey data from bcawl2"; echo "surv channels=9"; } > "$NODE"; : > "$T/survey"
-	while read -r f t o; do echo "surv freq=$f noise=-95 time_ms=$t busy_ms=$o rx_ms=$o tx_ms=0 bss_rx_ms=0 obss_ms=$o nonwifi_ms=0" >> "$NODE"
-		printf '\tfrequency:\t\t\t%s MHz\n\tnoise:\t\t\t\t-95 dBm\n\tchannel active time:\t\t%s ms\n\tchannel busy time:\t\t%s ms\n\tchannel receive time:\t\t%s ms\n\tchannel transmit time:\t\t0 ms\n' "$f" "$t" "$o" "$o" >> "$T/survey"; done < "$T/air"; [ ! -f "$T/nosplit" ] || rm -f "$NODE"; }
+	while read -r f t o; do x=0; [ "$f" != 6135 ] || x=$OWN
+		echo "surv freq=$f noise=-95 time_ms=$t busy_ms=$((o + x)) rx_ms=$o tx_ms=$x bss_rx_ms=0 obss_ms=$o nonwifi_ms=0" >> "$NODE"
+		printf '\tfrequency:\t\t\t%s MHz\n\tnoise:\t\t\t\t-95 dBm\n\tchannel active time:\t\t%s ms\n\tchannel busy time:\t\t%s ms\n\tchannel receive time:\t\t%s ms\n\tchannel transmit time:\t\t%s ms\n' "$f" "$t" "$((o + x))" "$o" "$x" >> "$T/survey"; done < "$T/air"; [ ! -f "$T/nosplit" ] || rm -f "$NODE"; }
 dwell() { awk -v f="$1" -v p="$2" '$1 == f { $2 += 1000; $3 += 10 * p; h = 1 } { print } END { if (!h) print f, 1000, 10 * p }' "$T/air" > "$T/air.n"; mv "$T/air.n" "$T/air"; }
-NOW=5000
+own() { dwell 6135 0; OWN=$((OWN + 10 * $1)); go 30; }	# a tick whose window on our primary (6135) is filled so by our own frames
+scans() { sed -n 's/^dev bcawl2 scan ap-force freq //p' "$T/scans" | tr '\n' '|' | sed 's/|$//'; }
+NOW=5000 OWN=0
 go() { NOW=$((NOW + $1)); echo "$NOW.00 0.00" > "$T/uptime"; air; $SH "$S" run > /dev/null 2>&1; }	# one tick, $1 s later
 meta() { sed -n "s/^$1=//p" "$ST/$BAND/meta" | tail -n1; }
 asked() { sed -n 's/.* chan_switch 5 .*punct_bitmap=//p' "$T/hap" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 op() { cat "$T/op"; }
 new() {	# new <op words> : a fresh daemon on that channel, one quiet tick
-	rm -rf "$ST" "$T/hap" "$T/hapfail" "$T/deaf" "$T/hapfreq" "$T/nosplit"; : > "$T/air"; : > "$T/log"; echo ENABLED > "$T/hapstate"; echo "$1" > "$T/op"; dwell "${1%% *}" 0; go 30; }
+	rm -rf "$ST" "$T/hap" "$T/hapfail" "$T/deaf" "$T/hapfreq" "$T/nosplit"; : > "$T/air"; : > "$T/log"; : > "$T/scans"; OWN=0; echo ENABLED > "$T/hapstate"; echo "$1" > "$T/op"; dwell "${1%% *}" 0; go 30; }
 hot() { dwell "$1" "$2"; go 30; dwell "$1" "$2"; go 30; go 900; }	# two windows, then the dwell is over
 json() { $SH "$S" show "$BAND" > "$T/o.json"; python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$T/o.json" "$1" 2>&1 | tail -n1; }
 AUTO='#punct=auto
@@ -126,7 +129,7 @@ check "P5h another channel meanwhile: the 900 s start again" "[] 20 MHz on 53: b
 # ---- P6 a change that does not come ----
 new "$W160"; touch "$T/deaf"; hot 6215 50; go 30; check "P6a hostapd said OK, the radio has not got it: counted as not made" "[32] 1 []" "[$(asked)] $(meta punct_failed) [$(meta punct_changes)]"
 dwell 6215 50; go 900; dwell 6215 50; go 900; dwell 6215 50; go 900; check "P6b not asked again" "[32] 20 MHz on 53: busy 50 %, the radio did not take the change" "[$(asked)] $(meta punct)"
-go 4500; check "P6c two hours later: once more" "[32 32]" "[$(asked)]"
+go 2300; go 2200; check "P6c two hours later: once more" "[32 32]" "[$(asked)]"
 new "$W160"; touch "$T/hapfail"; hot 6215 50; check "P6d refused by hostapd: counted" "[32] 1 refused by hostapd" "[$(asked)] $(meta punct_failed) $(meta punct)"
 hot 6215 50; check "P6e ... and not asked again" "[32]" "[$(asked)]"
 # ---- P7 5 GHz: only without a radar channel in the block ----
@@ -134,6 +137,19 @@ plan 5gl; five > "$T/channels"; conf "$AUTO" 36
 nb 5240 20 0 -60; new "5180 80 5210 0"; hot 5240 50; check "P7a 36-48 at 80 MHz: piece 3" "[8]" "[$(asked)]"
 new "5180 160 5250 0"; hot 5240 50; check "P7b 36-64 at 160 MHz holds radar channels: never" "[] not here: a radar channel in our block" "[$(asked)] $(meta punct)"
 new "5260 80 5290 0"; nb 5320 20 0 -60; hot 5320 50; check "P7c 52-64: never" "[]" "[$(asked)]"
+# ---- P8 what it looks at ----
+plan 6g; six > "$T/channels"; conf "$AUTO"; nb 6215 20 0 -60
+new "$W160"; go 30; go 30; go 30; go 30; go 30; go 30; go 30
+check "P8a every piece of our channel but the primary, one a tick, 40 TU, over and over" \
+	"6115 duration 40|6155 duration 40|6175 duration 40|6195 duration 40|6215 duration 40|6235 duration 40|6255 duration 40|6115 duration 40" "$(scans)"
+new "$W160"; : > "$T/scans"; for i in 1 2 3 4 5 6 7 8 9 10; do own 15; done
+check "P8b our own frames fill 15 % of the air: stays, ten ticks" "" "$(scans)"
+own 15; check "P8c ... then one step" "6155 duration 40" "$(scans)"
+own 15; check "P8d ... and stays again" "6155 duration 40" "$(scans)"
+own 14; check "P8e 14 %: no traffic" "6155 duration 40|6175 duration 40" "$(scans)"
+new "$W160"; hot 6215 50; n8=$(wc -l < "$T/scans"); check "P8f a change was just asked for: no step in that tick" "[32] 3" "[$(asked)] $((n8))"
+conf "$AUTO" 37 0; new "$W160"; go 30; check "P8g no hole possible here: no step" "" "$(scans)"
+conf ''; new "$W160"; go 30; check "P8h puncturing off: no step" "" "$(scans)"
 echo "$n checks"
 if [ $fail = 0 ]; then echo PASS; else echo FAIL; fi
 exit $fail
