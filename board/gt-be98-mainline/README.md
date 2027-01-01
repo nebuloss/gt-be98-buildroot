@@ -911,3 +911,12 @@ code ends its exchange: without it a code scanned twice ends hostapd), 0030
 (the code decides which network is given, not the BSS that answers) and 0031
 (no private key in the log). Test: `test/dpp-hwsim-test.sh`, on virtual
 radios; both directions ran on the router on 2026-12-31, before 0030.
+
+One Wi-Fi name can take more passwords, each with the network its devices join
+(`extra_password=VLAN|NAME|PASSWORD` of a WPA2 network, `gt-be98-wifi-gen`): hostapd
+puts such a device on an AP_VLAN in that network's bridge, and the Wi-Fi driver keeps
+it apart from the main network (open-wifi `bca_vsta.c`; an older driver: those
+passwords are left out). hostapd patches 0032 (the main password takes a device out
+of the VLAN of its last one) and 0033 (the VLANs outlive a stop of the access point,
+as after a radar). Tested on virtual radios (`multipsk-hwsim-test.sh`); not tested
+against a device that tries to get around the separation.

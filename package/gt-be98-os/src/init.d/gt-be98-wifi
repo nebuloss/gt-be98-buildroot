@@ -252,7 +252,9 @@
 # links: isolate=1 holds for each of them, and for the hidden placeholder
 # BSSes gt-be98-mlo-<band> of the first MLO network (its password opens them:
 # D-MLO-ISO-3). The port of
-# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS. A Linux bridge
+# a 4-address client (wds=1: <netdev>.sta<n>) follows its BSS, and so does the
+# port of an extra password's devices (extra_password=: <netdev>.v<vlan>, in the
+# bridge of THAT VLAN, which counts the SSID as one of its own: plan pwnet). A Linux bridge
 # isolates PORT FROM PORT: an isolated BSS reaches the non-isolated members
 # of its network (the trunk VLAN, the jacks, the gateway address, a
 # non-isolated SSID's clients), never another isolated port.
@@ -524,18 +526,19 @@ vlan_prune() {
 # isolate the Wi-Fi ports (bcawl*, an AP MLD's mld<k>: the names of
 # gt-be98-netguard's rule 3) of the WIFI_ISOLATE bridges and the
 # WIFI_ISOLATE_BSS netdevs (an isolated SSID on a shared network; header)
-# with their 4-address clients' ports <netdev>.sta<n> (matched by the
+# with their 4-address clients' ports <netdev>.sta<n> and the ports of their
+# extra passwords <netdev>.v<vlan> (matched by the
 # netdev, never listed: the guard reads no name with a dot), never the trunk
 # VLAN
 isolate_ports() {
-	local b p f
+	local b p f o
 	for b in $1; do
 		for p in "/sys/class/net/$b/brif"/*; do
 			[ -e "$p" ] || continue
 			p=${p##*/}
 			case "$p" in bcawl*|mld[0-9]*) ;; *) continue ;; esac
-			f=off
-			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" ${p%%.sta[0-9]*} "*) f=on ;; esac
+			f=off; o=${p%%.sta[0-9]*}; o=${o%%.v[0-9]*}
+			case " ${WIFI_ISOLATE:-} ${WIFI_ISOLATE_BSS:-} " in *" $b "*|*" $o "*) f=on ;; esac
 			bridge link set dev "$p" isolated $f
 		done
 	done
@@ -792,9 +795,29 @@ br_prune() {
 	done
 }
 
+# extra passwords whose network has no bridge (not in $1: net_up refused it, said there): those passwords alone are
+# left out, not the radio. The BSS gets another sum, so it starts again once the bridge is there
+pw_bridges() {
+	local f i v b bad rc=0
+	for f in "$STATE"/gen/vlan-*; do
+		[ -f "$f" ] || continue
+		i=${f##*/vlan-}; bad=
+		while read -r v _ b; do case " $1 " in *" $b "*) ;; *) bad="$bad $v" ;; esac; done < "$f"
+		for v in $bad; do
+			eerror "BSS $i: its extra passwords for VLAN $v are left out: that network has no bridge"
+			rc=1
+			# (contents replaced, not the files: they are for root alone)
+			b=$(grep -v "^$v " "$f"); echo "$b" > "$f"
+			b=$(grep -v "^vlanid=$v " "$STATE/gen/psk-$i"); echo "$b" > "$STATE/gen/psk-$i"
+			sed -i "s/^\(bss [^ ]* $i .*\)\$/\1-no$v/" "$STATE/gen/plan"
+		done
+	done
+	return $rc
+}
+
 # a config may only name bcawl* netdevs (bss= also mld<k>) and listed bridges
 conf_check() {
-	local c=$1 brs=$2 v
+	local c=$1 brs=$2 v w
 	# shellcheck disable=SC2013 # netdev names: no whitespace
 	for v in $(sed -nE 's/^(interface|bss)=/\1:/p' "$c"); do
 		case "$v" in
@@ -811,6 +834,30 @@ conf_check() {
 		*) eerror "$c: bridge=$v is not in WIFI_BRIDGES"; return 1 ;;
 		esac
 	done
+	# the bridges of extra passwords (vlan_file=): hostapd makes one that is not there, and deletes it at its stop
+	# shellcheck disable=SC2013 # generated paths and bridge names: no whitespace
+	for v in $(sed -n 's/^vlan_file=//p' "$c"); do
+		[ -f "$v" ] || { eerror "$c: vlan_file=$v: missing"; return 1; }
+		for w in $(awk '{ print $3 }' "$v"); do
+			case " $brs " in *" $w "*) ;; *) eerror "$c: vlan_file= names $w, not in WIFI_BRIDGES"; return 1 ;; esac
+		done
+	done
+}
+
+# an extra password's VLAN interface (<BSS>.v<vlan>) belongs in the bridge of its network; hostapd starts also when it did not
+# get there, and its devices would then talk to this router itself: nothing from such an interface is taken or forwarded
+# (in its bridge a frame enters by the bridge, so these rules never see it)
+pw_guard() {
+	local i t=gt_be98_wifi_vlan
+	i=$(cat "$STATE"/gen/vlan-* "$STATE"/good/*/vlan-* 2>/dev/null | awk 'NF > 2 { print "\"" $2 "\"" }' | sort -u | paste -sd, -)
+	[ -n "$i" ] || [ -e "$STATE/pw-guard" ] || return 0
+	{
+		echo "table inet $t"; echo "delete table inet $t"
+		[ -z "$i" ] || { echo "table inet $t {"
+			for c in input forward; do echo "	chain $c { type filter hook $c priority -10; policy accept; iifname { $i } counter drop; }"; done
+			echo "}"; }
+	} | nft -f - || { eerror "the rules for the interfaces of extra passwords could not be loaded"; return 1; }
+	if [ -n "$i" ]; then : > "$STATE/pw-guard"; else rm -f "$STATE/pw-guard"; fi
 }
 
 # interface= of a config (the first one: bss= sections follow it)
@@ -1003,6 +1050,10 @@ ids_prune() {
 
 unit_line() { sed -n "s/^$2 //p" "$1" 2>/dev/null; }
 
+# what a radio's saved settings are known by while its previous ones run: every BSS counts, so a password that was
+# changed or taken out on any of its networks has the saved settings tried again and the previous ones lose it
+unit_key() { { unit_line "$1" radio; unit_line "$1" bss; } | paste -sd' ' -; }
+
 # the first interface of unit file $1 (a unit without one: radio netdev $2)
 unit_first() {
 	local f
@@ -1160,9 +1211,11 @@ band_of() { awk -v d="$1" '$1 == "radio" && $3 == d { print $2; exit }' "$STATE/
 # radio block holds none)
 radio_block() {
 	awk -v b="$1" '
-		/^[ \t]*(#|$)/ { next }
+		{ sub(/^[ \t]+/, ""); sub(/[ \t]*=[ \t]*/, "=") }
+		/^(#|$)/ { next }
 		/^country=/ && !inb { c = $0; next }
 		/^(network|radio|station|backhaul)=/ { inb = ($0 == "radio=" b); next }
+		inb && /^[^=]*(pass|secret|psk|ssid|pkex|sae|key)/ { next }	# no setting of a radio: never in the log
 		inb && /=/ { s = s " " $0 }
 		END { print (c == "" ? "country=FR" : c) s }' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null |
 		tr -d '\000-\037' | cut -c1-240
@@ -1180,7 +1233,7 @@ cand_save() {
 		[ -f "$f" ] && cp "$f" "$t/" || { rm -rf "$t"; return 0; }
 	done
 	# shellcheck disable=SC2013 # generated paths: no whitespace
-	for f in $(sed -n 's/^\(accept\|deny\)_mac_file=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
+	for f in $(sed -n 's/^\(accept_mac_file\|deny_mac_file\|wpa_psk_file\|vlan_file\)=//p' "$t"/*.conf); do [ -f "$f" ] && cp "$f" "$t/"; done
 	sed -i "s#$STATE/gen/#$g/#g" "$t"/*.conf
 	sed "s#$STATE/gen/#$g/#g" "$u" > "$t/unit"
 	f=$(band_of "$d"); echo "$f" > "$t/band"
@@ -1239,6 +1292,31 @@ prev_restorable() {
 	return 0
 }
 
+# the network of BSS $2 in the generated configs of directory $1
+bss_net() {
+	awk -v i="$2" '/^(interface|bss)=/ { c = substr($0, index($0, "=") + 1) } c == i && /^# network / { print $3; exit }' "$1/hostapd-${2%%-*}.conf" 2>/dev/null
+}
+
+# extra passwords (extra_password=) are no setting that fails a radio: the previous settings run with those of the
+# wanted list, or with none where that network has none any more. So a password that was taken out stays out, and no
+# port goes into a bridge that this service has let go or no longer isolates. Empty files: hostapd reads no password
+prev_passwords() {
+	local g f i
+	for g in "$STATE"/good/*; do
+		for f in "$g"/psk-*; do
+			[ -f "$f" ] || continue
+			i=${f##*/psk-}
+			if [ -f "$STATE/gen/psk-$i" ] && [ "$(bss_net "$g" "$i")" = "$(bss_net "$STATE/gen" "$i")" ]; then
+				cat "$STATE/gen/psk-$i" > "$f"
+				cat "$STATE/gen/vlan-$i" > "$g/vlan-$i" 2>/dev/null
+			else
+				: > "$f"; : > "$g/vlan-$i"
+			fi
+		done
+	done
+	return 0
+}
+
 # the previous-settings record of radio $1: failed state $2, reason $3, the
 # automatic retry $4 (pending|running|failed|skipped), due at $5, note $6
 prev_write() {
@@ -1249,7 +1327,7 @@ prev_write() {
 		echo "dev=$d"; echo "band=$b"; echo "since=$(now_s)"
 		echo "state=$2"; echo "reason=$3"
 		echo "saved=$(radio_block "$b")"; echo "running=$(cat "$STATE/good/$d/settings" 2>/dev/null)"
-		echo "saved_key=$(unit_line "$STATE/want/$d" radio)"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
+		echo "saved_key=$(unit_key "$STATE/want/$d")"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
 		echo "retry=${4:-skipped}"; echo "retry_at=${5:-}"; echo "retry_note=${6:-}"
 	} > "$STATE/previous/$d.new" && mv -f "$STATE/previous/$d.new" "$STATE/previous/$d"
 	# restored by this start/reload (prev_report: an error, not a warning)
@@ -1281,13 +1359,14 @@ restore_radio() {
 prev_restore() {
 	local d=$1 rs=pending ra note=''
 	prev_restorable "$d" || return 1
+	prev_passwords
 	rm -rf "$STATE/cand/$d"
 	# the ONE automatic retry of the failed settings (owner/coordinator
 	# 2026-12-07): after WIFI_PREV_RETRY_S (600) s; it failed: none more; an
 	# AP MLD link radio: none (it would restart the whole hostapd, dropping
 	# the clients on the MLD)
 	ra=$(( $(now_s) + ${WIFI_PREV_RETRY_S:-600} ))
-	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$STATE/want/$d" radio)" ]; then
+	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_key "$STATE/want/$d")" ]; then
 		rs=failed; ra=''; note="the automatic retry failed too: the previous settings stay until the settings are saved again"
 		slog "radio $d: the automatic retry of its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; back on its previous settings, no further retry"
 	elif [ "$PREV_LINK" = 1 ]; then
@@ -1395,7 +1474,7 @@ unit_apply() {
 	fi
 	# [RESTORE-LAST-GOOD] the saved settings failed and the previous ones run:
 	# kept, not retried, until a new save (other settings) or until they stop
-	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ] &&
+	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_key "$w")" ] && [ -f "$a" ] &&
 	   [ "$(prev_get "$d" retry)" = running ]; then
 		# the automatic retry of the saved settings runs: ENABLED, it worked
 		# (the record goes); DISABLED or lost, the normal path notes the
@@ -1410,7 +1489,7 @@ unit_apply() {
 			return 0
 		fi
 	elif [ -f "$STATE/previous/$d" ]; then
-		if [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ]; then
+		if [ "$(prev_get "$d" saved_key)" = "$(unit_key "$w")" ] && [ -f "$a" ]; then
 			s=$(bss_state "$(unit_first "$a" "$d")")
 			if in_list "$(hap_live)" "$(unit_first "$a" "$d")" && [ "$s" != DISABLED ]; then
 				p=$(prev_get "$d" retry_at)
@@ -1587,7 +1666,7 @@ six_top() {
 # VLANs and isolation (WIFI_ISOLATE, WIFI_ISOLATE_BSS) stay those of the first
 # run, which l2.conf already holds (gt-be98-netguard)
 gen_networks() {
-	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' mlds='' macs now='' up bp st sb sm
+	local n=$WIFI_NETWORKS t a b c d e cc='' mz='' net_br='' net_vl='' net_iso='' net_isb='' net_opn='' mixed='' iso_ids='' iso_bss='' pwi='' mlds='' macs now='' up bp st sb sm
 	[ "${1:-}" = again ] || WIFI_ISOLATE_BSS=
 	rm -rf "$STATE/gen.new"
 	[ -n "$n" ] || { rm -rf "$STATE/gen"; return 0; }
@@ -1637,17 +1716,19 @@ gen_networks() {
 	# the generator wrote the configs under gen.new: point the plan at gen
 	sed -i "s#$STATE/gen.new/#$STATE/gen/#g" "$STATE/gen/plan"
 	# the backhaul BSS's leaf list (accept_mac_file=) and every BSS's
-	# blocked clients (deny_mac_file=) name a file of gen too
+	# blocked clients (deny_mac_file=) name a file of gen too, and so do the
+	# extra passwords (wpa_psk_file=, vlan_file=)
 	for t in "$STATE"/gen/hostapd-*.conf "$STATE"/gen/bss-*.conf; do
-		[ -f "$t" ] && grep -q "^\(accept\|deny\)_mac_file=$STATE/gen.new/" "$t" &&
-			sed -i "s#^\(accept\|deny\)_mac_file=$STATE/gen.new/#\1_mac_file=$STATE/gen/#" "$t"
+		[ -f "$t" ] && grep -q "^\(accept_mac\|deny_mac\|wpa_psk\|vlan\)_file=$STATE/gen.new/" "$t" &&
+			sed -i "s#^\(accept_mac\|deny_mac\|wpa_psk\|vlan\)_file=$STATE/gen.new/#\1_file=$STATE/gen/#" "$t"
 	done
 	[ "${1:-}" = again ] && return 0
 	while read -r t a b c d; do
 		case $t in
 		# net <id> <bridge> <vlan> <isolate>: one line per SSID, several
 		# SSIDs of one network on the same bridge (listed once)
-		net)	case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$c" ;; esac
+		# pwnet: the same for the network on another VLAN of an extra_password= of SSID <id>
+		net|pwnet) case " $net_br " in *" $b "*) ;; *) net_br="$net_br $b"; net_vl="$net_vl $b:$c" ;; esac
 			if [ "$d" = 1 ]; then iso_ids="$iso_ids $a"; case " $net_isb " in *" $b "*) ;; *) net_isb="$net_isb $b" ;; esac
 			else case " $net_opn " in *" $b "*) ;; *) net_opn="$net_opn $b" ;; esac; fi
 			continue ;;
@@ -1671,9 +1752,11 @@ gen_networks() {
 		case " $net_opn " in *" $b "*) mixed="$mixed $b" ;; *) net_iso="$net_iso $b" ;; esac
 	done
 	if [ -n "$mixed" ]; then
+		# an isolated SSID with an extra password into a mixed bridge: its port there (<bss>.v<vlan>) goes by its BSS
+		pwi=" $(awk -v m=" $mixed " '$1 == "pwnet" && $5 == 1 && index(m, " " $3 " ") { printf "%s ", $2 }' "$STATE/gen/plan")"
 		while read -r t a b c d _ _ e _; do
 			[ "$t" = bss ] || continue
-			case " $mixed " in *" $e "*) ;; *) continue ;; esac
+			case " $mixed " in *" $e "*) ;; *) case "$pwi" in *" $d "*) ;; *) continue ;; esac ;; esac
 			# an AP MLD: one bss line per link, one port
 			case "$mlds" in *" $b:"*)
 				case " $iso_bss " in *" $b "*) continue ;; esac
@@ -2303,6 +2386,7 @@ apply_hostapd() {
 	2) gen_networks again || rc=1 ;;
 	*) rc=1 ;;
 	esac
+	pw_bridges "$brs" || rc=1
 	# the units: generated radios, then ready-made configs
 	rm -rf "$STATE/want"; mkdir -p "$STATE/want"
 	if [ -f "$plan" ]; then
@@ -2334,6 +2418,7 @@ apply_hostapd() {
 		{ echo "conf $c"; echo "first $i"; echo "radio $(conf_sum "$c")"; } > "$STATE/want/$i"
 		want="$want $i"
 	done
+	pw_guard || rc=1
 	if [ -z "$want" ]; then
 		einfo "no Wi-Fi network or HOSTAPD_CONFS: driver only"
 		hap_daemon_stop
@@ -3216,7 +3301,7 @@ mlo_recover() {
 }
 
 status() {
-	local rc i d p live ports iso isb
+	local rc i d p o live ports iso isb
 	default_status
 	rc=$?
 	if wifi_loaded; then einfo "driver: bca_pcie_ipc loaded"; else einfo "driver: not loaded"; fi
@@ -3231,7 +3316,8 @@ status() {
 			for p in "/sys/class/net/$i/brif"/*; do
 				[ -e "$p" ] || continue
 				p=${p##*/}
-				case " $isb " in *" ${p%%.sta[0-9]*} "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
+				o=${p%%.sta[0-9]*}; o=${o%%.v[0-9]*}
+				case " $isb " in *" $o "*) ports="$ports$p(isolated) " ;; *) ports="$ports$p " ;; esac
 			done
 			einfo "bridge $i: ports $ports$(case " $iso " in *" $i "*) echo "(Wi-Fi ports isolated)" ;; esac)"
 		else

@@ -225,6 +225,25 @@ both "not isolated: its 4-address clients stay open" "bcawl0.sta1=0 bcawl0=0 bca
 both "isolated whole: its 4-address clients too, as before" "bcawl0.sta1=1 bcawl0=1 bcawl1=1 bcawl2=1 bcawl3=1 mld0.sta2=1 mld0=1 rnr0.10=0"
 EXTRA=
 
+# 7c. extra passwords (extra_password=): the port <netdev>.v<vlan> sits in the bridge of ITS VLAN and goes by its
+# SSID's isolate=1, whoever else is on that bridge; the bridge is there before hostapd, with its trunk VLAN
+export GT_BE98_VSTA=1; printf 'network=2 name=kids vlan=20\n' > "$T/objs"
+pnet() { net "$1" "$2" "$3" "$4" 0 | sed 's/^security=sae$/security=psk2/'; echo 'extra_password=20|kid|kidpassword'; }
+EXTRA="brwifi100002:bcawl3.v20"
+{ hdr; pnet 1 10 2g 0; } > "$T/nets"; rm -f "$T/slots"; render
+check "extra password: the bridge and the VLAN of its network, no SSID on it" "brwifi1 brwifi100002|brwifi1:10 brwifi100002:20" "$(echo $WIFI_BRIDGES)|$(echo $WIFI_VLANS)"
+both "extra password, not isolated" "bcawl3.v20=0 bcawl3=0 rnr0.10=0 rnr0.20=0"
+{ hdr; pnet 1 10 2g 1; } > "$T/nets"; rm -f "$T/slots"; render
+both "extra password of an isolated SSID" "bcawl3.v20=1 bcawl3=1 rnr0.10=0 rnr0.20=0"
+{ hdr; pnet 1 10 2g 1; net 5 20 2g 0 0; } > "$T/nets"; rm -f "$T/slots"; render
+check "... into a bridge with an open SSID: its BSS is listed" '"brwifi1"|"bcawl3"' "$(l2 WIFI_ISOLATE)|$(l2 WIFI_ISOLATE_BSS)"
+both "... into a bridge with an open SSID" "bcawl3-1=0 bcawl3.v20=1 bcawl3=1 rnr0.10=0 rnr0.20=0"
+{ hdr; pnet 1 10 2g 0; net 5 20 2g 1 0; } > "$T/nets"; rm -f "$T/slots"; render
+both "extra password of an open SSID into an isolated SSID's bridge" "bcawl3-1=1 bcawl3.v20=0 bcawl3=0 rnr0.10=0 rnr0.20=0"
+{ hdr; pnet 1 10 2g 1; net 5 20 2g 1 0; net 6 20 2g 0 0; } > "$T/nets"; rm -f "$T/slots"; render
+both "three SSIDs, two isolated, one of them by its extra password" "bcawl3-1=1 bcawl3-2=0 bcawl3.v20=1 bcawl3=1 rnr0.10=0 rnr0.20=0"
+EXTRA=; unset GT_BE98_VSTA; rm -f "$T/objs" "$T/slots"
+
 # 8. teardown: stop deletes mld0 and l2.conf; a bridge the wired jacks keep
 # (gt-be98-l2) has its trunk VLAN left: the guard has nothing to do
 { hdr; net 1 10 "$ALL" 1 1; } > "$T/nets"; render

@@ -114,7 +114,9 @@
 #  Interface number 10: only together with open-wifi 461ce2e3 or a child of it.
 # 2026-12-31 28a4744 (oe-feat-2026-12-31, imgint24f) = 713abe4 + with "full" also PPPoE to and from stations, a tagged port to a
 #  plain station, and marked flows. The kernel patches are the same. Interface number 10, as before.
-GT_BE98_OPEN_ETHERNET_VERSION = 28a47440365465806bbc7b12889c02cf20d07a30
+# 2027-01-01 3e179a9 (oe-feat-2026-12-31, imgint24g) = 28a4744 + a frame that the chip does not forward goes back to the network it
+#  came from (before, the sender's address decided). The kernel patches are the same. Number 10.
+GT_BE98_OPEN_ETHERNET_VERSION = 3e179a96e8a63dffd2254fe7d31ef26a943d21be
 GT_BE98_OPEN_ETHERNET_SITE = git@github.com:nebuloss/gt-be98-open-ethernet.git
 GT_BE98_OPEN_ETHERNET_SITE_METHOD = git
 GT_BE98_OPEN_ETHERNET_LICENSE = GPL-2.0

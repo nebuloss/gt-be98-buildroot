@@ -178,7 +178,10 @@
 # 2026-12-31 eb60f3ba (ow-feat-2026-12-31, imgint24f, the features) = 27205319 + 802.11r and its key suites, tagged and PPPoE
 #  traffic through the chip, the multi-link block's owner, a puncturing bitmap set without a channel switch, flow queues per
 #  connection (off until `iw phy X set txq limit 8192`), clients on open networks, the group key counter. Number 10.
-GT_BE98_OPEN_WIFI_VERSION = eb60f3baabb4a2e2fcb96f58ee977398ddab3880
+# 2027-01-01 eedfb720 (ow-24g-r2-2027-01-01, imgint24g) = eb60f3ba + the broadcasts of each radio's first network, a client that
+#  leaves, 802.11r beside a multi-link network (key-holder names kept), a link added to a running multi-link network starts at
+#  once. Without 790824f7 (several passwords: its devices still heard the main network's broadcasts). Number 10.
+GT_BE98_OPEN_WIFI_VERSION = eedfb720dc493b213adce1a8a5a334b2e20dd377
 GT_BE98_OPEN_WIFI_SITE = git@github.com:nebuloss/gt-be98-open-wifi.git
 GT_BE98_OPEN_WIFI_SITE_METHOD = git
 GT_BE98_OPEN_WIFI_LICENSE = GPL-2.0-only

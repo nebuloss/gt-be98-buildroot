@@ -83,7 +83,7 @@ mutant service "the links of an MLD forgotten" 's/\[ -e "\$s" \] && k="\$k \${s#
 mutant service "a refused change is forgotten" 's/if \[ "\$bad" = 0 \]; then cp/if :; then cp/'
 mutant service "pushed again each time" 's/\[ -n "\$m" \] && ! in_list "\$shown" "\$m" || continue/[ -n "$m" ] || continue/'
 mutant service "no DEL_MAC" 's/raw DENY_ACL DEL_MAC/raw DENY_ACL NOP/'
-mutant service "the file named in gen.new" 's/^\(.*\)\\(accept\\|deny\\)_mac_file=\$STATE\/gen.new/\1\\(accept\\)_mac_file=$STATE\/gen.new/'
+mutant service "the file named in gen.new" 's/\\|deny_mac\\|wpa_psk/\\|wpa_psk/'
 mutant service "old records stay" 's/{ x = 1 } END { exit !x }. "\$plan" || rm -f "\$f"/{ x = 1 } END { exit !x }'"'"' "$plan" || :/'
 mutant steer "blocked not known on a link" 's/deny-\$(ndev "\$1")"/deny-$1"/'
 mutant steer "the start clears blocked clients" 's/^			blocked "\$ifn" "\$mac" && continue/			:/'
