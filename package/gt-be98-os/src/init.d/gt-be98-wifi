@@ -2317,6 +2317,9 @@ mld_order() {
 	echo "$first"
 }
 
+# a step of apply_hostapd failed (its rc): named once, said by reload. In one boot of 24i every reload
+# returned 1 without a word and nobody could tell why
+nok() { rc=1; case ",$APPLY_BAD," in *",$1,"*) ;; *) APPLY_BAD="${APPLY_BAD:+$APPLY_BAD,}$1" ;; esac; }
 apply_hostapd() {
 	local c i b v want='' brs='' subs='' rc=0 t d p m plan="$STATE/gen/plan"
 	reprobed_scan
@@ -2325,8 +2328,8 @@ apply_hostapd() {
 	stop_legacy
 	# APPLY_HARD=1: nothing of the configuration runs (start: a failed
 	# start, header: Lifecycle); any other failure is one part of it
-	APPLY_HARD=0
-	gen_networks || { APPLY_HARD=1; return 1; }
+	APPLY_HARD=0 APPLY_BAD=
+	gen_networks || { APPLY_HARD=1; nok list; return 1; }
 	# the mesh leaf (plan bhtrunk): its station is the network bridges' trunk
 	LEAF_STA=$(awk '$1 == "bhtrunk" { print $2; exit }' "$plan" 2>/dev/null)
 	if [ -n "$LEAF_STA" ]; then
@@ -2335,7 +2338,7 @@ apply_hostapd() {
 	fi
 	t=${WIFI_TRUNK:-rnr0}
 	valid_net_trunk "$t" || { eerror "trunk '$t' refused (rnr0..rnr3): no Wi-Fi network bridged"; t=; rc=1; }
-	check_vlans || rc=1
+	check_vlans || nok vlans
 	write_l2
 	write_leds
 	# monitors no longer listed first: their radios may start BSSes below
@@ -2360,7 +2363,7 @@ apply_hostapd() {
 		valid_bridge "$b" || { eerror "bridge '$b' refused (brwifiN only)"; rc=1; continue; }
 		v=$(br_vid "$b") || { eerror "$b has no VLAN (WIFI_VLANS): not bridged"; rc=1; continue; }
 		[ -n "$t" ] || { rc=1; continue; }
-		net_up "$b" "$t" "$v" || { rc=1; continue; }
+		net_up "$b" "$t" "$v" || { nok "bridge $b"; continue; }
 		mcast_bridge "$b" "$(mcast_querier)"
 		brs="$brs $b"; subs="$subs $t.$v"
 	done
@@ -2371,7 +2374,7 @@ apply_hostapd() {
 		valid_bridge "$b" || { eerror "routed bridge '$b' refused"; rc=1; continue; }
 		case " $brs " in *" $b "*) eerror "$b: routed and bridged to a VLAN"; rc=1; continue ;; esac
 		# the box is the router of a routed network: its bridge queries
-		br_create "$b" 1 || { rc=1; continue; }
+		br_create "$b" 1 || { nok "bridge $b"; continue; }
 		brs="$brs $b"
 	done
 	# the repeated network's bridge (repeater): no VLAN, no trunk, no
@@ -2381,7 +2384,7 @@ apply_hostapd() {
 	for b in ${WIFI_REPEATED:-}; do
 		valid_bridge "$b" || { eerror "repeated bridge '$b' refused"; rc=1; continue; }
 		case " $brs " in *" $b "*) eerror "$b: repeated and bridged to a VLAN or routed"; rc=1; continue ;; esac
-		br_create "$b" || { rc=1; continue; }
+		br_create "$b" || { nok "bridge $b"; continue; }
 		brs="$brs $b"
 	done
 	write_routed
@@ -2391,17 +2394,17 @@ apply_hostapd() {
 	sta_prepare
 	case $? in
 	0) ;;
-	2) gen_networks again || rc=1 ;;
-	*) rc=1 ;;
+	2) gen_networks again || nok list ;;
+	*) nok station ;;
 	esac
-	pw_bridges "$brs" || rc=1
+	pw_bridges "$brs" || nok "extra passwords"
 	# the units: generated radios, then ready-made configs
 	rm -rf "$STATE/want"; mkdir -p "$STATE/want"
 	if [ -f "$plan" ]; then
 		while read -r d c v f; do
 			[ -n "$d" ] || continue
 			f=${f:-$d}
-			conf_check "$c" "$brs" || { rc=1; continue; }
+			conf_check "$c" "$brs" || { nok "config $c"; continue; }
 			{
 				echo "conf $c"
 				echo "first $f"
@@ -2419,27 +2422,27 @@ apply_hostapd() {
 		if [ ! -f "$c" ]; then eerror "$c missing"; rc=1; continue; fi
 		i=$(conf_iface "$c")
 		if [ -z "$i" ]; then eerror "$c: no interface="; rc=1; continue; fi
-		conf_check "$c" "$brs" || { rc=1; continue; }
+		conf_check "$c" "$brs" || { nok "config $c"; continue; }
 		case " $want " in
 		*" $i "*) eerror "$c: radio $i already configured (WIFI_NETWORKS or another config)"; rc=1; continue ;;
 		esac
 		{ echo "conf $c"; echo "first $i"; echo "radio $(conf_sum "$c")"; } > "$STATE/want/$i"
 		want="$want $i"
 	done
-	pw_guard || rc=1
+	pw_guard || nok "extra passwords"
 	if [ -z "$want" ]; then
 		einfo "no Wi-Fi network or HOSTAPD_CONFS: driver only"
 		hap_daemon_stop
 		vif_prune ""
 		vlan_prune "$subs"; br_prune "$brs"; net_prune "$brs"
-		"$WIFI_STA" route || rc=1
+		"$WIFI_STA" route || nok "routed networks"
 		sta_mon_apply
-		mon_apply || rc=1
-		txp_apply || rc=1
+		mon_apply || nok monitors
+		txp_apply || nok "TX power"
 		fq_apply
 		members_up
 		ids_prune "$(ids_want "")"
-		mesh_apply || rc=1
+		mesh_apply || nok mesh
 		return $rc
 	fi
 	# [MLD-RADIO-RESTART] an AP MLD that appeared, went away or changed (the
@@ -2474,9 +2477,9 @@ apply_hostapd() {
 		case " $want " in *" $d "*) ;; *) unit_remove "$d" ;; esac
 	done
 	# every AP MLD's interface, before any of their member radios starts
-	if mld_missing; then mld_create || rc=1; fi
+	if mld_missing; then mld_create || nok "MLO interface"; fi
 	for d in $(mld_order "$want"); do
-		unit_apply "$d" || rc=1
+		unit_apply "$d" || nok "radio $d"
 	done
 	# [RESTORE-LAST-GOOD] an AP MLD link radio's saved settings failed: the
 	# whole hostapd again, the MLD (the plan's own) and both links from their
@@ -2486,7 +2489,7 @@ apply_hostapd() {
 		MLD_FULL_DONE=1 MLD_NEED_FULL=0
 		hap_daemon_stop
 		hap_daemon_start || { APPLY_HARD=1; return 1; }
-		mld_create || rc=1
+		mld_create || nok "MLO interface"
 		for d in $(mld_order "$want"); do
 			if mld_radio "$d" && [ -f "$STATE/good/$d/unit" ] &&
 			   { [ -f "$STATE/previous/$d" ] || [ "$(unit_line "$STATE/good/$d/unit" radio)" != "$(unit_line "$STATE/want/$d" radio)" ]; }; then
@@ -2506,9 +2509,9 @@ apply_hostapd() {
 				fi
 			elif mld_radio "$d"; then
 				rm -f "$STATE/applied/$d"
-				unit_restart "$d" || rc=1
+				unit_restart "$d" || nok "radio $d"
 			else
-				unit_apply "$d" || rc=1
+				unit_apply "$d" || nok "radio $d"
 			fi
 		done
 		rc=1
@@ -2519,19 +2522,19 @@ apply_hostapd() {
 		MLD_FULL_DONE=1
 		hap_daemon_stop
 		hap_daemon_start || { APPLY_HARD=1; return 1; }
-		mld_create || rc=1
-		for d in $(mld_order "$want"); do unit_apply "$d" || rc=1; done
+		mld_create || nok "MLO interface"
+		for d in $(mld_order "$want"); do unit_apply "$d" || nok "radio $d"; done
 	fi
 	if [ -n "$(mld_want)" ]; then
 		m=$(mld_devs "$(mld_want)"); set -- $m
 		if [ -f "$STATE/applied/$1" ] && [ -f "$STATE/applied/$2" ]; then mld_sum > "$STATE/mld.applied"
-		else rm -f "$STATE/mld.applied"; rc=1; fi
+		else rm -f "$STATE/mld.applied"; nok "MLO link radio"; fi
 	else
 		rm -f "$STATE/mld.applied"
 	fi
 	isolate_ports "$brs"
 	mcast_ports "$brs"
-	rate_apply || rc=1
+	rate_apply || nok "rate limits"
 	# virtual interfaces, VLANs and bridges no longer listed, now that no BSS
 	# uses them
 	vif_prune "${STA_FIRSTS:-}"
@@ -2539,15 +2542,15 @@ apply_hostapd() {
 	br_prune "$brs"
 	net_prune "$brs"
 	# the routed networks (address, DHCP/DNS, NAT out of the station)
-	"$WIFI_STA" route || rc=1
+	"$WIFI_STA" route || nok "routed networks"
 	sta_mon_apply
 	# the monitors, now that hostapd released their radios
-	mon_apply || rc=1
-	txp_apply || rc=1
+	mon_apply || nok monitors
+	txp_apply || nok "TX power"
 	fq_apply
 	members_up
 	ids_prune "$(ids_want "$want")"
-	mesh_apply || rc=1
+	mesh_apply || nok mesh
 	return $rc
 }
 
@@ -3259,6 +3262,10 @@ reload() {
 	fi
 	apply_hostapd
 	rc=$?
+	if [ $rc != 0 ]; then
+		eerror "not everything was applied: ${APPLY_BAD:-see the messages above}"
+		slog "reload returned $rc: ${APPLY_BAD:-no step named}"
+	fi
 	missing_record
 	park_apply
 	deny_apply
