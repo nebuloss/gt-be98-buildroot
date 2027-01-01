@@ -1107,7 +1107,7 @@ rm -f "$T/fail"; : > "$T/nets"; at 3990; rm -rf "$T/slots" "$T"/state-* "$GD" "$
 xn2() { net 1 a sae password1 "2g 5gl" 1; net 9 b psk2 password9 "2g 5gl" 9; for x in "$@"; do echo "extra_password=$x"; done; }
 xn2 "20|kid|kidpassword" > "$T/nets"; at 4000; at 4001
 { printf 'radio=5gl\nchannel=44\nwidth=40\n'; xn2 "20|kid|kidpassword"; } > "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4002; at 4003
-a="$-$cmds $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"; a=${a#*-}
+a="$cmds $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"
 { printf 'radio=5gl\nchannel=44\nwidth=40\n'; xn2; } > "$T/nets"; at 4004
 check "R1a2: previous settings run: left alone, the password works; taken out: the radio is started without it" " 1|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf 0" \
 	"$a|$(echo "$cmds" | tail -n1) $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"
