@@ -58,13 +58,15 @@
 #  - IT LEAVES THE CHANNEL ONLY WITH A REASON, as stock acsd2 does (RT-BE98
 #    x39274): acsd2 scans one other channel, 20 ms (0x3a2e8, 0x3b894), and only
 #    while tx_score + free + 10 <= 70, that is while others fill 40 % of the air
-#    or more (0x3d978). Here: one channel a tick, STEP_TU, while an automatic
+#    or more (0x3d978). (Its full scan stays 250 ms on a channel, 110 ms at 6 GHz,
+#    0x3ab74 and 0x3be88, by a timer of 900 s; what else holds that one back was
+#    not read to the end. We have no such scan.) Here: one channel a tick, STEP_TU, while an automatic
 #    move is being prepared; PUNCT_TU on a piece of our own channel for the
 #    puncturing (it has to hear a beacon there).
 #  - A RADIO WITH TRAFFIC STAYS: no step while our own frames (sent and received)
-#    fill OURS_PCT of the air, at most BG_MAX_SKIP ticks in a row. The firmware's
-#    airtime counts every frame, those the network chip carries too; the byte
-#    counters of the netdevs do not see these.
+#    fill OURS_PCT of the air, at most BG_MAX_SKIP ticks in a row. Airtime, not
+#    bytes: a far client at a low rate fills the air with few of them, it is in
+#    the survey that is read anyway, and it is what acsd2 goes by (tx_score).
 #  - COST: a shell start, an awk start, an iw start are 5 to 10 million cycles
 #    each on this CPU. So: no process for a value (the record of a band is read
 #    and written by the shell itself), one awk for one job, the page's JSON only
