@@ -550,6 +550,7 @@ do_scan() {	# <band> <dev> <freq list> <kind: scan|step> [<dwell, TU>]
 	nbr_merge "$b"
 	meta_set scan_state idle
 	meta_set scan_at "$t"
+	meta_set scans $((${M_scans:-0} + 1))	# (the bench counts them)
 	[ "$4" = scan ] || return 0
 	meta_set full_at "$t"
 	log "SCAN scan band=$b dev=$2 n=$(echo "$3" | wc -w) bss=$(wc -l < "$sd/scan.rec") in $((NOW - t)) s"
