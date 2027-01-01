@@ -205,6 +205,8 @@ case "$*" in
 esac
 exit 0
 X
+# nft: the rules it was given, kept
+printf '#!/bin/sh\ncat > "$FAKE/nftin"; [ ! -f "$FAKE/nftfail" ]\n' > "$T/bin/nft"
 chmod +x "$T/bin/"*
 PATH="$T/bin:$PATH"
 
@@ -523,7 +525,10 @@ pn kidpassword > "$T/nets"; rm -f "$T/slots"; apply; I=$(awk '$1 == "bss" && $5 
 check "extra password: started, the files under gen" "0 $G/psk-$I $G/vlan-$I 20 $I.v20 brwifi100002" \
 	"$rc $(sed -n 's/^wpa_psk_file=//p' "$G/bss-$I.conf") $(sed -n 's/^vlan_file=//p' "$G/bss-$I.conf") $(cat "$G/vlan-$I")"
 check "extra password: in the radio's config the same" 2 "$(grep -cE "^(wpa_psk|vlan)_file=$G/(psk|vlan)-$I\$" "$G/hostapd-bcawl3.conf")"
+check "extra password: nothing from its interface is taken by this router itself" "2 1 1" \
+	"$(grep -c "iifname { \"$I.v20\" } counter drop" "$T/nftin") $(grep -c 'hook input' "$T/nftin") $(grep -c 'hook forward' "$T/nftin")"
 apply; check "extra password: again: nothing restarted" "0 -" "$rc -$cmds"
+: > "$T/nftfail"; apply; check "extra password: rules that do not load are an error of the service" "1 1" "$rc $(grep -c 'E the rules for the interfaces of extra passwords' "$T/out")"; rm -f "$T/nftfail"; apply
 pn otherpassword > "$T/nets"; apply
 check "extra password: another one: that BSS alone, with it" "0 REMOVE $I|ADD bss_config=phy3:$G/bss-$I.conf| 1" "$rc $(echo "$cmds" | tr '\n' '|') $(grep -c otherpassword "$G/psk-$I")"
 : > "$T/out"; ( conf_check "$G/bss-$I.conf" "brwifi1 brwifi2 brwifi100002" ) >> "$T/out" 2>&1; a=$?; ( conf_check "$G/bss-$I.conf" "brwifi1 brwifi2" ) >> "$T/out" 2>&1
@@ -1097,6 +1102,19 @@ for c in "both gone" "one gone" "WPA3 now"; do
 	check "R1a previous settings, extra passwords, $c: put back, with the passwords of now" "ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf $w 1 -rw-------" \
 		"$(echo "$cmds" | tail -n1) $(grep -c kidpassword "$GD/bcawl0/psk-bcawl0") $(grep -c workpassword "$GD/bcawl0/psk-bcawl0")|$(grep . "$GD/bcawl0/vlan-bcawl0") $(grep -c '^wpa_passphrase=password1$' "$GD/bcawl0/hostapd-bcawl0.conf") $(ls -l "$GD/bcawl0/psk-bcawl0" | cut -c1-10)"
 done
+# R1a2: a password is taken out WHILE the previous settings run, on a later network of the radio: gone at once
+rm -f "$T/fail"; : > "$T/nets"; at 3990; rm -rf "$T/slots" "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
+xn2() { net 1 a sae password1 "2g 5gl" 1; net 9 b psk2 password9 "2g 5gl" 9; for x in "$@"; do echo "extra_password=$x"; done; }
+xn2 "20|kid|kidpassword" > "$T/nets"; at 4000; at 4001
+{ printf 'radio=5gl\nchannel=44\nwidth=40\n'; xn2 "20|kid|kidpassword"; } > "$T/nets"; echo '/gen/hostapd-bcawl0' > "$T/fail"; at 4002; at 4003
+a="$-$cmds $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"; a=${a#*-}
+{ printf 'radio=5gl\nchannel=44\nwidth=40\n'; xn2; } > "$T/nets"; at 4004
+check "R1a2: previous settings run: left alone, the password works; taken out: the radio is started without it" " 1|ADD bss_config=phy0:$GD/bcawl0/hostapd-bcawl0.conf 0" \
+	"$a|$(echo "$cmds" | tail -n1) $(cat "$GD"/bcawl0/psk-* | grep -c kidpassword)"
+at 4005; check "R1a2: and then left alone again" "0 -" "$rc -$cmds"
+# the record of a radio's settings never holds a secret that stands in its block, however the list is written
+{ printf ' radio = 5gl\n channel=44\n passphrase=Inthewrongplace1\n network=1\n passphrase=password1\n'; } > "$T/rb"
+check "radio_block: an indented list: the radio's own options, no passphrase" "country=FR channel=44" "$(WIFI_NETWORKS=$T/rb; radio_block 5gl)"
 rm -f "$T/fail"; : > "$T/nets"; at 3991; rm -rf "$T"/state-* "$GD" "$T/run/gt-be98-wifi/previous" "$T/run/gt-be98-wifi/cand"
 unset GT_BE98_VSTA; rm -rf "$T/objs" "$T/slots" "$T/fail"
 { net 1 a sae password1 "2g 5gl" 1; } > "$T/nets"; at 3000; at 3001

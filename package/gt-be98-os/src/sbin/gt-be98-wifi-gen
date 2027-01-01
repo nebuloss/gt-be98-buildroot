@@ -2463,9 +2463,13 @@ cur == "r" {
 		if (!((cr, k) in rafc)) rafck[cr] = rafck[cr] " " k
 		rafc[cr, k] = v
 	}
-	# a list that a later system wrote (the way back to this image): the option is lost, not every radio
-	else if (skipbad) warn("radio " cr ": " k "=" v " ignored: this system does not know it")
-	else err("radio " cr ": " k "=" v " refused")
+	# a list that a later system wrote (the way back to this image): the option is lost, not every radio; but a time
+	# or a switch this system cannot read turns the radio off, and a power limit it cannot read is never ignored
+	else if (skipbad && (k == "schedule" || k == "schedule_default" || k == "enabled")) {
+		rforce[cr] = 1; warn("radio " cr ": off: this system does not know this " k "=")
+	}
+	else if (skipbad && k != "txpower") warn("radio " cr ": " k "= ignored: this system does not know it")	# the key only: the line can be a passphrase in the wrong place
+	else err("radio " cr ": " k (k ~ /pass|secret|psk|ssid|pkex|sae|key/ ? "=" : "=" v) " refused")
 	next
 }
 cur == "n" {
@@ -2563,6 +2567,7 @@ cur == "n" {
 	next
 }
 END {
+	for (b in rforce) renab[b] = "0"
 	# ---- the band order of the station (header fallback=, -Y) ----
 	# storder[b]: a band the station may run on (its radio: one network less,
 	# no MLO link, no backhaul); stord: "station=,fallback=..." (plan staband);

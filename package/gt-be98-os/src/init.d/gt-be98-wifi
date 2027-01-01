@@ -844,6 +844,22 @@ conf_check() {
 	done
 }
 
+# an extra password's VLAN interface (<BSS>.v<vlan>) belongs in the bridge of its network; hostapd starts also when it did not
+# get there, and its devices would then talk to this router itself: nothing from such an interface is taken or forwarded
+# (in its bridge a frame enters by the bridge, so these rules never see it)
+pw_guard() {
+	local i t=gt_be98_wifi_vlan
+	i=$(cat "$STATE"/gen/vlan-* "$STATE"/good/*/vlan-* 2>/dev/null | awk 'NF > 2 { print "\"" $2 "\"" }' | sort -u | paste -sd, -)
+	[ -n "$i" ] || [ -e "$STATE/pw-guard" ] || return 0
+	{
+		echo "table inet $t"; echo "delete table inet $t"
+		[ -z "$i" ] || { echo "table inet $t {"
+			for c in input forward; do echo "	chain $c { type filter hook $c priority -10; policy accept; iifname { $i } counter drop; }"; done
+			echo "}"; }
+	} | nft -f - || { eerror "the rules for the interfaces of extra passwords could not be loaded"; return 1; }
+	if [ -n "$i" ]; then : > "$STATE/pw-guard"; else rm -f "$STATE/pw-guard"; fi
+}
+
 # interface= of a config (the first one: bss= sections follow it)
 conf_iface() { sed -n 's/^interface=\([A-Za-z0-9_.-]*\)[[:space:]]*$/\1/p' "$1" | head -n1; }
 
@@ -1034,6 +1050,10 @@ ids_prune() {
 
 unit_line() { sed -n "s/^$2 //p" "$1" 2>/dev/null; }
 
+# what a radio's saved settings are known by while its previous ones run: every BSS counts, so a password that was
+# changed or taken out on any of its networks has the saved settings tried again and the previous ones lose it
+unit_key() { { unit_line "$1" radio; unit_line "$1" bss; } | paste -sd' ' -; }
+
 # the first interface of unit file $1 (a unit without one: radio netdev $2)
 unit_first() {
 	local f
@@ -1191,9 +1211,11 @@ band_of() { awk -v d="$1" '$1 == "radio" && $3 == d { print $2; exit }' "$STATE/
 # radio block holds none)
 radio_block() {
 	awk -v b="$1" '
-		/^[ \t]*(#|$)/ { next }
+		{ sub(/^[ \t]+/, ""); sub(/[ \t]*=[ \t]*/, "=") }
+		/^(#|$)/ { next }
 		/^country=/ && !inb { c = $0; next }
 		/^(network|radio|station|backhaul)=/ { inb = ($0 == "radio=" b); next }
+		inb && /^[^=]*(pass|secret|psk|ssid|pkex|sae|key)/ { next }	# no setting of a radio: never in the log
 		inb && /=/ { s = s " " $0 }
 		END { print (c == "" ? "country=FR" : c) s }' "${WIFI_NETWORKS:-/dev/null}" 2>/dev/null |
 		tr -d '\000-\037' | cut -c1-240
@@ -1305,7 +1327,7 @@ prev_write() {
 		echo "dev=$d"; echo "band=$b"; echo "since=$(now_s)"
 		echo "state=$2"; echo "reason=$3"
 		echo "saved=$(radio_block "$b")"; echo "running=$(cat "$STATE/good/$d/settings" 2>/dev/null)"
-		echo "saved_key=$(unit_line "$STATE/want/$d" radio)"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
+		echo "saved_key=$(unit_key "$STATE/want/$d")"; echo "running_key=$(unit_line "$STATE/good/$d/unit" radio)"
 		echo "retry=${4:-skipped}"; echo "retry_at=${5:-}"; echo "retry_note=${6:-}"
 	} > "$STATE/previous/$d.new" && mv -f "$STATE/previous/$d.new" "$STATE/previous/$d"
 	# restored by this start/reload (prev_report: an error, not a warning)
@@ -1344,7 +1366,7 @@ prev_restore() {
 	# AP MLD link radio: none (it would restart the whole hostapd, dropping
 	# the clients on the MLD)
 	ra=$(( $(now_s) + ${WIFI_PREV_RETRY_S:-600} ))
-	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$STATE/want/$d" radio)" ]; then
+	if [ "$(prev_get "$d" retry)" = running ] && [ "$(prev_get "$d" saved_key)" = "$(unit_key "$STATE/want/$d")" ]; then
 		rs=failed; ra=''; note="the automatic retry failed too: the previous settings stay until the settings are saved again"
 		slog "radio $d: the automatic retry of its saved settings failed (hostapd: $2): ${3:-no reason in hostapd.log}; back on its previous settings, no further retry"
 	elif [ "$PREV_LINK" = 1 ]; then
@@ -1452,7 +1474,7 @@ unit_apply() {
 	fi
 	# [RESTORE-LAST-GOOD] the saved settings failed and the previous ones run:
 	# kept, not retried, until a new save (other settings) or until they stop
-	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ] &&
+	if [ -f "$STATE/previous/$d" ] && [ "$(prev_get "$d" saved_key)" = "$(unit_key "$w")" ] && [ -f "$a" ] &&
 	   [ "$(prev_get "$d" retry)" = running ]; then
 		# the automatic retry of the saved settings runs: ENABLED, it worked
 		# (the record goes); DISABLED or lost, the normal path notes the
@@ -1467,7 +1489,7 @@ unit_apply() {
 			return 0
 		fi
 	elif [ -f "$STATE/previous/$d" ]; then
-		if [ "$(prev_get "$d" saved_key)" = "$(unit_line "$w" radio)" ] && [ -f "$a" ]; then
+		if [ "$(prev_get "$d" saved_key)" = "$(unit_key "$w")" ] && [ -f "$a" ]; then
 			s=$(bss_state "$(unit_first "$a" "$d")")
 			if in_list "$(hap_live)" "$(unit_first "$a" "$d")" && [ "$s" != DISABLED ]; then
 				p=$(prev_get "$d" retry_at)
@@ -2396,6 +2418,7 @@ apply_hostapd() {
 		{ echo "conf $c"; echo "first $i"; echo "radio $(conf_sum "$c")"; } > "$STATE/want/$i"
 		want="$want $i"
 	done
+	pw_guard || rc=1
 	if [ -z "$want" ]; then
 		einfo "no Wi-Fi network or HOSTAPD_CONFS: driver only"
 		hap_daemon_stop
