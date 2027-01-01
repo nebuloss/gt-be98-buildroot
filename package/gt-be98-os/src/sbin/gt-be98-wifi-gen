@@ -999,6 +999,14 @@
 #                                   hostapd's 86400. Each change wakes every
 #                                   device. Nothing on an open network.
 #                                   -F: feature group_rekey
+#     opt_pmf=0|1                   psk2 and wpa2-eap: protected management
+#                                   frames (802.11w) offered, hostapd
+#                                   ieee80211w=1; default 0. A device that can
+#                                   do it is no longer thrown off by a forged
+#                                   goodbye; one that cannot joins as before.
+#                                   Required for all: that is WPA3 (sae). The
+#                                   WPA3 and OWE modes have it always.
+#                                   -F: feature pmf
 #     ocv=0|1                       WPA3 release 3 operating channel
 #                                   validation, default 0: ocv=1 in every
 #                                   BSS of the network with PMF (the OCI in
@@ -1709,6 +1717,7 @@ features() {
 	feature beacon_int 1
 	feature legacy_b 1
 	feature group_rekey 1
+	feature pmf 1
 	feature monitor 1
 	feature led 1
 	feature txpower 1
@@ -2698,6 +2707,7 @@ cur == "n" {
 	else if (k == "onboard" && (v == "0" || v == "1")) onb[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
 	else if (k == "opt_kick_weak" && (v == "0" || v == "1")) kick[ci] = v + 0
+	else if (k == "opt_pmf" && (v == "0" || v == "1")) pmf[ci] = v + 0
 	else if (k == "opt_group_rekey" && (v == "0" || v ~ /^[1-9][0-9]+$/ && v + 0 >= 60 && v + 0 <= 604800)) gtkre[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
 	else taken = 0
@@ -2969,6 +2979,7 @@ END {
 		# several SSIDs on one VLAN share the bridge of its network (header:
 		# shared_vlan): no refusal; the bridge is chosen below, once the
 		# skipped SSIDs are known
+		if (pmf[i] && s != "psk2" && s != "wpa2-eap") { if (!ispmf(s)) warn(tag ": opt_pmf=1 ignored: security " s " has no keys to protect management frames with"); pmf[i] = 0 }
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (kick[i] && !steer[i]) { warn(tag ": opt_kick_weak=1 ignored: it needs steer=1"); kick[i] = 0 }
 		if (kick[i] && (i in alon)) { warn(tag ": opt_kick_weak=1 ignored: not on a network for listed devices only (allow=)"); kick[i] = 0 }
@@ -4042,8 +4053,10 @@ END {
 					# runs the full DH exchange instead
 					print "disable_pmksa_caching=1" > f
 				}
-				else if (s == "psk2") print "wpa_key_mgmt=WPA-PSK" (ft[i] ? " FT-PSK" : "") > f
-				else if (s == "wpa2-eap") print "wpa_key_mgmt=WPA-EAP" > f
+				else if (s == "psk2" || s == "wpa2-eap") {
+					print "wpa_key_mgmt=" (s == "psk2" ? "WPA-PSK" (ft[i] ? " FT-PSK" : "") : "WPA-EAP") > f
+					if (pmf[i]) print "ieee80211w=1" > f
+				}
 				else if (s == "wpa2-wpa3-eap") { print "wpa_key_mgmt=WPA-EAP WPA-EAP-SHA256" > f; print "ieee80211w=1" > f }
 				else if (s == "wpa3-eap") { print "wpa_key_mgmt=WPA-EAP-SHA256" > f; print "ieee80211w=2" > f }
 				# [MLO-SEC Enterprise] WPA3-Enterprise 192-bit (802.11-2024 12.7.1.6.4 Suite B 192):

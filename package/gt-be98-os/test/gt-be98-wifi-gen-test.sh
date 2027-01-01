@@ -987,6 +987,21 @@ for v in beacon_int=49 beacon_int=1001 beacon_int=x beacon_int= legacy_b=2 legac
 for v in 59 604801 x; do { net 1 a sae password1 2g 1; echo "opt_group_rekey=$v"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"; printf '%s ' "$? $(cat "$T"/o/sec-* | grep -c '^wpa_group_rekey')"; done > "$T/e3"
 check "opt_group_rekey out of range: left out, the network runs" "0 0 0 0 0 0 " "$(cat "$T/e3")"
 rm -f "$T/slots"; gen "$T/a0"
+# ---- 10b3c4. opt_pmf= (psk2, wpa2-eap): ieee80211w=1 and nothing else ----
+pm() { grep -hE '^(wpa_key_mgmt|ieee80211w|sae_require_mfp|ocv|beacon_prot)=' "$T/o/sec-$1" | tr '\n' '|'; }
+{ net 1 a psk2 password1 "2g 5gl" 1; echo opt_pmf=1; net 2 b psk2 password2 2g 2; echo opt_pmf=0; net 3 c psk2 password3 2g 3; } > "$T/p1"; rm -f "$T/slots"; gen "$T/p1"
+check "opt_pmf=1 on psk2: offered on both radios; 0 and no key: no line" "0 wpa_key_mgmt=WPA-PSK|ieee80211w=1| wpa_key_mgmt=WPA-PSK|ieee80211w=1| wpa_key_mgmt=WPA-PSK| wpa_key_mgmt=WPA-PSK| 0" \
+	"$? $(pm bcawl3) $(pm bcawl0) $(pm bcawl3-1) $(pm bcawl3-2) $(grep -c pmf "$T/err")"
+conf_ok "opt_pmf psk2"
+{ printf 'network=1\nssid=e\nsecurity=wpa2-eap\nbands=2g\nvlan=1\nradius_server=192.0.2.10\nradius_secret=secret1\nopt_pmf=1\n'; } > "$T/p2"; rm -f "$T/slots"; gen "$T/p2"
+check "opt_pmf=1 on wpa2-eap" "0 wpa_key_mgmt=WPA-EAP|ieee80211w=1|" "$? $(pm bcawl3)"
+conf_ok "opt_pmf wpa2-eap"
+{ net 1 a sae password1 2g 1; echo opt_pmf=0; net 2 b psk2sae password2 2g 2; echo opt_pmf=1; net 3 o open - 2g 3; echo opt_pmf=1; } | grep -v '^passphrase=-$' > "$T/p3"; rm -f "$T/slots"; gen "$T/p3"
+check "opt_pmf never weakens WPA3, adds no second line to psk2sae, is ignored with a warning on an open network" "0 1 1 0 1" \
+	"$? $(grep -c '^ieee80211w=2$' "$T/o/sec-bcawl3") $(grep -c '^ieee80211w=' "$T/o/sec-bcawl3-1") $(grep -c '^ieee80211w=' "$T/o/sec-bcawl3-2") $(grep -c 'opt_pmf=1 ignored' "$T/err")"
+{ net 1 a psk2 password1 2g 1; echo opt_pmf=2; } > "$T/p4"; rm -f "$T/slots"; gen "$T/p4"; check "opt_pmf=2: left out, the network runs" "0 wpa_key_mgmt=WPA-PSK|" "$? $(pm bcawl3)"
+check "-F: feature pmf 1" 1 "$($SH "$G" -F | grep -c '^feature pmf 1$')"
+rm -f "$T/slots"; gen "$T/a0"
 # ---- 10b3d. 5gh chanlist in every country (owner 11-17): no block holding
 # the weather-radar channels 120-128 (600 s CAC), so a move after a radar never
 # lands on one. hostapd 2.12 dfs.c checks chanlist on a block's FIRST channel
