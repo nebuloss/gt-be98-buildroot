@@ -98,7 +98,8 @@ LANTOOL=${GT_BE98_LAN_TOOL:-/usr/sbin/gt-be98-lan}
 # [BOARD-GATE] the RT-BE86U's leaf-line behaviour runs only where the image's
 # release file says "board RT-BE86U" (written at build time from the board
 # option, as MAC-ALLOC: no setting); a GT-BE98 keeps its RC behaviour
-board_rtbe86u() { grep -qx 'board RT-BE86U' "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}" 2>/dev/null; }
+# (read here, no grep: `status` is asked every few seconds and starts few processes)
+board_rtbe86u() { local l; while read -r l; do [ "$l" != 'board RT-BE86U' ] || return 0; done 2>/dev/null < "${GT_BE98_RELEASE_FILE:-/etc/gt-be98-release}"; return 1; }
 # dhcpcd's lease files (dhcpcd 10.2.4 config.h DBDIR; LEASEFILE "%s%s.lease",
 # LEASEFILE6 that + "6")
 DHCPCD_DB=${DHCPCD_DB:-/var/db/dhcpcd}
