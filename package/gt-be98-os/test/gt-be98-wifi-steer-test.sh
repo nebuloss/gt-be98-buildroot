@@ -436,6 +436,14 @@ echo $BK > "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A5.track"; : > "$T/l
 check "blocked: a hold released (unseen) after the block: rc=blocked, no DEL, still denied" "1 0 $BK" \
 	"$(grep -c "^STEER-HOLD release reason=unseen if=$A2 sta=$BK .* rc=blocked" "$T/log") $(grep -c "DEL_MAC $BK" "$T/cmds") $(cat "$T/hap/$A2.deny")"
 : > "$T/run/gt-be98-wifi/gen/deny-$A2"; : > "$T/hap/$A2.deny"; rm -f "$T/hap/$A5.track"
+# a network for listed devices only (allow=: the generator's allow-<if>): the same station, heard the same way
+printf '%s 2 -60\n' $BK > "$T/hap/$A5.track"; echo $BK > "$T/run/gt-be98-wifi/gen/allow-$A2"; : > "$T/log"; fill; tick
+check "allow: no hold beside an accept list (hostapd would not read the deny list)" "0 0" "$(grep -c "DENY_ACL ADD_MAC" "$T/cmds") $(grep -c "^STEER-HOLD" "$T/log")"
+rm -f "$T/run/gt-be98-wifi/gen/allow-$A2"; fill; tick
+check "allow: ... without the list it is held" "1" "$(grep -c "^STEER-HOLD hold if=$A2 sta=$BK" "$T/log")"
+echo $BK > "$T/run/gt-be98-wifi/gen/allow-$A2"; : > "$T/hap/$A5.track"; fill; tick
+check "allow: ... and a hold from before the list still ends" "1 -" "$(grep -c "^STEER-HOLD release reason=unseen if=$A2 sta=$BK .*rc=OK" "$T/log") $(grep . "$T/hap/$A2.deny" || echo -)"
+rm -f "$T/run/gt-be98-wifi/gen/allow-$A2" "$T/hap/$A5.track"; : > "$T/hap/$A2.deny"
 
 # ---- 2g. move MAC BAND (the web UI's Clients page): one BTM request ----
 MV=00:00:5e:00:53:6a MP=00:00:5e:00:53:6b MN=00:00:5e:00:53:6c
@@ -500,6 +508,8 @@ fresh; kplan 'kv=1\nsteer=1\n'; check "kick: off by default: no plan line" "0 0"
 sta $SP -75 1000 1000 > "$T/iw/$A5"; go 6; check "kick off: a weak station without BSS Transition is left alone, said once" "0 1" "$(acl ADD) $(grep -c "^STEER-SKIP reason=no-btm kind=assist if=$A5 sta=$SP" "$T/log")"
 kplan 'kv=1\nopt_kick_weak=1\n'; check "kick without steer=1: ignored with a warning, the network stays" "0 1 0 1" \
 	"$? $(grep -c 'network 1: opt_kick_weak=1 ignored: it needs steer=1' "$T/generr") $(grep -c '^kick ' "$P") $(grep -c '^kv 1 0$' "$P")"
+kplan "kv=1\nsteer=1\nopt_kick_weak=1\nallow=$SP\n"; check "kick on a network for listed devices only: ignored with a warning, the network stays" "0 1 0 1" \
+	"$? $(grep -c 'network 1: opt_kick_weak=1 ignored: not on a network for listed devices only' "$T/generr") $(grep -c '^kick ' "$P") $(grep -c '^kv 1 1$' "$P")"
 fresh; kplan 'kv=1\nsteer=1\nopt_kick_weak=1\n'; check "kick: the plan line, for its network alone" "0 kick 1" "$? $(grep '^kick ' "$P")"
 { sta $SP -75 1000 1000; sta $SQ -60 1000 1000; } > "$T/iw/$A5"; sta $SQ -75 1000 1000 > "$T/iw/$B5"	# Q: strong on network 1, weak on network 2 (no kick there)
 go 3; k3=$(acl ADD); go 1

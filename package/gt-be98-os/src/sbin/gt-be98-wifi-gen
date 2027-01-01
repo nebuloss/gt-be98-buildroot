@@ -14,7 +14,7 @@
 #   gt-be98-wifi-gen -n NETWORKS -o OUTDIR [-s SLOTS] [-m "2g=MAC 5gl=MAC ..."]
 #                    [-d "2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2"]
 #                    [-C MAX_BSS] [-x CTRL_DIR] [-c] [-R 0|1] [-K 0|1] [-N]
-#                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
+#                    [-T "D HH:MM [SECONDS]"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
 #                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
 #                    [-G 2|3]
@@ -82,7 +82,7 @@
 #       nothing is named opt_<name>. One this version does not know is left
 #       out with a warning, with or without -S, and the network runs. Every
 #       other unknown key keeps the network off, because it may be what
-#       limits who gets in or what they reach: security, block, isolate,
+#       limits who gets in or what they reach: security, block, allow, until, isolate,
 #       vlan, more passwords, sae_pk, sae_h2e_only, ocv, transition_disable,
 #       beacon_prot, schedule, max_clients and their like are never opt_.
 #       List-wide errors still refuse the list: country=, a channel or width
@@ -92,7 +92,8 @@
 #   -T  the local time the schedules are evaluated at: D = ISO weekday
 #       (1 = Monday .. 7 = Sunday, `date +%u`), HH:MM. Without -T every
 #       schedule is checked but treated as on (the service passes -T only
-#       when the clock is synchronised: gt-be98-wifi-sched now)
+#       when the clock is synchronised: gt-be98-wifi-sched now). A third
+#       field, the seconds since 1970, is what until= is judged by
 #   -Q  query: check the list, print the schedule state (OUTDIR/sched
 #       format, below) on stdout and write nothing; -o is not needed
 #   -U  the frequency (MHz) each ASSOCIATED station is on, "band=MHz ...":
@@ -152,7 +153,7 @@
 #       station_security <modes>, max_clients <min> <max>) and exit. The web
 #       UI reads it: a feature another change adds to the generator shows up
 #       there by itself. Radio keys: feature he (ax=), eht (be=),
-#       twt_responder (twt=), spr (spr_*=), zwdfs, monitor, led; feature station (station= blocks), routed
+#       twt_responder (twt=), bss_color, spr (spr_*=), zwdfs, monitor, led; feature station (station= blocks), routed
 #       (routed= networks); feature mesh (the backhaul= block: the mesh root,
 #       and station trunk=1: the mesh leaf; buildroot docs/MESH-BACKHAUL-
 #       DESIGN.md §3.4 C0); feature wds (the network key wds=: 4-address clients);
@@ -189,7 +190,7 @@
 #                                   bca_reg.c: E0 locale + abbrev override)
 #   radio=2g|5gl|5gh|6g             radio-wide settings of one radio
 #     enabled=1  channel=N|auto  width=20|40|80|160|320
-#                                   channel=auto (2g, 5gl, 5gh): hostapd's
+#                                   channel=auto (every radio): hostapd's
 #                                   automatic channel selection (ACS,
 #                                   channel=acs_survey, acs_num_scans=2:
 #                                   the driver's survey, box-proven runs
@@ -214,9 +215,14 @@
 #                                   20: 100-116 132-144 149-177, 40/80:
 #                                   100-112 132-144 149-177; 160 (every
 #                                   5gh 160 block holds them): 80, warned.
-#                                   6g:
-#                                   refused (the driver's survey does not
-#                                   serve 6 GHz, open-wifi ACS-1 H2-H4).
+#                                   6g: where the band ends at channel 93
+#                                   (Europe; hostapd's choice of one of the
+#                                   24 channels ran on the router with DE at
+#                                   20 MHz, 12-31), on a preferred scanning
+#                                   channel (PSC: 5, 21, 37, ...), and the
+#                                   pick stays (reacs= has no effect). Refused
+#                                   up to channel 233 (US: 59 channels, never
+#                                   tried).
 #                                   After the pick, gt-be98-rfscan's
 #                                   daemon re-optimises: a channel whose
 #                                   others' airtime stays >= 40 % moves
@@ -342,6 +348,30 @@
 #                                   default; 0 writes he_twt_responder=0.
 #                                   Acts only with HE (hostapd advertises
 #                                   TWT with HE only)
+#     bss_color=auto|off|1..63      the HE BSS colour (hostapd he_bss_color):
+#                                   the 6-bit number a radio's Wi-Fi 6/7
+#                                   frames carry, by which a neighbour on the
+#                                   same channel tells them from its own and
+#                                   may transmit over them (spatial reuse).
+#                                   Default off (an upload of the bench client
+#                                   was 8 % slower with a colour, 2027-01-01).
+#                                   auto: a colour made from the
+#                                   radio's own address, the same at every
+#                                   start, so two boxes rarely share one (1
+#                                   in 63 for each neighbour). When one does,
+#                                   the driver hears it in the beacons
+#                                   (open-wifi COLOR-MON) and hostapd moves the
+#                                   radio to a free colour about a minute
+#                                   later, no client asked to join again; the
+#                                   next start begins with this one again.
+#                                   N: that colour, every network of the
+#                                   radio (it is radio-wide in hostapd).
+#                                   off: no line, and hostapd 2.12 then
+#                                   announces "BSS color disabled", which
+#                                   also switches off the colour the firmware
+#                                   would pick itself (open-wifi COLOR-LIVE):
+#                                   no neighbour can reuse the channel.
+#                                   Acts only with HE (ax=0: none written)
 #     spr_ctrl=0..31                HE spatial reuse (hostapd he_spr_*):
 #                                   the SR Control field, a sum of 1 PSR
 #                                   disallowed, 2 non-SRG OBSS-PD SR
@@ -393,6 +423,19 @@
 #                                   is a radar channel: ignored with a warning.
 #                                   freqlist=, which the later moves (reacs)
 #                                   follow too. -F: feature acs_ch13, acs_dfs
+#     beacon_int=50..1000           the beacon interval in TU (1.024 ms),
+#                                   default 100; every network of the radio.
+#                                   Ignored with a warning on a radio with a
+#                                   link of a multi-link network.
+#                                   -F: feature beacon_int
+#     legacy_b=0|1                  2g: default 1; 0 = no 802.11b (1, 2, 5.5
+#                                   and 11 Mbit/s): beacons and broadcasts go
+#                                   at 6 Mbit/s and take less of the air, a
+#                                   device of before 2003 cannot join.
+#                                   supported_rates=, basic_rates=.
+#                                   -F: feature legacy_b
+#                                   (No key for the RTS threshold: hostapd
+#                                   sets it for all radios of a wiphy at once)
 #     zwdfs=0|1                     5gl/5gh: zero-wait DFS, hostapd
 #                                   enable_background_radar=1 (the driver
 #                                   runs the CAC of a DFS channel= in the
@@ -663,6 +706,19 @@
 #                                   not synchronised (no RTC: until NTP
 #                                   answers); default on. Ignored
 #                                   without a schedule=
+#     until=SECONDS                 a network that ends by itself (a guest
+#                                   network for some hours): it runs until
+#                                   this time (seconds since 1970, 10 digits),
+#                                   and is off from then on, like a network
+#                                   outside its schedule= (which may be given
+#                                   too: both must let it run). It never comes
+#                                   back by itself; the entry stays in the list.
+#                                   Without a synchronised clock it is OFF,
+#                                   whatever schedule_default= says: nobody
+#                                   knows whether it has ended. A value that
+#                                   cannot be read keeps the network off. Not
+#                                   on a multi-link network (refused, as
+#                                   schedule= is). -F: feature until
 #     airtime_weight=1..1000        hostapd airtime_bss_weight: radio
 #                                   airtime=1, the weight of its stations
 #                                   (mac80211 default 256); 2|3, the BSS's
@@ -688,6 +744,26 @@
 #                                   network too: the kernel takes no MAC ACL
 #                                   for an AP MLD, so there hostapd itself
 #                                   refuses the login and the association
+#     allow=MAC                     only these devices may join (ASUS's MAC
+#                                   filter "Accept"): the key repeats, at most
+#                                   64 per network, a unicast MAC. One such key
+#                                   closes the network to every other device:
+#                                   macaddr_acl=1 + accept_mac_file=
+#                                   OUTDIR/allow-<ifname> on every BSS block=
+#                                   covers; the service pushes a changed list
+#                                   live (ACCEPT_ACL), only the first and the
+#                                   last allow= restart the network. A device
+#                                   with block= too stays blocked (hostapd
+#                                   would let it in: it is left out here). A
+#                                   value that cannot be read keeps the
+#                                   network off, never open. On a multi-link
+#                                   network the device's own address counts,
+#                                   not those of its links (hostapd patch
+#                                   0034). A phone shows each network an
+#                                   address of its own: that one is listed.
+#                                   No 2.4 GHz hold and no opt_kick_weak on it
+#                                   (both work by the deny list, which hostapd
+#                                   does not read then). -F: feature allow
 #     multicast_to_unicast=0|1      hostapd multicast_to_unicast, default
 #                                   0: 1 sends every group ARP / IPv4 /
 #                                   IPv6 frame of the network's BSSes as one
@@ -772,15 +848,9 @@
 #                                   not across routers.
 #                                   Refused with sae_pk=, on sae-ext, owe,
 #                                   open, Enterprise and the MLO network.
-#                                   ⛔IGNORED with a warning while ANY network
-#                                   of the list has mld_ap=1, one that -S skips
-#                                   too: the service then loads the MLO build
-#                                   of the Wi-Fi module, and on it no client
-#                                   joins by 802.11r, on no radio (qwf160,
-#                                   2026-12-31: the association answer names
-#                                   no key holder). A client that prefers
-#                                   802.11r would not get in at all. The
-#                                   network stays, without 802.11r.
+#                                   Beside a multi-link network (mld_ap=1) it
+#                                   needs the MLO build of open-wifi eedfb720
+#                                   or later.
 #                                   Needs hostapd patches 0008, 0024, 0025, 0029
 #                                   and open-wifi bca_ft.c: the firmware
 #                                   answers the FT Authentication. Some old
@@ -924,6 +994,19 @@
 #                                   gt-be98-wifi-steer 2. (h). Not for devices
 #                                   on a multi-link network's links.
 #                                   -F: feature kick_weak
+#     opt_group_rekey=0|60..604800  seconds between two group keys (hostapd
+#                                   wpa_group_rekey); 0 = never; absent:
+#                                   hostapd's 86400. Each change wakes every
+#                                   device. Nothing on an open network.
+#                                   -F: feature group_rekey
+#     opt_pmf=0|1                   psk2 and wpa2-eap: protected management
+#                                   frames (802.11w) offered, hostapd
+#                                   ieee80211w=1; default 0. A device that can
+#                                   do it is no longer thrown off by a forged
+#                                   goodbye; one that cannot joins as before.
+#                                   Required for all: that is WPA3 (sae). The
+#                                   WPA3 and OWE modes have it always.
+#                                   -F: feature pmf
 #     ocv=0|1                       WPA3 release 3 operating channel
 #                                   validation, default 0: ocv=1 in every
 #                                   BSS of the network with PMF (the OCI in
@@ -1161,12 +1244,23 @@
 #                                   radio is AP-only (no station)
 #     ssid=...                      1-32 bytes; empty or absent: the station
 #                                   runs with no network (it only scans)
-#     security=psk2|psk2sae|sae     psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
+#     security=psk2|psk2sae|sae|owe psk2: WPA2-PSK (CCMP); sae: WPA3-SAE (H2E
 #                                   or hunting-and-pecking, PMF required);
 #                                   psk2sae: WPA2 or WPA3, whichever the AP
 #                                   offers (SAE preferred, PMF optional; a
 #                                   WPA2/WPA3 transition AP). 6g: sae only
-#                                   (psk2sae is written as sae there)
+#                                   (psk2sae is written as sae there);
+#                                   owe: Enhanced Open, no passphrase, PMF
+#                                   required; never joins unencrypted. ssid=
+#                                   may be the open half of a transition pair:
+#                                   the hidden OWE half is then asked for by
+#                                   its own name, next to this one, in one scan
+#                                   (open-wifi SCAN-SSIDS; a driver without it
+#                                   asks for the first name only and never finds
+#                                   the hidden half). Needs open-wifi STA-OWE
+#                                   with osen; not run on a router yet. Not on
+#                                   6g, fallback= included: the driver refuses
+#                                   it there (open-wifi RE-OWE 3)
 #     passphrase=...                psk2: 8-63 printable ASCII (not both '"'
 #                                   and '#': wpa_supplicant's comment rule)
 #                                   or 64 hex; sae: 8-63 printable ASCII;
@@ -1464,6 +1558,21 @@ set -u
 # -F says which: feature ht40_2g 0|1 (the web UI warns on 0).
 # (GT_BE98_HT40_2G: the offline test harness only)
 HT40_2G=${GT_BE98_HT40_2G:-0}
+# [COLOR] the bss_color= of a radio that gives none: off, as in every image so far.
+# A radio needs a colour for its neighbours to reuse the channel, and no colour line makes
+# hostapd switch the one the firmware picks off (open-wifi ledger PHYF-6; "he bsscolor 61
+# (disabled)"). On the router 2027-01-01 (qnf12-color) colour, change and collision worked,
+# but the client's upload was 810 and 803 Mbit/s with a colour and 883 without (one reading;
+# downloads alike): on by default only after that is measured. "auto" here turns it on for
+# every radio at once; bss_color=auto does for one.
+# A neighbour with the same colour: the driver reports it (open-wifi COLOR-MON, on only
+# while the radio has a colour), hostapd then takes a free one. A driver without that
+# report keeps the colour: the two take each other's frames for their own.
+# A radio that is also a client of another router (a repeater) needs no rule: the
+# firmware keeps its own networks' colour and its uplink's apart, and takes the uplink's
+# from every beacon (open-wifi docs/re/RE-2026-12-22-TWT-SR-2.md section 3).
+# (GT_BE98_BSS_COLOR: the offline test harness only)
+BSS_COLOR=${GT_BE98_BSS_COLOR:-off}
 # [open-wifi INV-T6] THE one switch of 802.11k/v (network kv=1). 1 (on): the
 # pinned driver passes the RRM / WNM action frames between the firmware and
 # hostapd (open-wifi bca_actframe.c, in the pin since RC16 b1572415) AND the OS
@@ -1483,9 +1592,6 @@ KV=${GT_BE98_KV:-1}
 FT=${GT_BE98_FT:-1}
 # extra_password=: per network. hostapd's own reader takes any number; 8 is what the web UI offers
 PWMAX=8
-# 802.11r on the MLO build of the module (header ft=): 1 once a client has joined by it there.
-# -F: feature ft_mlo 0|1. (GT_BE98_FT_MLO=1: the bench job that looks for it)
-FTMLO=${GT_BE98_FT_MLO:-0}
 # -M: the MLO build of the Wi-Fi driver (empty: detected, mlo_cap)
 MLOCAP=
 # -G: the firmware MLO group's members in the loaded module (2 or 3)
@@ -1591,6 +1697,8 @@ features() {
 	feature schedule_park 1
 	feature block 1
 	feature block_mlo 1
+	feature allow 1
+	feature until 1
 	feature client_move 1
 	feature enterprise 1
 	feature width320 1
@@ -1599,12 +1707,17 @@ features() {
 	feature he 1
 	feature eht 1
 	feature twt_responder 1
+	feature bss_color 1
 	feature spr 1
 	feature zwdfs 1
 	feature zwdfs_etsi_5gh 1
 	feature reacs 1
 	feature acs_ch13 1
 	feature acs_dfs 1
+	feature beacon_int 1
+	feature legacy_b 1
+	feature group_rekey 1
+	feature pmf 1
 	feature monitor 1
 	feature led 1
 	feature txpower 1
@@ -1631,11 +1744,11 @@ feature flow_queues 1
 	feature transition_disable 1
 	feature acs 1
 	feature shared_vlan 1
-	acs 2g 5gl 5gh
+	acs 2g 5gl 5gh 6g
 	feature wps 1
 	feature dpp 1
 	feature dpp_new 1
-	station_security psk2 psk2sae sae
+	station_security psk2 psk2sae sae owe
 	feature station_fallback 1
 	feature station_roam 1
 	feature qos_map 1
@@ -1656,9 +1769,10 @@ feature flow_queues 1
 	echo "feature kick_weak $KV"
 	echo "feature ft $FT"
 	echo "feature ft_sae $FT"
+	echo "feature ft_mlo $FT"	# beside an MLO network too
 	echo "feature extra_password $(vsta_cap)"
 	echo "feature extra_password_max $PWMAX"
-	echo "feature ft_mlo $((FT && FTMLO))"
+
 	echo "feature reg_pwr_type 1"
 	echo "feature afc $(afc_cap)"
 }
@@ -1675,15 +1789,17 @@ done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
 [ -n "$NETS" ] && [ -n "$OUT" ] || usage
 [ -f "$NETS" ] || { echo "gt-be98-wifi-gen: $NETS: no such file" >&2; exit 1; }
-case "$NOW" in
+t=$NOW
+case "$NOW" in ?\ ??:??\ [1-9]*) case "${NOW##* }" in *[!0-9]*) ;; *) t=${NOW% *} ;; esac ;; esac	# the seconds since 1970 behind it
+case "$t" in
 ''|[1-7]\ [01][0-9]:[0-5][0-9]|[1-7]\ 2[0-3]:[0-5][0-9]) ;;
-*) echo "gt-be98-wifi-gen: -T $NOW: \"D HH:MM\", D = 1 (Monday) .. 7" >&2; exit 1 ;;
+*) echo "gt-be98-wifi-gen: -T $NOW: \"D HH:MM [SECONDS]\", D = 1 (Monday) .. 7" >&2; exit 1 ;;
 esac
 case "$CAP" in [1-8]) ;; *) echo "gt-be98-wifi-gen: -C $CAP: 1..8" >&2; exit 1 ;; esac
+case "$BSS_COLOR" in off|auto) ;; *) echo "gt-be98-wifi-gen: BSS_COLOR=$BSS_COLOR: off or auto" >&2; exit 1 ;; esac
 case "$HT40_2G" in 0|1) ;; *) echo "gt-be98-wifi-gen: HT40_2G=$HT40_2G: 0 or 1" >&2; exit 1 ;; esac
 case "$SIXTOP" in ''|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-2][0-9]|23[0-3]) ;; *) echo "gt-be98-wifi-gen: -6 $SIXTOP: a 6 GHz channel 1..233" >&2; exit 1 ;; esac
 case "$FT" in 0|1) ;; *) echo "gt-be98-wifi-gen: FT=$FT: 0 or 1" >&2; exit 1 ;; esac
-case "$FTMLO" in 0|1) ;; *) echo "gt-be98-wifi-gen: FT_MLO=$FTMLO: 0 or 1" >&2; exit 1 ;; esac
 case "$KV" in 0|1) ;; *) echo "gt-be98-wifi-gen: KV=$KV: 0 or 1" >&2; exit 1 ;; esac
 case "$MLOCAP" in ''|0|1) ;; *) echo "gt-be98-wifi-gen: -M $MLOCAP: 0 or 1" >&2; exit 1 ;; esac
 case "$MLOMEM" in 2|3) ;; *) echo "gt-be98-wifi-gen: -G $MLOMEM: 2 or 3" >&2; exit 1 ;; esac
@@ -1705,7 +1821,7 @@ fi
 umask 077
 if [ "$QUERY" = 0 ]; then
 	mkdir -p "$OUT" || exit 1
-	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* "$OUT"/deny-* "$OUT"/psk-* "$OUT"/vlan-* \
+	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* "$OUT"/deny-* "$OUT"/allow-* "$OUT"/psk-* "$OUT"/vlan-* \
 		"$OUT"/plan "$OUT"/plan.raw "$OUT"/slots.new "$OUT"/sched
 fi
 S=${SLOTS:-/dev/null}
@@ -1722,7 +1838,7 @@ if grep -q '^[[:space:]]*extra_password[[:space:]]*=' "$NETS" 2>/dev/null; then 
 LC_ALL=C awk -v cap="$CAP" -v ctrl="$CTRL" -v devlist="$DEVS" -v maclist="$MACS" \
 	-v ccok="$CC" -v rnr="$RNR" -v keep="$KEEP" -v out="$OUT" -v slotsf="$S" \
 	-v now="$NOW" -v query="$QUERY" -v upf="$UPF" -v stactrl="$STACTRL" -v skipbad="$SKIP" \
-	-v dpakok="${GT_BE98_GEN_DPP_AKM:-0}" -v ht402g="$HT40_2G" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v ftmlo="$FTMLO" -v vsta="$VSTA" -v pwmax="$PWMAX" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
+	-v dpakok="${GT_BE98_GEN_DPP_AKM:-0}" -v ht402g="$HT40_2G" -v colordef="$BSS_COLOR" -v bpbands="$BPB" -v kvon="$KV" -v fton="$FT" -v vsta="$VSTA" -v pwmax="$PWMAX" -v sixtop="$SIXTOP" -v netobjf="$NETOBJ" -v mlocap="$(mlo_cap)" -v afccap="$(afc_cap)" -v mldmax="$MLDMAX" -v livelist="$LIVE" -v mldold="$MLDOLD" -v ml2cap="$(mlo2g_cap)" -v mlomem="$MLOMEM" -v staband="$STABAND" -v stamlo="$STAMLO" -v zwhome="$(zwhome_cap)" \
 	-f /proc/self/fd/3 "$S" "$NETS" 3<<'GEN-AWK-END' || exit 1
 function err(m) { print "gt-be98-wifi-gen: " m > "/dev/stderr"; nerr++ }
 function warn(m) { print "gt-be98-wifi-gen: warning: " m > "/dev/stderr" }
@@ -1966,6 +2082,13 @@ function owetmssid(s, n) { return n == 1 ? (length(s) <= 28 ? s "_owe" : "") : "
 function owetmbssid(b, j,    s) {
 	s = ((b, net[j]) in mi) ? mi[b, net[j]] : ((b, net[j]) in offmi) ? offmi[b, net[j]] : -1
 	return s < 0 ? "" : bssid(b, s)
+}
+# [COLOR] bss_color=auto: 1..63 from the radio address, the same at every start (the
+# hash of mdid above; the four radios of a box differ in the last digit)
+function autocolor(s,    i, h) {
+	h = 7
+	for (i = 1; i <= length(s); i++) h = (h * 257 + ord[substr(s, i, 1)]) % 65521
+	return 1 + h % 63
 }
 # the channel of frequency f (MHz) on band b (may be fractional: not a channel)
 function f2ch(b, f) { return b == "2g" ? (f - 2407) / 5 : b == "6g" ? (f - 5950) / 5 : (f - 5000) / 5 }
@@ -2229,6 +2352,7 @@ function mldcheck(i, tag,    b, li, n, nl, j, ch, w) {
 	if (rep[i] || rtd[i] != "") { nerrf(i, tag ": mld_ap=1 needs a vlan= network (not repeated or routed)"); return }
 	if (hid[i]) { nerrf(i, tag ": mld_ap=1 refused with hidden=1 (the links announce each other: a hidden MLD is not offered)"); return }
 	if (nsch[i] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule (each change of the multi-link device restarts every Wi-Fi radio)"); return }
+	if (i in unt) { nerrf(i, tag ": mld_ap=1 refused with until= (the end would restart every Wi-Fi radio)"); return }
 	# the members of the firmware MLO group = the link radios: 6g and 5gh
 	# (open-wifi MLO-TWO-MEMBERS: the 2.4 GHz radio is a plain radio, MLO-PROD2
 	# 23), and 2g with mld_2g=1 (MLO-3LINK-2G4: the third link, a member again)
@@ -2348,7 +2472,7 @@ BEGIN {
 		}
 		close(netobjf)
 	}
-	if (havenow) { split(now, t, " "); tdow = t[1] + 0; tmin = hm(t[2]) }
+	if (havenow) { split(now, t, " "); tdow = t[1] + 0; tmin = hm(t[2]); tsec = t[3] + 0 }
 }
 # ---- slot state: "<band> <slot> <net> <index>" ----
 FILENAME == slotsf {
@@ -2372,7 +2496,7 @@ function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
 	sec[ci] = ""; ssid[ci] = ""; pass[ci] = ""; vlan[ci] = ""; hid[ci] = 0; iso[ci] = 0; maxc[ci] = ""
 	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0; mloff[ci] = ""; mlif[ci] = ""
-	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0
+	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0; nalw[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; kick[ci] = 0; bh[ci] = 0; ft[ci] = 0
@@ -2475,6 +2599,8 @@ cur == "r" {
 	# what channel=auto may pick (header)
 	else if (k == "acs_ch13" && (v == "0" || v == "1")) racs13[cr] = v + 0
 	else if (k == "acs_dfs" && (v == "0" || v == "1")) racsdfs[cr] = v + 0
+	else if (k == "beacon_int" && v ~ /^[1-9][0-9]+$/ && v + 0 >= 50 && v + 0 <= 1000) rbint[cr] = v + 0
+	else if (k == "legacy_b" && (v == "0" || v == "1")) rnob[cr] = (v == "0")
 	# channel=auto: ACS (hostapd channel=acs_survey); the last channel= wins
 	else if (k == "channel" && v == "auto") { racs[cr] = 1; delete rch[cr] }
 	else if (k == "width" && (v == "20" || v == "40" || v == "80" || v == "160" || v == "320")) rw[cr] = v + 0
@@ -2485,6 +2611,9 @@ cur == "r" {
 	else if (k == "ax" && (v == "0" || v == "1")) rax[cr] = v + 0
 	else if (k == "be" && (v == "0" || v == "1")) rbe[cr] = v + 0
 	else if (k == "twt" && (v == "0" || v == "1")) rtwt[cr] = v + 0
+	# [COLOR] v is a STRING: a number is stored as one
+	else if (k == "bss_color" && (v == "off" || v == "auto")) rcol[cr] = v
+	else if (k == "bss_color" && v ~ /^[1-9][0-9]?$/ && v + 0 <= 63) rcol[cr] = v + 0
 	# [TWT-SR] HE spatial reuse (hostapd he_spr_*): numbers, checked per radio in END
 	else if (k == "spr_ctrl" && v ~ /^[0-9]+$/ && v + 0 <= 31) rsprc[cr] = v + 0
 	else if (k == "spr_nsrg" && v ~ /^[0-9]+$/ && v + 0 <= 20) rsprn[cr] = v + 0
@@ -2523,6 +2652,7 @@ cur == "r" {
 	next
 }
 cur == "n" {
+	taken = 1	# two chains: the parser of mawk ends at 62 `else if` in one
 	if (k == "ssid") ssid[ci] = v
 	else if (k == "security") sec[ci] = v
 	else if (k == "passphrase") pass[ci] = v
@@ -2577,9 +2707,13 @@ cur == "n" {
 	else if (k == "onboard" && (v == "0" || v == "1")) onb[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
 	else if (k == "opt_kick_weak" && (v == "0" || v == "1")) kick[ci] = v + 0
+	else if (k == "opt_pmf" && (v == "0" || v == "1")) pmf[ci] = v + 0
+	else if (k == "opt_group_rekey" && (v == "0" || v ~ /^[1-9][0-9]+$/ && v + 0 >= 60 && v + 0 <= 604800)) gtkre[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
+	else taken = 0
+	if (taken) next
 	# [QOS] the QoS Map Set (hostapd qos_map_set); qmap[] holds the hostapd value
-	else if (k == "qos_map" && v == "off") delete qmap[ci]
+	if (k == "qos_map" && v == "off") delete qmap[ci]
 	else if (k == "qos_map" && v == "rfc8325") qmap[ci] = QMAP8325
 	else if (k == "qos_map" && qmapok(v)) qmap[ci] = v
 	# [MSCS] mirrored stream classification: hostapd ext_capa bit 85, the driver enables it
@@ -2588,6 +2722,7 @@ cur == "n" {
 	else if (k == "scs" && (v == "0" || v == "1")) scs[ci] = v + 0
 	else if (k == "schedule" && (v == "" || schedok(v))) nsch[ci] = v
 	else if (k == "schedule_default" && (v == "on" || v == "off")) nsdef[ci] = v
+	else if (k == "until" && v ~ /^[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/) unt[ci] = v + 0
 	else if (k == "airtime_weight" && isnum(v) && v + 0 >= 1 && v + 0 <= 1000) aw[ci] = v + 0
 	else if (k == "airtime_limit" && (v == "0" || v == "1")) alim[ci] = v + 0
 	else if (k == "airtime_sta_weight" && airsta(v) && nasw[ci] < 64) {
@@ -2600,6 +2735,13 @@ cur == "n" {
 		if ((ci, v) in blkseen) nerrf(ci, "network " net[ci] ": block " v " listed twice")
 		else { blkseen[ci, v] = 1; blk[ci, ++nblk[ci]] = v }
 	}
+	# [clients] only these devices (accept_mac_file); alon: asked for, even by a value that cannot be read
+	else if (k == "allow") {
+		alon[ci] = 1; v = tolower(v)
+		if (!parsemac(v, tmo) || tmo[0] % 2 || nalw[ci] >= 64) nerrf(ci, "network " net[ci] ": allow=" v " refused")
+		else if ((ci, v) in alwseen) nerrf(ci, "network " net[ci] ": allow " v " listed twice")
+		else { alwseen[ci, v] = 1; alw[ci, ++nalw[ci]] = v }
+	}
 	else if (k == "rate_down" && rateok(v)) rdn[ci] = v + 0
 	else if (k == "rate_up" && rateok(v)) rup[ci] = v + 0
 	else if (k == "rate_sta" && ratesta(v) && nrs[ci] < 64) {
@@ -2611,7 +2753,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|until|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	# an extra of a later system that restricts nothing (header -S): the extra is lost, not the network
 	else if (k ~ /^opt_[a-z0-9_]+$/) warn("network " net[ci] ": " k " ignored: this system does not know it")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
@@ -2660,6 +2802,14 @@ END {
 			# it leads into the bridge of the networks with that vlan=: closed to every client one of them blocks
 			for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan)
 				for (j = 1; j <= nblk[i]; j++) if (!((ci, blk[i, j]) in blkseen)) { blkseen[ci, blk[i, j]] = 1; blk[ci, ++nblk[ci]] = blk[i, j] }
+			# and, when every one of them is for listed devices only, to everybody else
+			m = 0
+			for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan) { if (i in alon) { if (!m) m = 1 } else m = 2 }
+			if (m == 1) {
+				alon[ci] = 1
+				for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan)
+					for (j = 1; j <= nalw[i]; j++) if (!((ci, alw[i, j]) in alwseen)) { alwseen[ci, alw[i, j]] = 1; alw[ci, ++nalw[ci]] = alw[i, j] }
+			}
 			warn("station " stprim ": repeater=ap: the AP \"" ssid[ci] "\" on radio " stab " (network " APID "), the uplink channel, bridged with the station (vlan " stvlan ")")
 		}
 	} else if (nsta && !stap && (stapssid != "" || stapsec != "" || stappass != ""))
@@ -2829,8 +2979,11 @@ END {
 		# several SSIDs on one VLAN share the bridge of its network (header:
 		# shared_vlan): no refusal; the bridge is chosen below, once the
 		# skipped SSIDs are known
+		if (pmf[i] && s != "psk2" && s != "wpa2-eap") { if (!ispmf(s)) warn(tag ": opt_pmf=1 ignored: security " s " has no keys to protect management frames with"); pmf[i] = 0 }
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (kick[i] && !steer[i]) { warn(tag ": opt_kick_weak=1 ignored: it needs steer=1"); kick[i] = 0 }
+		if (kick[i] && (i in alon)) { warn(tag ": opt_kick_weak=1 ignored: not on a network for listed devices only (allow=)"); kick[i] = 0 }
+		if ((i in alon) && (wps[i] || dpp[i])) warn(tag ": allow=: a device that joins by WPS or a QR code must be on the list too")
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		# 802.11r (header ft=): FT-PSK and FT-SAE. FT-SAE-EXT-KEY: the firmware has no such answer
 		# (16-byte KCK and KEK only); FT-EAP: never tried
@@ -2896,7 +3049,7 @@ END {
 	# slot, no net/routed/repeated line; no schedule)
 	for (i = 1; i <= nnet; i++) if (i in bad) {
 		for (bi = 1; bi <= nbands; bi++) delete hasb[i, BANDS[bi]]
-		nsch[i] = ""
+		nsch[i] = ""; delete unt[i]
 	}
 	# the bridge of each SSID (header -L): a routed or repeated SSID its own
 	# brwifiID; a vlan= SSID the bridge of its network (the -L object of its VLAN), else
@@ -2987,14 +3140,6 @@ END {
 		warn("network " net[i] ": ft=1 ignored: 802.11r waits for a Wi-Fi driver that arms the firmware FBT engine (open-wifi bca_ft.c); FT-PSK is not written")
 		ft[i] = 0
 	}
-	# [802.11r] the MLO build of the module takes no 802.11r client (header ft=). It is loaded for any
-	# mld_ap=1 line, a skipped network's too (ko_mlo_wanted() of the service reads the list, not the plan)
-	fm = 0
-	if (!(ftmlo + 0)) for (i = 1; i <= nnet; i++) if (mld[i]) { fm = i; break }
-	if (fm) for (i = 1; i <= nnet; i++) if (ft[i] && !(i in bad)) {
-		warn("network " net[i] ": ft=1 ignored: network " net[fm] " is a multi-link network (mld_ap=1), and beside one no client can join by 802.11r (fast roaming); the network runs without it")
-		ft[i] = 0
-	}
 	for (i = 1; i <= nnet; i++) if (ft[i] && !(i in bad)) {
 		if (ocv[i]) warn("network " net[i] ": ft=1 with ocv=1: a client that uses OCV logs in again in full when it roams (the firmware writes no operating channel into its FT answer)")
 	}
@@ -3012,6 +3157,7 @@ END {
 		for (bi = 1; bi <= nbands; bi++) if (BANDS[bi] != "6g" && ((i, BANDS[bi]) in hasb)) hasb[ci, BANDS[bi]] = 1
 		vlan[ci] = vlan[i]; rtd[ci] = rtd[i]; rep[ci] = rep[i]; nbr[ci] = nbr[i]; iso[ci] = iso[i]; maxc[ci] = maxc[i]
 		nsch[ci] = nsch[i]; if (i in nsdef) nsdef[ci] = nsdef[i]
+		if (i in unt) unt[ci] = unt[i]
 		wds[ci] = wds[i]; kv[ci] = kv[i]; steer[ci] = steer[i]; mcu[ci] = mcu[i]; parp[ci] = parp[i]; namc[ci] = namc[i]
 		dtim[ci] = dtim[i]; ocv[ci] = ocv[i]; tdis[ci] = tdis[i]; bprot[ci] = bprot[i]
 		if (i in qmap) qmap[ci] = qmap[i]
@@ -3039,7 +3185,10 @@ END {
 					err(tag ": the WPA2/WPA3 passphrase must be 8-63 printable ASCII characters")
 				else if (index(stpass, "\"") && index(stpass, "#"))
 					err(tag ": a WPA2/WPA3 passphrase with both a double quote and # cannot be given to wpa_supplicant (its comment rule)")
-			} else err(tag ": security must be psk2, psk2sae or sae")
+			} else if (stsec == "owe") {
+				if (stpass != "") err(tag ": security owe takes no passphrase")
+				for (sb in storder) if (sb == "6g") err(tag ": security=owe is not offered on 6 GHz (the Wi-Fi driver refuses an OWE uplink there)" (stprim == "6g" ? "" : ": 6g is a fallback= band"))
+			} else err(tag ": security must be psk2, psk2sae, sae or owe")
 			for (sb in storder) if (sb == "6g" && stsec == "psk2")
 				err(tag ": 6 GHz needs WPA3 (security=sae or psk2sae)" (stprim == "6g" ? "" : " (6g is a fallback= band)"))
 		} else if (stsec != "" || stpass != "") err(tag ": security/passphrase given without an ssid")
@@ -3130,6 +3279,11 @@ END {
 		if (!(b in rax)) rax[b] = 1
 		if ((b in rbe) && rbe[b] == 1 && rax[b] == 0) err("radio " b ": be=1 refused with ax=0 (EHT needs HE)")
 		if (!(b in rbe)) rbe[b] = (b == "2g") ? 0 : rax[b]
+		# [COLOR] a stored colour with ax=0 is dropped, never refused
+		if ((b in rcol) && rcol[b] != "off" && !rax[b]) { warn("radio " b ": bss_color=" rcol[b] " ignored with ax=0 (the BSS colour is HE): he_bss_color not written"); rcol[b] = "off" }
+		if ((b in rcol) && rcol[b] == "auto" && !(b in bmac)) warn("radio " b ": bss_color=auto: the address of the radio is unknown (-m): he_bss_color not written")
+		if (!(b in rcol)) rcol[b] = rax[b] ? colordef : "off"
+		if (rcol[b] == "auto") rcol[b] = (b in bmac) ? autocolor(bmac[b]) : "off"
 		# [TWT-SR] spatial reuse: each field only with its SR Control bit
 		# (hostapd sends a field only with its bit; the kernel refuses
 		# min > max); a stored set with ax=0 is dropped, never refused
@@ -3150,6 +3304,14 @@ END {
 		if (b in rch) {
 			if (!chans(b, rch[b])) { err("radio " b ": channel " rch[b] " is not a channel of this radio"); continue }
 		} else rch[b] = (b == "2g") ? 6 : (b == "5gl") ? 36 : (b == "5gh") ? 100 : 37
+		# channel=auto on a longer 6 GHz band: refused when the list is checked (the web UI). With -S (the
+		# service) never: after a change of country the stored list would leave the box without Wi-Fi
+		if (racs[b] && b == "6g" && T6 > 93) {
+			if (skipbad) {
+				warn("radio 6g: channel=auto was never tried on the 59 channels of this country 6 GHz band: running on channel " rch[b] " instead")
+				delete racs[b]
+			} else err("radio 6g: channel=auto refused: automatic channel selection was never tried on the 59 channels of this country 6 GHz band; give a channel")
+		}
 		# REGULATORY (header; q505): the channel itself, allowed in the
 		# country and usable on the radio (-A); its block at the width below
 		rt = (rmon[b] ? "monitor " : "") "radio " b
@@ -3164,9 +3326,8 @@ END {
 		# channel=auto (ACS): the width checks below read the default
 		# channel, whose blocks hold every width the radio offers (ACS
 		# itself only takes a channel whose block fits: hostapd acs.c
-		# chan_bw_allowed); 6 GHz is refused (no survey there: open-wifi
-		# ACS-1 H2-H4), a monitor takes the default channel
-		if (racs[b] && b == "6g") err("radio 6g: channel=auto refused: automatic channel selection needs the driver survey, which does not serve 6 GHz (open-wifi ACS-1); give a channel")
+		# chan_bw_allowed); 6 GHz only up to channel 93 (the header), a
+		# monitor takes the default channel
 		if (racs[b] && rmon[b]) {
 			if (renab[b] != "0") warn("radio " b ": channel=auto on a monitor radio: the monitor runs on channel " rch[b])
 			delete racs[b]
@@ -3241,12 +3402,14 @@ END {
 	# without a trusted time (no -T) a schedule takes its schedule_default
 	# (on unless set off): a children network may stay off until NTP answers
 	for (i = 1; i <= nnet; i++) noff[i] = (nsch[i] != "" && (havenow ? !schedon(nsch[i], tdow, tmin) : nsdef[i] == "off")) ? 1 : 0
+	# until=: over, or nobody knows (tsec 0: no trusted time)
+	for (i in unt) if (!tsec || tsec >= unt[i]) noff[i] = 1
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
 		roff[b] = (rsch[b] != "" && (havenow ? !schedon(rsch[b], tdow, tmin) : rsdef[b] == "off")) ? 1 : 0
 	}
 	sch = ""
-	for (i = 1; i <= nnet; i++) if (nsch[i] != "" && !owetp[i]) sch = sch "net " net[i] " " (noff[i] ? "off" : "on") "\n"
+	for (i = 1; i <= nnet; i++) if ((nsch[i] != "" || (i in unt)) && !owetp[i]) sch = sch "net " net[i] " " (noff[i] ? "off" : "on") "\n"
 	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (rsch[b] != "") sch = sch "radio " b " " (roff[b] ? "off" : "on") "\n" }
 	if (query) { printf "%s", sch; exit 0 }
 
@@ -3523,6 +3686,7 @@ END {
 		if (b == "2g") {
 			print "hw_mode=g" > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr; print "ieee80211n=1" > hdr
 			if (acs && !racs13[b]) print "freqlist=2412-2462" > hdr
+			if (rnob[b]) { print "supported_rates=60 90 120 180 240 360 480 540" > hdr; print "basic_rates=60 120 240" > hdr }
 			if (w == 40) print "ht_capab=[HT40" ht40(b, ch) "]" > hdr
 			# HE/EHT (header: ax=, be=); 20/40 MHz: no operation width lines
 			if (rax[b]) print "ieee80211ax=1" > hdr
@@ -3536,31 +3700,33 @@ END {
 			# and the secondary channel from it on 6 GHz); the centre indices
 			# go into the HE (and EHT) Operation elements. 320 MHz: HE runs
 			# the 160 MHz half that holds the primary, EHT the whole block
-			print "hw_mode=a" > hdr; print "op_class=" opclass6(w) > hdr; print "channel=" ch > hdr
+			# ACS: the width comes from op_class (acs.c acs_find_ideal_chan),
+			# the centre indices from acs_adjust_center_freq
+			print "hw_mode=a" > hdr; print "op_class=" opclass6(w) > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr
+			if (acs) print "acs_exclude_6ghz_non_psc=1" > hdr
 			print "ieee80211ax=1" > hdr
 			if (w > 20) {
 				print "he_oper_chwidth=" (w == 40 ? 0 : w == 80 ? 1 : 2) > hdr
-				print "he_oper_centr_freq_seg0_idx=" c6(ch, w == 320 ? 160 : w) > hdr
+				if (!acs) print "he_oper_centr_freq_seg0_idx=" c6(ch, w == 320 ? 160 : w) > hdr
 			}
 			if (w == 320) {
 				print "ieee80211be=1" > hdr; print "eht_oper_chwidth=9" > hdr
-				print "eht_oper_centr_freq_seg0_idx=" c6(ch, 320) > hdr
+				if (!acs) print "eht_oper_centr_freq_seg0_idx=" c6(ch, 320) > hdr
 			} else if (rbe[b]) {
 				# hostapd reads the centre index from the EHT lines once be=1
 				print "ieee80211be=1" > hdr
 				if (w > 20) {
 					print "eht_oper_chwidth=" (w == 40 ? 0 : w == 80 ? 1 : 2) > hdr
-					print "eht_oper_centr_freq_seg0_idx=" c6(ch, w) > hdr
+					if (!acs) print "eht_oper_centr_freq_seg0_idx=" c6(ch, w) > hdr
 				}
 			}
 			# transmit beamformer, SU and MU: stock 6 GHz txbf_bfr_cap 255
 			print "he_su_beamformer=1" > hdr; print "he_mu_beamformer=1" > hdr
 			if (w == 320 || rbe[b]) { print "eht_su_beamformer=1" > hdr; print "eht_mu_beamformer=1" > hdr }
-			# the configured primary (as on 5 GHz, below; 6 GHz is never ACS
-			# here). hostapd 2.12 runs no 20/40 scan on 6 GHz
+			# the configured primary (as on 5 GHz, below; not for ACS). hostapd 2.12 runs no 20/40 scan on 6 GHz
 			# (hostapd_check_ht_capab returns first): written for a hostapd
 			# that does, a no-op today
-			print "no_pri_sec_switch=1" > hdr
+			if (!acs) print "no_pri_sec_switch=1" > hdr
 		} else {
 			print "hw_mode=a" > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr
 			print "ieee80211n=1" > hdr; print "ieee80211ac=1" > hdr
@@ -3641,9 +3807,12 @@ END {
 		# (1027-1233: 2.4 GHz channel 13, 5 GHz channel 48, AP-ENABLED)
 		if (acs) print "acs_num_scans=2" > hdr
 		# read by gt-be98-rfscan, a comment for hostapd (header reacs=)
-		if (acs && (b in rreacs) && !rreacs[b]) print "#reacs=0" > hdr
+		# 6 GHz: always, the later moves were never tried there
+		if (acs && (b == "6g" || ((b in rreacs) && !rreacs[b]))) print "#reacs=0" > hdr
 		# TWT responder: on by hostapd default; rtwt[] holds numbers
 		if (!rtwt[b]) print "he_twt_responder=0" > hdr
+		# [COLOR] the BSS colour; without the line hostapd disables colouring
+		if (rcol[b] != "off") print "he_bss_color=" rcol[b] > hdr
 		# [TWT-SR] HE spatial reuse: hostapd beacons the element, the driver
 		# applies it to the radio (open-wifi TWT-SR); rsprc[] holds numbers
 		if (rsprc[b]) {
@@ -3693,6 +3862,12 @@ END {
 			}
 			if (mw == "" && r > 1) print "mbssid=1" > hdr
 			else if (mw != "") warn("radio " b ": mbssid=1 ignored: " mw)
+		}
+		if (b in rbint) {	# not beside an MLD link: the links of a device share their timing
+			r = 0
+			for (k = 0; k < cap; k++) if ((i = used[b, k]) != "" && mlk[i]) r = 1
+			if (r) warn("radio " b ": beacon_int=" rbint[b] " ignored: a link of a multi-link network runs on the radio")
+			else print "beacon_int=" rbint[b] > hdr
 		}
 		if (ccok && country != "") {
 			print "country_code=" country > hdr; print "ieee80211d=1" > hdr
@@ -3790,6 +3965,14 @@ END {
 				for (dj = 1; dj <= nblk[di]; dj++) print blk[di, dj] > df
 				close(df)
 				print "deny_mac_file=" df > f
+				# only these devices (allow=): hostapd asks this list first, so a blocked one is left out of it
+				if (di in alon) {
+					af = out "/allow-" ifn
+					printf "" > af
+					for (dj = 1; dj <= nalw[di]; dj++) if (!((di, alw[di, dj]) in blkseen)) print alw[di, dj] > af
+					close(af)
+					print "macaddr_acl=1" > f; print "accept_mac_file=" af > f
+				}
 			}
 			if (parp[i]) { print "proxy_arp=1" > f; print "bridge_hairpin=1" > f }
 			if (parp[i] && namc[i]) print "na_mcast_to_ucast=1" > f
@@ -3868,6 +4051,7 @@ END {
 				# firmware renders the pairwise list from these (ap_algos_from_crypto: GCMP-256 then
 				# CCMP, the order hostapd writes); sae-ext-only: GCMP-256 alone (group cipher GCMP-256)
 				print "wpa=2" > f; print "rsn_pairwise=" (s == "sae-ext" ? "CCMP GCMP-256" : (s == "sae-ext-only" || s == "wpa3-eap-192") ? "GCMP-256" : "CCMP") > f
+				if (blof[i] in gtkre) print "wpa_group_rekey=" gtkre[blof[i]] > f	# a link, an OWE half: its network's
 				if (s == "owe") {
 					print "wpa_key_mgmt=OWE" > f; print "ieee80211w=2" > f
 					# no PMKSA caching on OWE: the firmware composes the association
@@ -3876,8 +4060,10 @@ END {
 					# runs the full DH exchange instead
 					print "disable_pmksa_caching=1" > f
 				}
-				else if (s == "psk2") print "wpa_key_mgmt=WPA-PSK" (ft[i] ? " FT-PSK" : "") > f
-				else if (s == "wpa2-eap") print "wpa_key_mgmt=WPA-EAP" > f
+				else if (s == "psk2" || s == "wpa2-eap") {
+					print "wpa_key_mgmt=" (s == "psk2" ? "WPA-PSK" (ft[i] ? " FT-PSK" : "") : "WPA-EAP") > f
+					if (pmf[i]) print "ieee80211w=1" > f
+				}
 				else if (s == "wpa2-wpa3-eap") { print "wpa_key_mgmt=WPA-EAP WPA-EAP-SHA256" > f; print "ieee80211w=1" > f }
 				else if (s == "wpa3-eap") { print "wpa_key_mgmt=WPA-EAP-SHA256" > f; print "ieee80211w=2" > f }
 				# [MLO-SEC Enterprise] WPA3-Enterprise 192-bit (802.11-2024 12.7.1.6.4 Suite B 192):
@@ -4063,6 +4249,11 @@ END {
 				print "\tieee80211w=1" > f; print "\tsae_pwe=2" > f
 				print "\tpsk=\"" stpass "\"" > f
 				print "\tsae_password=" hexs(stpass) > f
+			} else if (stsec == "owe") {
+				# Enhanced Open: owe_only never joins an open BSS (an uplink that is asked encrypted
+				# stays encrypted), but still reads the name of its hidden OWE half from it
+				print "\tkey_mgmt=OWE" > f; print "\tproto=RSN" > f; print "\tpairwise=CCMP" > f
+				print "\tieee80211w=2" > f; print "\towe_only=1" > f
 			} else {
 				# SAE: H2E or hunting-and-pecking, PMF required (the box-verified set)
 				print "\tkey_mgmt=SAE" (stft ? " FT-SAE" : "") > f; print "\tieee80211w=2" > f; print "\tsae_pwe=2" > f

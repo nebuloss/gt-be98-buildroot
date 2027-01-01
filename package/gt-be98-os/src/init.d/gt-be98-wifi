@@ -1686,9 +1686,9 @@ gen_networks() {
 	# the first run had not seen. gt-be98-wifi-sched catches up within a minute
 	if [ "${1:-}" != again ]; then
 		GEN_NOW=
-		if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
-			GEN_NOW=$("$WIFI_SCHED" now 2>/dev/null) ||
-				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
+		if grep -q '^[[:space:]]*\(schedule\|until\)=[^[:space:]]' "$n"; then
+			GEN_NOW=$("$WIFI_SCHED" now epoch 2>/dev/null) ||
+				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off), a network that ends by itself (until=) is off"
 		fi
 	fi
 	now=${GEN_NOW:-}
@@ -2679,6 +2679,36 @@ deny_apply() {
 	return 0
 }
 
+# [clients] "only these devices" (allow= of the list): $STATE/gen/allow-<ifname> is the whole accept list of the
+# BSS (nobody else writes hostapd's), so hostapd is brought to it: what is missing first, then what is too much
+# (hostapd disconnects that device). The mode itself (macaddr_acl=1) is in the BSS config.
+allow_apply() {
+	local ctrl="${HOSTAPD_CTRL:-$RUNDIR/hostapd}" live= f i s k m shown n bad
+	for f in "$STATE"/gen/allow-*; do
+		[ -f "$f" ] || continue
+		i=${f##*/allow-}
+		[ -n "$live" ] || live=$(hap_live)
+		in_list "$live" "$i" || continue
+		k=
+		for s in "$ctrl/${i}_link"*; do [ -e "$s" ] && k="$k ${s##*/}"; done
+		n=0 bad=0
+		for s in ${k:-$i}; do
+			shown=" $(hap_bss "$s" raw ACCEPT_ACL SHOW < /dev/null | awk '{ print tolower($1) }' | tr '\n' ' ') "
+			for m in $(cat "$f"); do
+				in_list "$shown" "$m" && continue
+				if [ "$(hap_bss "$s" raw ACCEPT_ACL ADD_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+			done
+			for m in $shown; do
+				grep -qxF "$m" "$f" && continue
+				if [ "$(hap_bss "$s" raw ACCEPT_ACL DEL_MAC "$m" < /dev/null | tail -n1)" = OK ]; then n=$((n + 1)); else bad=$((bad + 1)); fi
+			done
+		done
+		[ "$n" = 0 ] || slog "clients: BSS $i allowed-device list updated live ($n change(s))"
+		[ "$bad" = 0 ] || ewarn "BSS $i: hostapd refused $bad change(s) of the allowed-device list"
+	done
+	return 0
+}
+
 # deny_push SOCKET WANTED PUSHED: bring one deny list from PUSHED to WANTED; counts in n and bad
 deny_push() {
 	local m shown
@@ -3141,6 +3171,7 @@ start() {
 	missing_record
 	park_apply
 	deny_apply
+	allow_apply
 	dpp_apply
 	if [ "${APPLY_HARD:-0}" = 1 ]; then
 		# a failed start: OpenRC marks the service stopped and will never
@@ -3230,6 +3261,7 @@ reload() {
 	missing_record
 	park_apply
 	deny_apply
+	allow_apply
 	dpp_apply
 	sched_start
 	reprobe_start

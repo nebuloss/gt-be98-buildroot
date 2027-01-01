@@ -71,9 +71,9 @@ if [ "${1:-}" = status ]; then
 fi
 # [clients] a BSS's deny list (raw DENY_ACL ADD_MAC|DEL_MAC|SHOW):
 # $FAKE/denyl-<ifname>, logged "<ifname> DENY_ACL ..." (not SHOW)
-if [ -n "$raw" ] && [ "${1:-}" = DENY_ACL ]; then
+if [ -n "$raw" ] && { [ "${1:-}" = DENY_ACL ] || [ "${1:-}" = ACCEPT_ACL ]; }; then
 	tr ' ' '\n' < "$S" | grep -qx "${ifn%_link*}" || { echo FAIL; exit 0; }
-	dl=$FAKE/denyl-$ifn; touch "$dl"
+	dl=$FAKE/denyl-$ifn; [ "$1" = DENY_ACL ] || dl=$FAKE/allowl-$ifn; touch "$dl"	# the accept list beside it
 	[ "$2" != SHOW ] && [ -f "$FAKE/denyfail" ] && { echo FAIL; exit 0; }
 	case "$2" in
 	SHOW) echo "$ifn" >> "$FAKE/denyshow"; sed 's/$/ VLAN_ID=0/' "$dl" ;;
@@ -452,6 +452,11 @@ check "schedule, clock not synchronised: every network runs, warned" "0 - net 2 
 	"$rc -$cmds $(cat "$G/sched") $(grep -q 'schedules are not applied' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply
 
+# a network that ends by itself (until=), no schedule= in the list: the seconds reach the generator
+{ net 1 always sae password1 2g 1; net 2 guest sae password2 2g 2; echo until=1767312000; } > "$T/nets"
+echo '4 12:00 1767311999' > "$T/now"; apply; check "until: before the end: both BSSes" "0 net 2 on bcawl3 bcawl3-1" "$rc $(cat "$G/sched") $(awk '$1 == "bss" { print $3 }' "$G/plan" | tr '\n' ' ' | sed 's/ $//')"
+echo '4 12:01 1767312000' > "$T/now"; apply; check "until: the end: its BSS removed alone" "0 REMOVE bcawl3-1 net 2 off" "$rc $cmds $(cat "$G/sched")"
+rm -f "$T/now"; : > "$T/out"; apply; check "until: clock not synchronised: off, and said" "0 - net 2 off yes" "$rc -$cmds $(cat "$G/sched") $(grep -q 'ends by itself (until=) is off' "$T/out" && echo yes || echo no)"
 # 15b. [wifisched] the radio's FIRST BSS scheduled off while another runs:
 # PARKED (its stations deauthenticated, STOP_AP), never removed (a REMOVE of
 # a first BSS is the whole radio); on again: UPDATE_BEACON + REKEY_GTK
@@ -517,7 +522,28 @@ dn; check "block: ... and pushed at the next apply" 1 "$(echo "$dcmds" | tr '|' 
 check "block: a BSS that came back with an older list gets the block again" "bcawl3 DENY_ACL ADD_MAC $B1|" "$dcmds"
 : > "$T/nets"; apply; dn; rm -f "$T"/denyl-*
 check "block: no plan BSS: the records go" "" "$(ls "$T/run/gt-be98-wifi/deny" 2>/dev/null)"
-# 15c2. extra passwords (extra_password=): the files named under gen, a changed one restarts its BSS alone, a
+# 15c2. [clients] "only these devices" (allow=): the accept list the same way; hostapd's is exactly the list
+an() { : > "$T/cmds"; ( allow_apply ) >> "$T/out" 2>&1; acmds=$(cat "$T/cmds" | tr '\n' '|'); }
+rm -f "$T/slots" "$T"/allowl-* "$T/denyshow"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'allow=%s\n' $B1; net 2 b sae password2 2g 2; } > "$T/nets"; apply
+check "allow: started; accept_mac_file names gen (not gen.new), the mode beside it; network 2 has neither" "0 $G/allow-bcawl3 $B1 1 0" \
+	"$rc $(sed -n 's/^accept_mac_file=//p' "$G/hostapd-bcawl3.conf" | head -n1) $(cat "$G/allow-bcawl3") $(grep -c '^macaddr_acl=1$' "$G/hostapd-bcawl3.conf") $(grep -c '^macaddr_acl\|^accept_mac' "$G/bss-bcawl3-1.conf")"
+an; check "allow: pushed on network 1's BSSes only" "bcawl0 ACCEPT_ACL ADD_MAC $B1|bcawl3 ACCEPT_ACL ADD_MAC $B1|" "$(echo "$acmds" | tr '|' '\n' | LC_ALL=C sort | grep . | tr '\n' '|')"
+an; check "allow: again: nothing to push" "" "$acmds"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'allow=%s\n' $B2; net 2 b sae password2 2g 2; } > "$T/nets"; apply; c0=$cmds
+echo $SH9 >> "$T/allowl-bcawl3"; an
+check "allow: another list: no BSS removed or added; the new one first, then whoever is not on it goes" \
+	"- bcawl3 ACCEPT_ACL ADD_MAC $B2|bcawl3 ACCEPT_ACL DEL_MAC $B1|bcawl3 ACCEPT_ACL DEL_MAC $SH9|$B2" "-$c0 $(echo "$acmds" | tr '|' '\n' | grep '^bcawl3' | tr '\n' '|')$(cat "$T/allowl-bcawl3")"
+: > "$T/allowl-bcawl3"; touch "$T/denyfail"; : > "$T/out"; an; rm -f "$T/denyfail"
+check "allow: refused by hostapd: said" 1 "$(grep -c 'BSS bcawl3: hostapd refused 1 change(s) of the allowed-device list' "$T/out")"
+an; check "allow: ... and pushed at the next apply" "bcawl3 ACCEPT_ACL ADD_MAC $B2|" "$acmds"
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b sae password2 2g 2; } > "$T/nets"; apply; rm -f "$T/denyshow"; an
+check "allow: the last one gone: the BSS is made again without the mode; no list, no command, no question" "yes 0  no" \
+	"$(echo "$cmds" | grep -q 'ADD bss_config=' && echo yes || echo no) $(grep -c '^macaddr_acl' "$G/hostapd-bcawl3.conf") $acmds $([ -e "$T/denyshow" ] && echo yes || echo no)"
+check "allow: every apply pushes it, beside the blocked ones" "2 2" "$(grep -c '^	deny_apply$' "$here/../src/init.d/gt-be98-wifi") $(grep -A1 '^	deny_apply$' "$here/../src/init.d/gt-be98-wifi" | grep -c '^	allow_apply$')"
+: > "$T/nets"; apply; rm -f "$T"/allowl-*
+
+# 15c3. extra passwords (extra_password=): the files named under gen, a changed one restarts its BSS alone, a
 # bridge that is not there is refused before hostapd makes its own, the last good settings have their own copy
 export GT_BE98_VSTA=1; printf 'network=2 name=kids vlan=20\n' > "$T/objs"
 pn() { net 2 b sae password2 2g 2; net 1 a psk2 password1 2g 1; echo "extra_password=20|kid|$1"; }
@@ -1395,6 +1421,9 @@ check "MLO block: no BSS changed; pushed on both links, on the two plain BSSes a
 mlo_nets > "$T/nets"; apply; dn
 check "MLO unblock: taken off both links" 2 "$(echo "$dcmds" | tr '|' '\n' | grep -c "^mld0_link[01] DENY_ACL DEL_MAC $B1$")"
 rm -f "$T"/denyl-* "$T/run/hostapd/mld0_link0" "$T/run/hostapd/mld0_link1"
+{ mlo_nets; echo allow=$B1; } > "$T/nets"; apply; mkdir -p "$T/run/hostapd"; : > "$T/run/hostapd/mld0_link0"; : > "$T/run/hostapd/mld0_link1"; an
+check "MLO allow: on both links, the two plain BSSes and the two placeholders" "bcawl0 bcawl1 bcawl2 bcawl3 mld0_link0 mld0_link1 " "$(echo "$acmds" | tr '|' '\n' | sed -n "s/ ACCEPT_ACL ADD_MAC $B1\$//p" | LC_ALL=C sort | tr '\n' ' ')"
+hap_down_all; rm -f "$T"/allowl-* "$T/run/hostapd/mld0_link0" "$T/run/hostapd/mld0_link1"; mlo_nets > "$T/nets"; apply
 # a link radio's change (6 GHz channel): the whole hostapd, the old one awaited, mld0 made again, the MAP first
 : > "$T/daemon"; : > "$T/iwlog"; mlo_nets 53 > "$T/nets"; apply
 check "MLO 6 GHz change: rc" 0 $rc

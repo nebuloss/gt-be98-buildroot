@@ -1,0 +1,78 @@
+From: gt-be98-buildroot <noreply@example.invalid>
+Subject: [PATCH] ACL: an accept list is enforced by hostapd too, and names a multi-link device by its MLD address
+
+Two gaps of macaddr_acl=1 (allow= of a network):
+1. hostapd_notif_assoc() leaves the ACL to a driver that offloads it. The driver gets the list after the BSS
+   has started to beacon, so a device that is not on the list could get in before. With an accept list hostapd
+   now checks every association itself as well (deny mode is unchanged: the steer daemon's holds are the driver's).
+2. On an AP MLD hostapd compares the address of each link of the device too. Those are on no list, so a listed
+   multi-link device was refused at the login. Such an address is now refused by the deny list only.
+Test: package/gt-be98-os/test/build-hostapd-acl-allow-test.sh --selftest.
+
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -512,6 +512,11 @@
+ 	if (hapd->conf->mld_ap)
+ 		driver_acl = false;
+ #endif /* CONFIG_IEEE80211BE */
++	/* gt-be98 0034: an accept list is checked here as well: the driver has it
++	 * only some time after the BSS started to beacon, and who got in before is
++	 * refused now. Nobody but hostapd gives the driver a list. */
++	if (hapd->conf->macaddr_acl == DENY_UNLESS_ACCEPTED)
++		driver_acl = false;
+ 	if (!driver_acl &&
+ 	    hostapd_check_acl(hapd, addr, NULL) != HOSTAPD_ACL_ACCEPT) {
+ 		wpa_printf(MSG_INFO, "STA " MACSTR " not allowed to connect",
+@@ -547,6 +552,7 @@
+ 				goto fail;
+ 			}
+ 			if (bss &&
++			    !hostapd_acl_link_accepted(bss, info->peer_addr) &&
+ 			    hostapd_check_acl(bss, info->peer_addr, NULL) !=
+ 			    HOSTAPD_ACL_ACCEPT) {
+ 				wpa_printf(MSG_INFO, "link addr " MACSTR
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -4502,7 +4502,7 @@
+ 		return;
+ 
+ #ifdef CONFIG_IEEE80211BE
+-	if (mld_sta) {
++	if (mld_sta && !hostapd_acl_link_accepted(hapd, mgmt->sa)) {
+ 		res = ieee802_11_allowed_address(hapd, mgmt->sa,
+ 						 (const u8 *) mgmt, len,
+ 						 &rad_info);
+--- a/src/ap/ieee802_11_auth.c
++++ b/src/ap/ieee802_11_auth.c
+@@ -228,6 +228,21 @@
+ }
+ 
+ 
++/*
++ * gt-be98 0034: an accept list names devices, by the address they show: for a
++ * non-AP MLD its MLD address. The addresses of its links are on no list (the
++ * user never sees them, and they may be random), so with macaddr_acl=1 a link
++ * of a device whose MLD address was accepted is refused by the deny list only.
++ */
++bool hostapd_acl_link_accepted(struct hostapd_data *hapd, const u8 *link_addr)
++{
++	return hapd->conf->macaddr_acl == DENY_UNLESS_ACCEPTED &&
++		!hostapd_maclist_found(hapd->conf->deny_mac,
++				       hapd->conf->num_deny_mac, link_addr,
++				       NULL);
++}
++
++
+ /**
+  * hostapd_allowed_address - Check whether a specified STA can be authenticated
+  * @hapd: hostapd BSS data
+--- a/src/ap/ieee802_11_auth.h
++++ b/src/ap/ieee802_11_auth.h
+@@ -27,6 +27,7 @@
+ 
+ int hostapd_check_acl(struct hostapd_data *hapd, const u8 *addr,
+ 		      struct vlan_description *vlan_id);
++bool hostapd_acl_link_accepted(struct hostapd_data *hapd, const u8 *link_addr);
+ int hostapd_allowed_address(struct hostapd_data *hapd, const u8 *addr,
+ 			    const u8 *msg, size_t len, struct radius_sta *out,
+ 			    int is_probe_req);
