@@ -1299,7 +1299,7 @@ check "the stop lets go of every VLAN bridge (net_prune of nothing)" "yes" "$(gr
 # THE MESH (buildroot docs/MESH-BACKHAUL-DESIGN.md): a leaf (station trunk=1)
 # bridges its networks on bhs, a root (backhaul=) runs the hostapd_cli hook
 printf '#!/bin/sh\necho "$*" >> "%s/l2mesh"\n[ "$1" = trunks ] && [ -f "%s/l2bhs" ] && echo "bhs bcawl0 up -"\nexit 0\n' "$T" "$T" > "$T/bin/fake-l2m"
-printf '#!/bin/sh\necho "$*" >> "%s/meshlog"\n' "$T" > "$T/bin/fake-mesh"
+printf '#!/bin/sh\necho "$*" >> "%s/meshlog"\n[ "$1" = sync ] && [ -f "%s/syncbad" ] && { cat "%s/syncbad" >&2; exit 1; }\nexit 0\n' "$T" "$T" "$T" > "$T/bin/fake-mesh"
 chmod +x "$T/bin/fake-l2m" "$T/bin/fake-mesh"
 WIFI_L2="$T/bin/fake-l2m" WIFI_MESH="$T/bin/fake-mesh"
 for p in 0:a4 1:a8 2:ac 3:a0; do	# the radios as at the start (earlier sections removed some)
@@ -1336,6 +1336,8 @@ check "root: the backhaul BSS's accept_mac_file names gen/ (not gen.new/), the f
 	"$(grep -h '^accept_mac_file=' "$G"/bss-bcawl0-1.conf) $(cat "$G/accept-bcawl0-1")"
 rm -f "$T/l2bhs"; : > "$T/meshlog"; apply
 check "root unchanged: the hook kept (not started again), synced" "0|sync" "$(grep -c '^action' "$T/meshlog")|$(tr '\n' '|' < "$T/meshlog" | sed 's/|$//')"
+echo "gt-be98-mesh: sync: bcawl0-1.sta0: its peer is unread: no trunk" > "$T/syncbad"; apply; rm -f "$T/syncbad"
+check "root, a leaf's link not made: rc 1 and the reason said" "1 yes" "$rc $(grep -q '^  E mesh: .*bcawl0-1.sta0: its peer is unread' "$T/out" && echo yes || echo no)"
 # hostapd died in this start: the hook never attaches. The start ends all the same (rc 1), leaves no hostapd_cli behind, and the next one attaches it
 kill "$(cat "$T/run/gt-be98-mesh-bcawl0-1.pid")"; rm -f "$T/run/gt-be98-mesh-bcawl0-1.pid"; : > "$T/noattach"; t0=$(date +%s); export GT_BE98_MESH_WAIT=1; apply; unset GT_BE98_MESH_WAIT
 check "root, no hostapd to attach to: rc 1 in under 8 s, the waiting hostapd_cli ended" "1 yes yes" \

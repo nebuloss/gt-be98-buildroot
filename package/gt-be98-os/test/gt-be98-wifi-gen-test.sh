@@ -1318,6 +1318,11 @@ modes() { (cd "$T/o" && ls -l psk-* vlan-* 2>/dev/null | cut -c1-10 | sort -u | 
 { net 1 a psk2 password1 "2g 5gl" 5; xp '20|the kids|  kid pass|word ' '30|work|password3' '5|cleaner|password4' '20|kids 2|vlanid=30 x'; net 2 b sae password2 "2g 6g" 5; } > "$T/pw1"
 check "-F: extra_password as the driver can, 8 per network" "feature extra_password 1 feature extra_password_max 8 |feature extra_password 0 feature extra_password_max 8 " \
 	"$(GT_BE98_VSTA=1 $SH "$G" -F | grep '^feature extra_pass' | tr '\n' ' ')|$(GT_BE98_VSTA=0 $SH "$G" -F | grep '^feature extra_pass' | tr '\n' ' ')"
+# what -F says on a router: from the wiphy, with the radios' usual names (GT_BE98_VSTA unset; 24i always said 0)
+mkdir -p "$T/apv/net/bcawl3/phy80211" "$T/apv/bin"; echo phy7 > "$T/apv/net/bcawl3/phy80211/name"
+printf '#!/bin/sh\n[ "$*" = "phy phy7 info" ] && printf "\\t\\t * AP\\n\\t\\t * %%s\\n" "$APV"\n' > "$T/apv/bin/iw"; chmod +x "$T/apv/bin/iw"
+apv() { APV=$1 GT_BE98_SYSNET="$T/apv/net" PATH="$T/apv/bin:$PATH" $SH "$G" -F | sed -n 's/^feature extra_password //p'; }
+check "-F: extra_password read from the radio: AP/VLAN offered, not offered" "1 0" "$(apv AP/VLAN) $(apv monitor)"
 pw "$T/pw0"; cat "$T"/o/sec-* > "$T/pw0.sec"; cp "$T/o/plan" "$T/pw0.plan"
 check "extra_password: none: no file, no line" "0  0" "$r $(ls "$T/o" | grep -E '^(psk|vlan)-') $(cat "$T/o/plan" "$T"/o/sec-* | grep -cE 'pwnet|wpa_psk_file|vlan_file')"
 pw "$T/pw1"; check "extra_password: four taken, no warning" "0 0" "$r $(grep -c . "$T/err")"

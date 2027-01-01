@@ -2574,7 +2574,7 @@ mesh_hooks_stop() {
 # after an apply: the root's action daemon on its backhaul BSS (started when
 # not running), the links synced; a former leaf's uplink trunk forgotten
 mesh_apply() {
-	local i rc=0
+	local i m rc=0
 	[ -x "$WIFI_MESH" ] || return 0
 	i=$(awk '$1 == "backhaul" { print $4; exit }' "$STATE/gen/plan" 2>/dev/null)
 	mesh_hooks_stop "$i"
@@ -2588,7 +2588,8 @@ mesh_apply() {
 			rc=1
 		fi
 	fi
-	"$WIFI_MESH" sync > /dev/null 2>&1 || rc=1
+	# what it says goes with the failure: without it a reload returned 1, and the page said "not applied", with no reason (24i)
+	m=$("$WIFI_MESH" sync 2>&1) || { eerror "mesh: the links to the leaves: $(echo "${m:-gt-be98-mesh sync failed}" | tr '\n' ' ')"; rc=1; }
 	# the leaf's management address on its management VLAN (plan bhmgmt)
 	i=$(awk '$1 == "bhmgmt" { print $3; exit }' "$STATE/gen/plan" 2>/dev/null)
 	if [ -n "$i" ]; then

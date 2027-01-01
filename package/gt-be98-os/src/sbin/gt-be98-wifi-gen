@@ -1650,7 +1650,10 @@ zwhome_cap() {
 # hostapd ends, with every radio (qnf1, 12-31). (GT_BE98_VSTA: the offline test harness only)
 vsta_cap() {
 	case "${GT_BE98_VSTA:-}" in 0|1) echo "$GT_BE98_VSTA"; return ;; esac
-	for x in ${DEVS:-"2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2"}; do
+	# no quotes in the default: quoted, the list is ONE word, no radio is found and -F (which comes before
+	# DEVS is set) said 0 on every router (24i)
+	# shellcheck disable=SC2086 # a list
+	for x in ${DEVS:-2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2}; do
 		phy=$(cat "$SYSNET/${x#*=}/phy80211/name" 2>/dev/null) || continue
 		if iw phy "$phy" info 2>/dev/null | grep -q '^[[:space:]]*\* AP/VLAN$'; then echo 1; else echo 0; fi
 		return
