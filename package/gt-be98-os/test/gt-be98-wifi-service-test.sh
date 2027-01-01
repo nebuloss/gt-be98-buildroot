@@ -1338,6 +1338,8 @@ rm -f "$T/l2bhs"; : > "$T/meshlog"; apply
 check "root unchanged: the hook kept (not started again), synced" "0|sync" "$(grep -c '^action' "$T/meshlog")|$(tr '\n' '|' < "$T/meshlog" | sed 's/|$//')"
 echo "gt-be98-mesh: sync: bcawl0-1.sta0: its peer is unread: no trunk" > "$T/syncbad"; apply; rm -f "$T/syncbad"
 check "root, a leaf's link not made: rc 1 and the reason said" "1 yes" "$rc $(grep -q '^  E mesh: .*bcawl0-1.sta0: its peer is unread' "$T/out" && echo yes || echo no)"
+echo bad > "$T/syncbad"
+check "... and apply names the step" "1 mesh" "$( ( apply_hostapd > /dev/null 2>&1; echo "$? $APPLY_BAD" ) )"; rm -f "$T/syncbad"
 # hostapd died in this start: the hook never attaches. The start ends all the same (rc 1), leaves no hostapd_cli behind, and the next one attaches it
 kill "$(cat "$T/run/gt-be98-mesh-bcawl0-1.pid")"; rm -f "$T/run/gt-be98-mesh-bcawl0-1.pid"; : > "$T/noattach"; t0=$(date +%s); export GT_BE98_MESH_WAIT=1; apply; unset GT_BE98_MESH_WAIT
 check "root, no hostapd to attach to: rc 1 in under 8 s, the waiting hostapd_cli ended" "1 yes yes" \
