@@ -142,14 +142,12 @@ plan 6g; six > "$T/channels"; conf "$AUTO"; nb 6215 20 0 -60
 new "$W160"; go 30; go 30; go 30; go 30; go 30; go 30; go 30
 check "P8a every piece of our channel but the primary, one a tick, 40 TU, over and over" \
 	"6115 duration 40|6155 duration 40|6175 duration 40|6195 duration 40|6215 duration 40|6235 duration 40|6255 duration 40|6115 duration 40" "$(scans)"
-new "$W160"; : > "$T/scans"; for i in 1 2 3 4 5 6 7 8 9 10; do own 15; done
-check "P8b our own frames fill 15 % of the air: stays, ten ticks" "" "$(scans)"
-own 15; check "P8c ... then one step" "6155 duration 40" "$(scans)"
-own 15; check "P8d ... and stays again" "6155 duration 40" "$(scans)"
-own 14; check "P8e 14 %: no traffic" "6155 duration 40|6175 duration 40" "$(scans)"
-new "$W160"; hot 6215 50; n8=$(wc -l < "$T/scans"); check "P8f a change was just asked for: no step in that tick" "[32] 3" "[$(asked)] $((n8))"
-conf "$AUTO" 37 0; new "$W160"; go 30; check "P8g no hole possible here: no step" "" "$(scans)"
-conf ''; new "$W160"; go 30; check "P8h puncturing off: no step" "" "$(scans)"
+new "$W160"; : > "$T/scans"; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do own 15; done
+check "P8b our own frames fill 15 % of the air: stays, however long" "" "$(scans)"
+own 14; check "P8c 14 %: no traffic" "6155 duration 40" "$(scans)"
+new "$W160"; hot 6215 50; n8=$(wc -l < "$T/scans"); check "P8d a change was just asked for: no step in that tick" "[32] 3" "[$(asked)] $((n8))"
+conf "$AUTO" 37 0; new "$W160"; go 30; check "P8e no hole possible here: no step" "" "$(scans)"
+conf ''; new "$W160"; go 30; check "P8f puncturing off: no step" "" "$(scans)"
 echo "$n checks"
 if [ $fail = 0 ]; then echo PASS; else echo FAIL; fi
 exit $fail
