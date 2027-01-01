@@ -290,7 +290,10 @@
 # kbit/s, 0 = none) are set on each BSS netdev once its BSS runs: the
 # download (to the clients) by an HTB root, class 1:1 = the network's cap
 # (10 Gbit/s when it has none), a class per rate_sta under it (flower
-# dst_mac) and the default class 1:ffff, every leaf fq_codel; the upload by
+# dst_mac) and the default class 1:ffff, every leaf fq_codel. An HTB leaf
+# sends at its own "rate" whatever its parent has left, so the leaves share
+# the cap as their rates and have their limits as "ceil": with the limit as
+# rate, a limited client came on top of the network's cap. The upload by
 # an ingress qdisc: per rate_sta a flower src_mac police that drops what
 # exceeds and lets the rest CONTINUE to the network's police (prio 2, every
 # frame). The open driver offers no frame of a netdev with an ingress hook
@@ -597,8 +600,11 @@ rate_lines() { awk -v i="$1" '($1 == "rate" || $1 == "ratesta") && $2 == i' "$ST
 # the BSS netdevs the plan limits, one per line
 rate_ifs() { awk '$1 == "rate" { print $2 }' "$STATE/gen/plan" 2>/dev/null; }
 
-# the police burst of $1 kbit/s, bytes: 50 ms of it, at least 16000
-rate_burst() { local b=$(($1 * 125 / 20)); [ "$b" -lt 16000 ] && b=16000; echo "$b"; }
+# the police burst of $1 kbit/s, bytes: 250 ms of it, at least 256 KiB. The
+# ingress hook sees TCP after GRO, in frames of up to 64 KiB, and police drops
+# every frame longer than its burst: with 50 ms (19 KB at 3 Mbit/s) TCP got a
+# quarter of the limit
+rate_burst() { local b=$(($1 * 125 / 4)); [ "$b" -lt 262144 ] && b=262144; echo "$b"; }
 
 # remove what rate_set put on $1 (absent qdiscs are not an error)
 rate_clear() {
@@ -622,19 +628,21 @@ rate_present() {
 
 # set the limits of lines file $2 on netdev $1; 1 when a tc command failed
 rate_set() {
-	local i=$1 f=$2 cap d u n=16 c t m sd su rc=0
+	local i=$1 f=$2 cap share m0 d u n=16 c t m sd su rc=0
 	read -r t _ d u < "$f"
 	if [ "$d" -gt 0 ] || awk '$1 == "ratesta" && $4 > 0 { f = 1 } END { exit !f }' "$f"; then
 		cap=$d; [ "$cap" -gt 0 ] || cap=10000000
+		share=$((cap / (1 + $(awk '$1 == "ratesta" && $4 > 0 { n++ } END { print n + 0 }' "$f"))))
+		[ "$share" -gt 0 ] || share=1
 		"$TC" qdisc replace dev "$i" root handle 1: htb default ffff || rc=1
 		"$TC" class add dev "$i" parent 1: classid 1:1 htb rate "${cap}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
-		"$TC" class add dev "$i" parent 1:1 classid 1:ffff htb rate "${cap}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
+		"$TC" class add dev "$i" parent 1:1 classid 1:ffff htb rate "${share}kbit" ceil "${cap}kbit" quantum 1514 || rc=1
 		"$TC" qdisc add dev "$i" parent 1:ffff fq_codel || rc=1
 		while read -r t _ m sd su; do
 			[ "$t" = ratesta ] && [ "$sd" -gt 0 ] || continue
 			[ "$sd" -gt "$cap" ] && sd=$cap
-			n=$((n + 1)); c=$(printf '%x' "$n")
-			"$TC" class add dev "$i" parent 1:1 classid "1:$c" htb rate "${sd}kbit" ceil "${sd}kbit" quantum 1514 || rc=1
+			n=$((n + 1)); c=$(printf '%x' "$n"); m0=$share; [ "$sd" -lt "$share" ] && m0=$sd
+			"$TC" class add dev "$i" parent 1:1 classid "1:$c" htb rate "${m0}kbit" ceil "${sd}kbit" quantum 1514 || rc=1
 			"$TC" qdisc add dev "$i" parent "1:$c" fq_codel || rc=1
 			"$TC" filter add dev "$i" parent 1: protocol all prio 1 flower dst_mac "$m" classid "1:$c" || rc=1
 		done < "$f"
