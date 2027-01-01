@@ -3304,6 +3304,14 @@ END {
 		if (b in rch) {
 			if (!chans(b, rch[b])) { err("radio " b ": channel " rch[b] " is not a channel of this radio"); continue }
 		} else rch[b] = (b == "2g") ? 6 : (b == "5gl") ? 36 : (b == "5gh") ? 100 : 37
+		# channel=auto on a longer 6 GHz band: refused when the list is checked (the web UI). With -S (the
+		# service) never: after a change of country the stored list would leave the box without Wi-Fi
+		if (racs[b] && b == "6g" && T6 > 93) {
+			if (skipbad) {
+				warn("radio 6g: channel=auto was never tried on the 59 channels of this country 6 GHz band: running on channel " rch[b] " instead")
+				delete racs[b]
+			} else err("radio 6g: channel=auto refused: automatic channel selection was never tried on the 59 channels of this country 6 GHz band; give a channel")
+		}
 		# REGULATORY (header; q505): the channel itself, allowed in the
 		# country and usable on the radio (-A); its block at the width below
 		rt = (rmon[b] ? "monitor " : "") "radio " b
@@ -3320,7 +3328,6 @@ END {
 		# itself only takes a channel whose block fits: hostapd acs.c
 		# chan_bw_allowed); 6 GHz only up to channel 93 (the header), a
 		# monitor takes the default channel
-		if (racs[b] && b == "6g" && T6 > 93) err("radio 6g: channel=auto refused: automatic channel selection was never tried on the 59 channels of this country 6 GHz band; give a channel")
 		if (racs[b] && rmon[b]) {
 			if (renab[b] != "0") warn("radio " b ": channel=auto on a monitor radio: the monitor runs on channel " rch[b])
 			delete racs[b]

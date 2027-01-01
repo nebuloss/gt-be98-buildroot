@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0
 # Mutants of the automatic channel rules of sbin/gt-be98-wifi-gen (acs_ch13=, acs_dfs=) and of beacon_int=, legacy_b=,
 # opt_group_rekey=: each takes one rule out, and that
-# part of test/gt-be98-wifi-gen-test.sh (its helpers + section 10b3c2) must go RED on every one. No device, no root;
+# part of test/gt-be98-wifi-gen-test.sh (its helpers, 6 GHz automatic, section 10b3c2) must go RED on every one. No device, no root;
 # all at once, some seconds.   sh test/gt-be98-wifi-gen-acs-mutants.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,6 +12,7 @@ mkdir -p "$T/part"
 { sed '/^# ---- no installed script may/,$d' "$here/gt-be98-wifi-gen-test.sh"
   sed -n '/^net() {/p' "$here/gt-be98-wifi-gen-test.sh"
   echo 'refuse() { gen "$2"; r=$?; check "refused: $1" 1 "$r"; }'
+  sed -n '/^# 6 GHz: the width from op_class/,/^check "channel= values refused/p' "$here/gt-be98-wifi-gen-test.sh"
   sed -n '/^# ---- 10b3c2\. what/,/^# ---- 10b3d\. 5gh/p' "$here/gt-be98-wifi-gen-test.sh"
   echo 'echo "$n checks"; exit $fail'; } > "$T/part/test.sh"
 run() { mkdir -p "$T/$1/src/sbin" "$T/$1/test"; cp "$T/part/test.sh" "$T/$1/test/t.sh"; sh "$T/$1/test/t.sh" > "$T/$1/log" 2>&1; echo $? > "$T/$1/rc"; }
@@ -42,6 +43,9 @@ mutant "legacy_b=1 takes it away" 's/rnob\[cr\] = (v == "0")/rnob[cr] = 1/;s/^		
 mutant "the key interval of the links forgotten" 's/if (blof\[i\] in gtkre) print "wpa_group_rekey=" gtkre\[blof\[i\]\]/if (i in gtkre) print "wpa_group_rekey=" gtkre[i]/'
 mutant "the key interval on every network" 's/if (blof\[i\] in gtkre) print "wpa_group_rekey=" gtkre\[blof\[i\]\]/print "wpa_group_rekey=" 3600/'
 mutant "a key interval of 59 s" 's/ v + 0 >= 60 \&\& v + 0 <= 604800/ v + 0 >= 59 \&\& v + 0 <= 604800/'
+mutant "6 GHz automatic on 59 channels: the service refuses the list" '/^		if (racs\[b\] \&\& b == "6g" \&\& T6 > 93) {$/,/^		}$/s/if (skipbad) {/if (0) {/'
+mutant "6 GHz automatic on 59 channels: the check before a save accepts it" '/^		if (racs\[b\] \&\& b == "6g" \&\& T6 > 93) {$/,/^		}$/s/if (skipbad) {/if (1) {/'
+mutant "6 GHz automatic on 59 channels: warned, but automatic" '/^		if (racs\[b\] \&\& b == "6g" \&\& T6 > 93) {$/,/^		}$/s/delete racs\[b\]/;/'
 mutant "no feature word for group_rekey" '/^	feature group_rekey 1$/d'
 mutant "no feature word" '/^	feature acs_dfs 1$/d'
 wait

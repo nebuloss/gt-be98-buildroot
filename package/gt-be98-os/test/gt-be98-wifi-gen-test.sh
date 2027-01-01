@@ -896,6 +896,11 @@ sed 's/^radio=6g/&\nreacs=1/' "$T/acs7" > "$T/acs7b"; rm -f "$T/slots"; gen "$T/
 check "6g auto with reacs=1: the pick stays all the same" "0 1" "$? $(grep -c '^#reacs=0$' "$T/o/hdr-bcawl2")"
 sed 's/^country=DE/country=US/' "$T/acs7" > "$T/acs7c"; rm -f "$T/slots"; gen "$T/acs7c" -c
 check "6g auto (US): refused (59 channels, never tried)" "1 yes" "$? $(grep -q 'radio 6g: channel=auto refused' "$T/err" && echo yes || echo no)"
+rm -f "$T/slots"; gen "$T/acs7c" -c -S; check "6g auto (US) with -S, the service: runs on channel 37, warned" "0 1 channel=37 0" \
+	"$? $(grep -c 'radio 6g: channel=auto was never tried .*: running on channel 37 instead' "$T/err") $(grep '^channel=' "$T/o/hdr-bcawl2") $(cat "$T"/o/*bcawl2* | grep -c acs_)"
+sed 's/^country=DE/country=CA/' "$T/acs7" > "$T/acs7e"; rm -f "$T/slots"; gen "$T/acs7e" -c -S -6 233; x="$? $(grep '^channel=' "$T/o/hdr-bcawl2")"; rm -f "$T/slots"; gen "$T/acs7e" -c -6 233
+check "6g auto (CA, top channel 233): with -S on channel 37, without -S refused" "0 channel=37 1" "$x $?"
+rm -f "$T/slots"; gen "$T/acs7" -c -S; check "6g auto (DE) with -S: stays automatic" "0 1" "$? $(grep -c '^channel=acs_survey' "$T/o/hdr-bcawl2")"
 { printf 'country=DE\nradio=6g\nchannel=auto\n'; printf 'station=6g\nssid=up\nsecurity=sae\npassphrase=saepassword1\n'; net 1 a sae password1 6g 1; } > "$T/acs7d"
 rm -f "$T/slots"; gen "$T/acs7d" -c
 check "6g auto on a station radio: the default channel 37 with its centre, no ACS" "0 channel=37 0 yes" \
