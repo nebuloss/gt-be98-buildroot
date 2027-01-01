@@ -2743,12 +2743,12 @@ check "MLO: 2g and 5gl carry the network as plain BSSes only" "no no" "$(grep -q
 conf_ok "MLO configs"
 gen "$T/m1" -c -M 1; check "MLO: a second run keeps both link BSSIDs (sticky)" "$L6 $L5" \
 	"$(awk '$1 == "bss" && $2 == "bcawl2" && $3 == "mld0" { print $7 }' "$T/o/plan") $(awk '$1 == "bss" && $2 == "bcawl1" && $3 == "mld0" { print $7 }' "$T/o/plan")"
-# MLO-MAP-NO-UPR (open-wifi, MLO-PROD2 21/24): no unsolicited probe responses nor FILS discovery on the 6 GHz radio while the AP MLD has
-# its link there; the 2.4/5 GHz plain BSSes keep rnr=1 (the 6 GHz BSSes stay discoverable). Without an MLO network both builds keep them
-# (a 6 GHz-only network has no RNR sibling; after a deleted MLO network the driver backstop MLO-MAP-NO-UPR r2 refuses them, q500).
+# MLO-MAP-UPR-TIMER (open-wifi): the 6 GHz radio sends discovery frames beside an AP MLD as well, from the firmware's timer; every 6 GHz
+# BSS asks for them, the MLD's link included. The 2.4/5 GHz plain BSSes keep rnr=1.
 # disc6: the 6 GHz discovery lines in the BSS files of radio bcawl2 this plan lists (no stale file of an earlier run counted)
+n6() { awk '$1 == "bss" && $2 == "bcawl2"' "$T/o/plan" | grep -vc ' bh-'; }	# the 6 GHz BSSes of the plan
 disc6() { awk '$1 == "bss" && $2 == "bcawl2" { print ($3 == "mld0" ? "bcawl2-mld0" : $3) }' "$T/o/plan" | while read -r x; do cat "$T/o/sec-$x"; done | grep -c -E '^(unsol_bcast_probe_resp_interval|fils_discovery_max_interval)='; }
-check "MLO build, MLO network, 6g 37: no unsol_bcast_probe_resp_interval / fils_discovery_max_interval on the 6 GHz radio" "0" "$(disc6)"
+check "MLO build, MLO network, 6g 37: every 6 GHz BSS asks for probe responses, the MLD link too" "$(n6) yes" "$(disc6) $(has bcawl2-mld0 unsol_bcast_probe_resp_interval=20)"
 check "MLO build, MLO network, 6g 37: rnr=1 kept on the 2.4/5 GHz plain BSSes (bcawl0, bcawl1, bcawl3)" "yes yes yes" "$(has bcawl0 rnr=1) $(has bcawl1 rnr=1) $(has bcawl3 rnr=1)"
 # a link radio that is not there (its netdev did not come at the start), off, or a monitor: no MLD, the
 # network plain on the others, the other radio's config without a trace of it; both there again: the same MLD
@@ -2779,7 +2779,7 @@ check "MLO build, NO MLO network, 6g 37: rnr=1 on the 2.4/5 GHz BSSes (bcawl0, b
 rm -f "$T/slots"; gen "$T/m1n" -c -M 0
 check "single-radio build (-M 0), 6g 37: unsol_bcast_probe_resp_interval=20 on 6 GHz (no regression)" "0 yes" "$? $(has bcawl2 unsol_bcast_probe_resp_interval=20)"
 { printf 'country=FR\nradio=6g\nchannel=1\nwidth=20\nradio=5gh\nchannel=100\nwidth=80\n'; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m1f"; rm -f "$T/slots"; gen "$T/m1f" -c -M 1
-check "MLO build, MLO network, 6g 1 (not PSC): accepted, no 6 GHz discovery line" "0 0" "$? $(disc6)"
+check "MLO build, MLO network, 6g 1 (not PSC): accepted, FILS discovery on every 6 GHz BSS" "0 $(n6) yes" "$? $(disc6) $(has bcawl2-mld0 fils_discovery_max_interval=20)"
 sed 's/^mld_ap=1$/mld_ap=0/' "$T/m1f" > "$T/m1fn"; rm -f "$T/slots"; gen "$T/m1fn" -c -M 1
 check "MLO build, NO MLO network, 6g 1: accepted, fils_discovery_max_interval=20 on 6 GHz" "0 yes" "$? $(has bcawl2 fils_discovery_max_interval=20)"
 rm -f "$T/slots"; gen "$T/m1fn" -c -M 0
