@@ -40,7 +40,7 @@ has() { grep -qx "$2" "$T/o/sec-$1" && echo yes || echo no; }
 mfpl() { for x in "$@"; do awk '/^sae_require_mfp/ { n++; if ($0 != "sae_require_mfp=1") bad = bad $0 } END { printf "%s ", bad != "" ? bad : n ? n : "-" }' "$T/o/sec-$x"; done | sed 's/ $//'; }
 # cpconf SRC DST: a generated config kept beyond the next run, its deny file
 # (deny_mac_file=, lane clients; the next run removes OUTDIR/deny-*) with it
-cpconf() { : > "$2.deny"; sed "s#^deny_mac_file=.*#deny_mac_file=$2.deny#" "$1" > "$2"; }
+cpconf() { : > "$2.deny"; : > "$2.allow"; sed "s#^deny_mac_file=.*#deny_mac_file=$2.deny#;s#^accept_mac_file=.*/allow-.*#accept_mac_file=$2.allow#" "$1" > "$2"; }
 conf_ok() {	# every generated config parses with hostapd (when available)
 	[ -n "$CONFCHECK" ] || { echo "skip $1 (no hostapd-confcheck)"; return 0; }
 	if "$CONFCHECK" "$T"/o/hostapd-*.conf "$T"/o/bss-*.conf > "$T/cc" 2>&1; then
@@ -613,6 +613,49 @@ printf 'network=5 name=x vlan=5\n' > "$T/objs5"
 { printf 'country=DE\nstation=5gl\nssid=up\nsecurity=sae\npassphrase=saepassword1\nrepeater=ap\nvlan=5\n'; net 1 a sae password1 2g 1; echo block=02:00:5e:00:53:01; net 2 b sae password2 2g 5; echo block=02:00:5e:00:53:02; } > "$T/b6"
 rm -f "$T/slots"; gen "$T/b6" -c -L "$T/objs5"; check "block: the repeater's own AP has the list of the network it leads into, not another's" "0 02:00:5e:00:53:02" \
 	"$? $(cat $(grep -l '^ssid=up$' "$T"/o/sec-bcawl0* | sed 's,/sec-,/deny-,'))"
+# only these devices (allow=): hostapd's accept list on every BSS block= covers; nothing of it without the key
+al() { tr '\n' '|' < "$T/o/allow-$1" | sed 's/|$//'; }
+{ net 1 a sae password1 "2g 5gl" 1; printf 'allow=02:00:5E:00:53:01\nallow=02:00:5e:00:53:02\n'; net 2 b sae password2 2g 2; } > "$T/w1"
+rm -f "$T/slots"; gen "$T/w1"; check "allow: two devices, lower case, in order, on both BSSes of network 1; the mode and the file in both configs" \
+	"0 02:00:5e:00:53:01|02:00:5e:00:53:02 02:00:5e:00:53:01|02:00:5e:00:53:02 yes yes yes yes" \
+	"$? $(al bcawl3) $(al bcawl0) $(has bcawl3 macaddr_acl=1) $(has bcawl3 "accept_mac_file=$T/o/allow-bcawl3") $(has bcawl0 macaddr_acl=1) $(has bcawl0 "accept_mac_file=$T/o/allow-bcawl0")"
+check "allow: network 2 has no list and no mode (its single-BSS config neither)" "0 no" "$(cat "$T/o/sec-bcawl3-1" "$T/o/bss-bcawl3-1.conf" | grep -c '^macaddr_acl\|^accept_mac') $([ -e "$T/o/allow-bcawl3-1" ] && echo yes || echo no)"
+conf_ok "allow"
+awk '$1 == "bss" { print $10 }' "$T/o/plan" > "$T/ck1"
+{ net 1 a sae password1 "2g 5gl" 1; printf 'allow=02:00:5e:00:53:03\n'; net 2 b sae password2 2g 2; } > "$T/w2"; gen "$T/w2"
+check "allow: another list changes the file, no BSS (no restart)" "02:00:5e:00:53:03 same" "$(al bcawl3) $(awk '$1 == "bss" { print $10 }' "$T/o/plan" | cmp -s - "$T/ck1" && echo same || echo changed)"
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b sae password2 2g 2; } > "$T/w2"; gen "$T/w2"
+check "allow: the last one gone: another BSS config, the old file gone" "changed no" "$(awk '$1 == "bss" { print $10 }' "$T/o/plan" | cmp -s - "$T/ck1" && echo same || echo changed) $([ -e "$T/o/allow-bcawl3" ] && echo yes || echo no)"
+{ net 1 a sae password1 2g 1; printf 'allow=02:00:5e:00:53:01\nblock=02:00:5e:00:53:01\nallow=02:00:5e:00:53:02\n'; } > "$T/w2"; rm -f "$T/slots"; gen "$T/w2"
+check "allow: a device that is blocked too stays out (hostapd asks the accept list first)" "0 02:00:5e:00:53:02 02:00:5e:00:53:01" "$? $(al bcawl3) $(cat "$T/o/deny-bcawl3")"
+{ net 1 a sae password1 2g 1; printf 'allow=02:00:5e:00:53:01\nblock=02:00:5e:00:53:01\n'; } > "$T/w2"; rm -f "$T/slots"; gen "$T/w2"
+check "allow: the only one blocked: an empty list, the mode stays (nobody, not everybody)" "0 0 yes" "$? $(wc -c < "$T/o/allow-bcawl3" | tr -d ' ') $(has bcawl3 macaddr_acl=1)"
+{ printf 'country=DE\n'; net 1 a sae password1 "2g 5gh 6g" 1; printf 'mld_ap=1\nallow=02:00:5e:00:53:01\n'; } > "$T/w4"; rm -f "$T/slots"; gen "$T/w4" -c -M 1
+check "allow: a multi-link network: both links, the plain BSS and the placeholders (they have its password): no BSS without it" "0 2 yes 0 02:00:5e:00:53:01" \
+	"$? $(cat "$T"/o/sec-*-mld0 | grep -cxF "accept_mac_file=$T/o/allow-mld0") $(grep -qs '^ssid=gt-be98-mlo-' "$T"/o/sec-* && echo yes || echo 'no placeholder') $(grep -L '^macaddr_acl=1$' "$T"/o/sec-* | wc -l | tr -d ' ') $(cat "$T"/o/allow-* | sort -u)"
+{ net 1 a owe-transition - "2g 5gl" 1; printf 'allow=02:00:5e:00:53:01\n'; net 2 b sae password2 2g 2; } | grep -v '^passphrase=-$' > "$T/w5"; rm -f "$T/slots"; gen "$T/w5"
+check "allow: owe-transition: the hidden OWE BSS has the list too, network 2 none" "0 4 1" "$? $(cat "$T"/o/allow-* | grep -cx 02:00:5e:00:53:01) $(grep -L '^macaddr_acl=1$' "$T"/o/sec-* | wc -l | tr -d ' ')"
+rep() { printf 'country=DE\nstation=5gl\nssid=up\nsecurity=sae\npassphrase=saepassword1\nrepeater=ap\nvlan=5\n'; net 1 a sae password1 2g 1; echo allow=02:00:5e:00:53:09; net 2 b sae password2 2g 5; echo allow=02:00:5e:00:53:02; net 3 c sae password3 2g 5; [ -z "$1" ] || echo "$1"; }
+rap() { rm -f "$T/slots"; gen "$T/w6" -c -L "$T/objs5" ${1:-}; echo "$? $(r=$(grep -l '^ssid=up$' "$T"/o/sec-bcawl0* | sed 's,/sec-,/allow-,'); [ -e "$r" ] && tr '\n' '|' < "$r" || echo none)"; }
+rep allow=02:00:5e:00:53:03 > "$T/w6"; check "allow: the repeater's own AP, all networks of its bridge have a list: theirs together, not network 1's" "0 02:00:5e:00:53:02|02:00:5e:00:53:03|" "$(rap)"
+rep "" > "$T/w6"; check "allow: ... one of them is open to everybody: so is the AP" "0 none" "$(rap)"
+rep allow=junk > "$T/w6"; check "allow: ... a list of them that cannot be read opens nothing" "0 02:00:5e:00:53:02|" "$(rap -S)"
+rm -f "$T/slots"; gen "$T/a0"
+check "allow: feature allow 1" 1 "$($SH "$G" -F | grep -c '^feature allow 1$')"
+{ net 1 a sae password1 2g 1; echo allow=02:00:5e:00:53; net 2 b sae password2 2g 2; } > "$T/w7"; rm -f "$T/slots"; gen "$T/w7" -S
+check "allow: a value that cannot be read: the network is off with -S, the other runs" "0 1 1" "$? $(grep -c '^skipped 1$' "$T/o/plan") $(grep -c '^bss ' "$T/o/plan")"
+rm -f "$T/slots"; gen "$T/a0"
+{ net 1 a psk2sae password1 2g 1; printf 'wps=1\nallow=02:00:5e:00:53:01\n'; } > "$T/w8"; rm -f "$T/slots"; gen "$T/w8"
+check "allow + wps: said that the device must be on the list" "0 1" "$? $(grep -c 'allow=: a device that joins by WPS or a QR code must be on the list too' "$T/err")"
+rm -f "$T/slots"; gen "$T/a0"
+for v in "" "03:00:5e:00:53:01" "02:00:5e:00:53" "nomac" "02:00:5e:00:53:01 x"; do
+	{ net 1 a sae password1 2g 1; printf 'allow=%s\n' "$v"; } > "$T/r"; refuse "allow=$v" "$T/r"
+done
+{ net 1 a sae password1 2g 1; printf 'allow=02:00:5e:00:53:01\nallow=02:00:5E:00:53:01\n'; } > "$T/r"; refuse "one device allowed twice" "$T/r"
+macs() { i=0; while [ $i -lt "$1" ]; do printf 'allow=02:00:5e:00:%02x:%02x\n' $((i / 256)) $((i % 256)); i=$((i + 1)); done; }
+{ net 1 a sae password1 2g 1; macs 65; } > "$T/r"; refuse "65 allowed devices in one network" "$T/r"
+{ net 1 a sae password1 2g 1; macs 64; } > "$T/b3"; rm -f "$T/slots"; gen "$T/b3"; check "64 allowed devices: accepted, 64 lines" "0 64" "$? $(wc -l < "$T/o/allow-bcawl3" | tr -d ' ')"
+rm -f "$T/slots"; gen "$T/a0"
 # a key of a later system: opt_* restricts nothing and is left out with a warning; any other keeps its network off
 { net 1 a sae password1 2g 1; printf 'opt_later=SECRETvalue\nblock=02:00:5e:00:53:01\n'; net 2 b sae password2 2g 2; } > "$T/o1"
 for f in "" -S; do rm -f "$T/slots"; gen "$T/o1" $f; echo "$? $(grep -c '^ssid=[ab]$' "$T/o/sec-bcawl3" "$T/o/sec-bcawl3-1" | sed 's/.*://' | tr '\n' ' ')$(cat "$T/o/deny-bcawl3") $(grep -c 'warning: network 1: opt_later ignored' "$T/err") $(grep -c SECRET "$T/err")"; done > "$T/o1.out"

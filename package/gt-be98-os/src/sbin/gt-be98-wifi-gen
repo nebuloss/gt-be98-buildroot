@@ -82,7 +82,7 @@
 #       nothing is named opt_<name>. One this version does not know is left
 #       out with a warning, with or without -S, and the network runs. Every
 #       other unknown key keeps the network off, because it may be what
-#       limits who gets in or what they reach: security, block, isolate,
+#       limits who gets in or what they reach: security, block, allow, isolate,
 #       vlan, more passwords, sae_pk, sae_h2e_only, ocv, transition_disable,
 #       beacon_prot, schedule, max_clients and their like are never opt_.
 #       List-wide errors still refuse the list: country=, a channel or width
@@ -659,6 +659,26 @@
 #                                   network too: the kernel takes no MAC ACL
 #                                   for an AP MLD, so there hostapd itself
 #                                   refuses the login and the association
+#     allow=MAC                     only these devices may join (ASUS's MAC
+#                                   filter "Accept"): the key repeats, at most
+#                                   64 per network, a unicast MAC. One such key
+#                                   closes the network to every other device:
+#                                   macaddr_acl=1 + accept_mac_file=
+#                                   OUTDIR/allow-<ifname> on every BSS block=
+#                                   covers; the service pushes a changed list
+#                                   live (ACCEPT_ACL), only the first and the
+#                                   last allow= restart the network. A device
+#                                   with block= too stays blocked (hostapd
+#                                   would let it in: it is left out here). A
+#                                   value that cannot be read keeps the
+#                                   network off, never open. On a multi-link
+#                                   network the device's own address counts,
+#                                   not those of its links (hostapd patch
+#                                   0034). A phone shows each network an
+#                                   address of its own: that one is listed.
+#                                   No 2.4 GHz hold and no opt_kick_weak on it
+#                                   (both work by the deny list, which hostapd
+#                                   does not read then). -F: feature allow
 #     multicast_to_unicast=0|1      hostapd multicast_to_unicast, default
 #                                   0: 1 sends every group ARP / IPv4 /
 #                                   IPv6 frame of the network's BSSes as one
@@ -1544,6 +1564,7 @@ features() {
 	feature schedule_park 1
 	feature block 1
 	feature block_mlo 1
+	feature allow 1
 	feature client_move 1
 	feature enterprise 1
 	feature width320 1
@@ -1656,7 +1677,7 @@ fi
 umask 077
 if [ "$QUERY" = 0 ]; then
 	mkdir -p "$OUT" || exit 1
-	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* "$OUT"/deny-* \
+	rm -f "$OUT"/hostapd-*.conf "$OUT"/bss-*.conf "$OUT"/hdr-* "$OUT"/sec-* "$OUT"/sta-*.conf "$OUT"/accept-* "$OUT"/deny-* "$OUT"/allow-* \
 		"$OUT"/plan "$OUT"/plan.raw "$OUT"/slots.new "$OUT"/sched
 fi
 S=${SLOTS:-/dev/null}
@@ -2307,7 +2328,7 @@ function newnet(v) {
 	nnet++; net[nnet] = v; nid[v] = nnet; ci = nnet
 	sec[ci] = ""; ssid[ci] = ""; pass[ci] = ""; vlan[ci] = ""; hid[ci] = 0; iso[ci] = 0; maxc[ci] = ""
 	nsch[ci] = ""; wds[ci] = 0; mld[ci] = 0; mlk[ci] = 0; mlph[ci] = 0; ml2[ci] = 0; mloff[ci] = ""; mlif[ci] = ""
-	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0
+	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0; nalw[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
 	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; kick[ci] = 0; bh[ci] = 0; ft[ci] = 0
@@ -2528,6 +2549,13 @@ cur == "n" {
 		if ((ci, v) in blkseen) nerrf(ci, "network " net[ci] ": block " v " listed twice")
 		else { blkseen[ci, v] = 1; blk[ci, ++nblk[ci]] = v }
 	}
+	# [clients] only these devices (accept_mac_file); alon: asked for, even by a value that cannot be read
+	else if (k == "allow") {
+		alon[ci] = 1; v = tolower(v)
+		if (!parsemac(v, tmo) || tmo[0] % 2 || nalw[ci] >= 64) nerrf(ci, "network " net[ci] ": allow=" v " refused")
+		else if ((ci, v) in alwseen) nerrf(ci, "network " net[ci] ": allow " v " listed twice")
+		else { alwseen[ci, v] = 1; alw[ci, ++nalw[ci]] = v }
+	}
 	else if (k == "rate_down" && rateok(v)) rdn[ci] = v + 0
 	else if (k == "rate_up" && rateok(v)) rup[ci] = v + 0
 	else if (k == "rate_sta" && ratesta(v) && nrs[ci] < 64) {
@@ -2587,6 +2615,14 @@ END {
 			# it leads into the bridge of the networks with that vlan=: closed to every client one of them blocks
 			for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan)
 				for (j = 1; j <= nblk[i]; j++) if (!((ci, blk[i, j]) in blkseen)) { blkseen[ci, blk[i, j]] = 1; blk[ci, ++nblk[ci]] = blk[i, j] }
+			# and, when every one of them is for listed devices only, to everybody else
+			m = 0
+			for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan) { if (i in alon) { if (!m) m = 1 } else m = 2 }
+			if (m == 1) {
+				alon[ci] = 1
+				for (i = 1; i < ci; i++) if (!bh[i] && vlan[i] == stvlan)
+					for (j = 1; j <= nalw[i]; j++) if (!((ci, alw[i, j]) in alwseen)) { alwseen[ci, alw[i, j]] = 1; alw[ci, ++nalw[ci]] = alw[i, j] }
+			}
 			warn("station " stprim ": repeater=ap: the AP \"" ssid[ci] "\" on radio " stab " (network " APID "), the uplink channel, bridged with the station (vlan " stvlan ")")
 		}
 	} else if (nsta && !stap && (stapssid != "" || stapsec != "" || stappass != ""))
@@ -2758,6 +2794,8 @@ END {
 		# skipped SSIDs are known
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
 		if (kick[i] && !steer[i]) { warn(tag ": opt_kick_weak=1 ignored: it needs steer=1"); kick[i] = 0 }
+		if (kick[i] && (i in alon)) { warn(tag ": opt_kick_weak=1 ignored: not on a network for listed devices only (allow=)"); kick[i] = 0 }
+		if ((i in alon) && (wps[i] || dpp[i])) warn(tag ": allow=: a device that joins by WPS or a QR code must be on the list too")
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		# 802.11r (header ft=): FT-PSK and FT-SAE. FT-SAE-EXT-KEY: the firmware has no such answer
 		# (16-byte KCK and KEK only); FT-EAP: never tried
@@ -3693,6 +3731,14 @@ END {
 				for (dj = 1; dj <= nblk[di]; dj++) print blk[di, dj] > df
 				close(df)
 				print "deny_mac_file=" df > f
+				# only these devices (allow=): hostapd asks this list first, so a blocked one is left out of it
+				if (di in alon) {
+					af = out "/allow-" ifn
+					printf "" > af
+					for (dj = 1; dj <= nalw[di]; dj++) if (!((di, alw[di, dj]) in blkseen)) print alw[di, dj] > af
+					close(af)
+					print "macaddr_acl=1" > f; print "accept_mac_file=" af > f
+				}
 			}
 			if (parp[i]) { print "proxy_arp=1" > f; print "bridge_hairpin=1" > f }
 			if (parp[i] && namc[i]) print "na_mcast_to_ucast=1" > f

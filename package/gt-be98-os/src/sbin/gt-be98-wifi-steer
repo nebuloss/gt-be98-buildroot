@@ -147,7 +147,9 @@
 #    held (DENY_ACL would disconnect it). `run` clears its leftover holds
 #    when it starts. The deny lists also hold the network's blocked clients
 #    (block= of the list, $STATE/gen/deny-<ifname>, lane clients): a
-#    blocked station is never held nor released, and never cleared.
+#    blocked station is never held nor released, and never cleared. No hold
+#    on a network for listed devices only (allow=): hostapd does not read the
+#    deny list for a device of the accept list.
 #    One syslog line per decision (logger -t gt-be98-steer), greppable:
 #      STEER kind=upgrade|assist if=<if> sta=<mac> rssi=<dBm> n=<samples> target=<bssid|-> excl=<bssid>:<band|akm|6g-wpa3>[,...]|- rc=<hostapd reply>
 #      STEER kind=load if=<if> sta=<mac> rssi=<dBm> n=<samples> util=<%> air=<%> target=<bssid> excl=... rc=<reply>
@@ -781,7 +783,8 @@ band_hold() {
 				fi
 			fi
 		done
-		# the new holds
+		# the new holds; none beside an accept list (allow=)
+		[ -f "$STATE/gen/allow-$y" ] && continue
 		nh=$(ls "$SD" | grep -c "^a\.$y\.")
 		sort -u -k1,1 "$SD/heard" | while read -r mac sig x; do
 			[ -f "$SD/a.$y.$mac" ] && continue
