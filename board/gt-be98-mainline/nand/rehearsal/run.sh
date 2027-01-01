@@ -18,7 +18,7 @@
 #    patches/linux/*.patch (brcmnand read-only, MTD write fence, UBI fence),
 #    the image's kernel config plus nandsim, software BCH, a UBI WL threshold
 #    of 128 (instead of 4096, so wear-leveling really runs) and a QEMU
-#    command line;
+#    command line; RH_KCONF: more arguments of scripts/config;
 #  - static tools (mtd-utils, gt-be98-nandtool/-nandrestore/-ubileb) and
 #    an initramfs with nand/rehearsal/init and the data;
 # then boots it (QEMU virt, 6 GiB) and prints the GATE lines.
@@ -59,7 +59,7 @@ cp "$LINUX_DIR/.config" "$O/.config"
 	--set-str INITRAMFS_SOURCE "" \
 	--set-str CMDLINE "console=ttyAMA0 rdinit=/init panic=-1 loglevel=6 nandsim.id_bytes=0xc2,0xda,0x90,0x95 nandsim.parts=16,2024 nandsim.bch=8 RH_LOOPS=${RH_LOOPS:-300}" \
 	-e MTD_NAND_NANDSIM -e MTD_NAND_ECC_SW_BCH -e DEBUG_FS -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS -e MTD_UBI_FAULT_INJECTION \
-	--set-val MTD_UBI_WL_THRESHOLD 128
+	--set-val MTD_UBI_WL_THRESHOLD 128 ${RH_KCONF:-}
 make -s -C "$K" O="$O" ARCH=arm64 CROSS_COMPILE="$CROSS" olddefconfig
 for c in MTD_NAND_NANDSIM=y MTD_NAND_ECC_SW_BCH=y MTD_UBI_WL_THRESHOLD=128 MTD_UBI=y MTD_UBI_FAULT_INJECTION=y UBIFS_FS=y; do
 	grep -qx "CONFIG_$c" "$O/.config" || { echo "kernel config: CONFIG_$c missing"; exit 1; }

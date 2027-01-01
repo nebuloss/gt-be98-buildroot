@@ -19,11 +19,13 @@ def record(text, n=256, n2=256, crc=None):
     t = text.ljust(252, b'\0'); return (struct.pack('<III', n, n2, zlib.crc32(t) if crc is None else crc) + t).ljust(1280, b'\0')
 for name, r in (('checksum', record(b'COMMITTED=2\0VALID=1,2\0SEQ=122,119\0', crc=1)), ('one_valid_slot', record(b'COMMITTED=2\0VALID=2\0SEQ=122,119\0')), ('lengths', record(b'COMMITTED=2\0VALID=1,2\0SEQ=122,119\0', n=260)),
                 ('other_order', record(b'VALID=1,2\0COMMITTED=2\0SEQ=122,119\0')), ('too_long', record(b'COMMITTED=2\0VALID=1,2\0SEQ=122,119\0', n=4096, n2=4096)), ('two_digits', record(b'COMMITTED=22\0VALID=1,2\0SEQ=122,119\0'))):
-    v = struct.pack('>4sBBBBII4sIIII4sQ12s', b'UBI!', 1, 2, 1, 0, 1, 0, b'', 1280, 1, 0, be(r), b'', 1 << 40, b''); v += struct.pack('>I', be(v)); assert len(v) == 64
-    open('%s/bad_%s.vid' % (out, name), 'wb').write(v.ljust(2048, b'\xff')); open('%s/bad_%s.data' % (out, name), 'wb').write(r.ljust(2048, b'\0')); open('%s/bad_%s.raw' % (out, name), 'wb').write(r)
+    for vol, ext in ((1, 'vid'), (2, 'vid2')):
+        v = struct.pack('>4sBBBBII4sIIII4sQ12s', b'UBI!', 1, 2, 1, 0, vol, 0, b'', 1280, 1, 0, be(r), b'', 1 << 40, b''); v += struct.pack('>I', be(v)); assert len(v) == 64
+        open('%s/bad_%s.%s' % (out, name, ext), 'wb').write(v.ljust(2048, b'\xff'))
+    open('%s/bad_%s.data' % (out, name), 'wb').write(r.ljust(2048, b'\0')); open('%s/bad_%s.raw' % (out, name), 'wb').write(r)
 P
 export SCRATCH=${SCRATCH:-$W/build}; r=0
-RH_INIT="$H/slot-init" RH_DATA="$W/data" RH_LOOPS=${RH_LOOPS:-120} sh "$H/run.sh" "$W/flash" > "$W/run.out" 2>&1 || r=1
+RH_KCONF="-e DEBUG_KERNEL -e PROVE_LOCKING -e DEBUG_ATOMIC_SLEEP" RH_INIT="$H/slot-init" RH_DATA="$W/data" RH_LOOPS=${RH_LOOPS:-120} sh "$H/run.sh" "$W/flash" > "$W/run.out" 2>&1 || r=1
 grep -aE '^(RH|GATE)|REHEARSAL' "$W/run.out" | grep -vE ' PASS$' || true
 echo "gates passed in the emulator: $(grep -acE '^GATE .* PASS$' "$W/run.out")"
 sh "$H/loader-read.sh" "$W/loader"

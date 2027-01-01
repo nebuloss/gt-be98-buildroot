@@ -288,7 +288,7 @@ nandcheck_bg() {
 
 nandcheck_run() {
 	local last=/jffs/$STATE_DIR/nandcheck.last cur=/run/gt-be98-nandcheck.cur
-	local build_now build_last name sha old warn=0
+	local build_now build_last tag name sha old rec warn=0
 	gt-be98-nandcheck --sha-list > $cur || { logger -p daemon.warn -t gt-be98-nandcheck "sha list failed"; return; }
 	if [ ! -f "$last" ]; then
 		logger -t gt-be98-nandcheck "no previous record: $(grep -c '^vol ' $cur) static volumes recorded"
@@ -305,9 +305,9 @@ nandcheck_run() {
 				logger -t gt-be98-nandcheck "bootfs1 changed: a new mainline image was flashed (build $build_last -> $build_now)"
 			elif [ "$name" = bootfs1 ]; then
 				logger -p daemon.crit -t gt-be98-nandcheck "bootfs1 CHANGED but the running image is the same build ($build_now): changed without a flash of a new mainline image"; warn=1
-			elif [ "${name%?}" = metadata ] && old=$(gt-be98-boot-other-slot --check 2>/dev/null | sed -n '/^booted slot [12], committed [12], /p') && [ -n "$old" ]; then
+			elif [ "${name%?}" = metadata ] && rec=$(gt-be98-boot-other-slot --check 2>/dev/null | sed -n '/^booted slot [12], committed [12], /p') && [ -n "$rec" ]; then
 				# the loader's slot record: both copies equal and readable. Stock and gt-be98-commit-slot change it at every flash
-				logger -t gt-be98-nandcheck "slot record $name changed: $old"
+				logger -t gt-be98-nandcheck "slot record $name changed: $rec"
 			else
 				logger -p daemon.crit -t gt-be98-nandcheck "static volume $name CHANGED ($old -> $sha): expected only after a stock firmware upgrade"; warn=1
 			fi

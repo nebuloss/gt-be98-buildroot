@@ -10,10 +10,15 @@
 # (patches/linux/0006-ubi-fence-slot-record.patch); copy 2 is written only
 # after copy 1 was read back. A power cut at any point leaves a slot that boots:
 # the other one (stock), or this one.
+# Nothing is written unless BOTH copies are whole records (lengths, checksum,
+# VALID=1,2: what the kernel asks for, too): a copy 2 that cannot be changed
+# would leave the record half done for good, so it is asked before copy 1.
 #   --check  say what would be done, write nothing
 #   --copy1  only the first copy (then run it again without)
-# Exit: 0 both copies name this slot, 1 refused or failed and nothing changed,
-#       2 usage, 3 only copy 1 names it (this slot boots already; run it again).
+# Exit: 0 both copies name this slot; 1 refused or failed, both copies are as
+#       they were; 2 usage; 3 only copy 1 names it (this slot boots already: run
+#       it again); 4 copy 1 was written and is not what it should be: read it
+#       with --check before any restart, commit from stock.
 set -u
 export LC_ALL=C	# the record has non-UTF-8 bytes before COMMITTED=
 R=${GT_BE98_ROOT:-}
@@ -35,34 +40,55 @@ ubi:rootfs1) me=1 ;;
 ubi:rootfs2) me=2 ;;
 *) no "booted from '${src:-unknown}', not from a flash slot (ubi:rootfs1/2)" ;;
 esac
-get() {	# copy file -> the whole record in the file, its COMMITTED= on stdout
+word() {	# file -> what is in it: the committed slot's digit, "damaged" (not a record the kernel would change) or "unreadable"
+	local f=$1 len n d
+	len=$(wc -c < "$f")
+	[ "$len" -gt 0 ] || { echo unreadable; return; }
+	[ "$len" -ge 256 ] && [ "$len" -le 4096 ] || { echo damaged; return; }
+	set -- $(od -An -v -tu1 -N 8 "$f")
+	n=$(($1 + 256 * $2 + 65536 * $3 + 16777216 * $4))
+	d=$(dd if="$f" bs=1 skip=22 count=1 2>/dev/null | tr -cd 0-9)
+	# the checksum: the CRC32 that gzip puts behind its data, in the same byte order
+	if [ "$1.$2.$3.$4" = "$5.$6.$7.$8" ] && [ $n -ge 64 ] && [ $n -le $((len - 8)) ] && [ -n "$d" ] &&
+	   [ "$(dd if="$f" bs=1 skip=12 count=22 2>/dev/null | tr '\000' '|')" = "COMMITTED=$d|VALID=1,2|" ] &&
+	   [ "$(tail -c +13 "$f" | head -c $((n - 4)) | gzip -c | tail -c 8 | od -An -v -tx1 -N 4)" = "$(tail -c +9 "$f" | od -An -v -tx1 -N 4)" ]
+	then echo "$d"; else echo damaged; fi
+}
+get() {	# copy file -> the whole record in the file, its word on stdout
 	local v
+	: > "$2"
 	for v in "$R"/sys/class/ubi/ubi0_*; do
 		[ "$(cat "$v/name" 2>/dev/null)" = "metadata$1" ] || continue
-		cat "$R/dev/$(basename "$v")" > "$2" 2>/dev/null || return 1
-		tr '\000' '\n' < "$2" | sed -n 's/.*COMMITTED=\([0-9]\)$/\1/p' | head -n 1
-		return
+		cat "$R/dev/$(basename "$v")" > "$2" 2>/dev/null || : > "$2"
+		break
 	done
+	word "$2"
 }
 c1=$(get 1 "$T/1") c2=$(get 2 "$T/2")
-echo "booted slot $me, committed: copy 1 ${c1:-unreadable}, copy 2 ${c2:-unreadable}"
-[ -n "$c1" ] || no "copy 1 is unreadable"
+echo "booted slot $me, committed: copy 1 $c1, copy 2 $c2"
+case $c1 in 1|2) ;; *) no "copy 1 is $c1: nothing is written, commit from stock" ;; esac
+case $c1$c2 in
+?1|?2) ;;
+$me*) echo "gt-be98-commit-slot: copy 2 is $c2 and cannot be changed from here: this slot boots, commit it from stock" >&2; exit 3 ;;
+*) no "copy 2 is $c2: nothing is written, commit from stock" ;;
+esac
 [ -w "$CTL" ] || [ "$c1$c2" = "$me$me" ] || no "this kernel cannot change the slot record ($CTL)"
-put() {	# copy -> 0 = it names this slot and nothing else changed
-	local c
-	{ echo "$1 $me" > "$CTL"; } 2>/dev/null || { echo "copy $1: the kernel refused (see dmesg)" >&2; return 1; }
+put() {	# copy -> 0 = it names this slot and nothing else changed, 1 = it is as it was, 4 = neither
+	local c said=
+	{ echo "$1 $me" > "$CTL"; } 2>/dev/null || said=", the kernel refused (see dmesg)"
 	c=$(get "$1" "$T/new")
-	[ "$c" = "$me" ] || { echo "copy $1 reads '$c' after the write" >&2; return 1; }
+	! cmp -s "$T/$1" "$T/new" || { echo "copy $1 not written$said: still committed $c" >&2; return 1; }
+	[ "$c" = "$me" ] || { echo "copy $1 reads '$c' after the write$said" >&2; return 4; }
 	# bytes 9 to 12 = the checksum, 23 = the digit; cmp counts from 1
-	[ -z "$(cmp -l "$T/$1" "$T/new" 2>&1 | awk '$1 !~ /^(9|10|11|12|23)$/')" ] || { echo "copy $1: more than the digit and the checksum changed" >&2; return 1; }
+	[ -z "$(cmp -l "$T/$1" "$T/new" 2>&1 | awk '$1 !~ /^(9|10|11|12|23)$/')" ] || { echo "copy $1: more than the digit and the checksum changed" >&2; return 4; }
 	echo "copy $1 written and read back: committed $me"
 }
 if [ $check = 1 ]; then
 	[ "$c1" = "$me" ] || echo "check: copy 1 would be changed from $c1 to $me (nothing written)"
-	[ "$c2" = "$me" ] || echo "check: copy 2 would be changed from ${c2:-unreadable} to $me (nothing written)"
+	[ "$c2" = "$me" ] || echo "check: copy 2 would be changed from $c2 to $me (nothing written)"
 	exit 0
 fi
-[ "$c1" = "$me" ] || put 1 || exit 1
+[ "$c1" = "$me" ] || put 1 || exit $?
 [ $only1 = 0 ] || [ "$c2" = "$me" ] || { echo "copy 2 left as it is"; exit 3; }
 [ "$c2" = "$me" ] || put 2 || exit 3
 echo "committed: slot $me boots from now on"

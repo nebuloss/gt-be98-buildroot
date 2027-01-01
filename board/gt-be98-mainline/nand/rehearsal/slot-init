@@ -26,6 +26,7 @@ sums() { for v in 3 5; do sha256sum /dev/ubi0_$v; done; head -c 30000000 /dev/ub
 load() { echo 0 > $FW; echo "" > $UF; flash_erase -q $M 0 0; nandwrite -q $M $D/$1.data; }	# image: erase counters as after years of use; flat: all alike, so that stock moves nothing on its own
 
 say "kernel $(uname -r)"
+gate lock_checker_runs "grep -q 'debug_locks: *1' /proc/lockdep_stats"	# PROVE_LOCKING, slot-run.sh
 mkdir -p /etc; echo "BOOT_ROOT_SOURCE=ubi:rootfs1" > /etc/gt-be98-boot-info	# what the boot of an image from slot 1 leaves, read by gt-be98-commit-slot
 load image
 gt-be98-nandtool pebmap $M > /tmp/map0
@@ -133,7 +134,11 @@ for f in $D/bad_*.vid; do
 	n=${f##*/bad_}; n=${n%.vid}; again
 	nandwrite -q -s $((F * EB + 2048)) $M $f; nandwrite -q -s $((F * EB + 4096)) $M $D/bad_$n.data
 	ours; a=$(io); h=$(sha256sum < /dev/ubi0_1); gate "unknown_record_${n}_is_read" "cmp -s $D/bad_$n.raw /dev/ubi0_1"
-	gate "unknown_record_${n}_refused" "! echo '1 1' > $C"; gate "unknown_record_${n}_untouched" "[ '$(more $a)' = '0 0' ] && [ \"\$(sha256sum < /dev/ubi0_1)\" = '$h' ]"; off
+	gate "unknown_record_${n}_refused" "! echo '1 1' > $C"; gate "unknown_record_${n}_untouched" "[ '$(more $a)' = '0 0' ] && [ \"\$(sha256sum < /dev/ubi0_1)\" = '$h' ]"
+	gate "unknown_record_${n}_tool_says_damaged" "gt-be98-commit-slot > /tmp/tool.out 2>&1; [ \$? = 1 ] && grep -q 'copy 1 is damaged' /tmp/tool.out"; off
+	# the same in copy 2: the tool must know it before it writes copy 1 (the kernel, asked for copy 1 only, would change it)
+	again; nandwrite -q -s $((F * EB + 2048)) $M ${f}2; nandwrite -q -s $((F * EB + 4096)) $M $D/bad_$n.data
+	ours; a=$(io); gate "copy_2_${n}_is_read" "cmp -s $D/bad_$n.raw /dev/ubi0_2"; gate "copy_2_${n}_tool_writes_nothing" "gt-be98-commit-slot > /tmp/tool.out 2>&1; [ \$? = 1 ] && grep -q 'copy 2 is damaged' /tmp/tool.out && [ \"\$(more $a)\" = '0 0' ] && [ \$(rec 1) = 2 ]"; off
 done
 # ---- an error in the middle: reported, the old record stays in use, and it can be finished later
 #  "cut": UBI's own emulated power cut at the block header. "data", "head": the program operation of the record's page or of the block header fails (fault injection; UBI's own
@@ -152,6 +157,21 @@ for k in data head; do for c in 1 2; do
 	gate "error_${k}_${c}_old_in_use" "[ $(both) = $o ]"; gate "error_${k}_${c}_tool_finishes" "gt-be98-commit-slot && [ \$(rec 1)\$(rec 2) = 11 ]"; off
 	ours; gate "error_${k}_${c}_next_start" "[ $(both) = 11 ]"; off
 done; done
+
+# ---- commits while four writers fill, sync and empty /jffs: blocks are taken, erased and moved all the time
+again; ours; mount -t ubifs ubi0:jffs2 /mnt; dd if=/dev/urandom of=/mnt/keep bs=64k count=16 2>/dev/null; sync; h=$(sha256sum < /mnt/keep); a=$(io); : > /tmp/busy
+for w in 1 2 3 4; do ( while [ -e /tmp/busy ]; do dd if=/dev/urandom of=/mnt/w$w bs=32k count=$((w * 8)) 2>/dev/null; [ $w = 4 ] || sync; rm -f /mnt/w$w; done ) & done
+( while [ -e /tmp/busy ]; do cat /dev/ubi0_1 /dev/ubi0_2 > /dev/null; done ) &
+i=0; n=0; s=2
+while [ $i -lt ${RH_BUSY:-12} ]; do i=$((i + 1)); s=$((3 - s)); sleep 1; echo "1 $s" > $C && echo "2 $s" > $C && [ "$(both)" = $s$s ] && n=$((n + 1)); done
+s=1; gt-be98-commit-slot > /tmp/tool.out 2>&1 || n=0
+say "busy: $n of $i rounds, programs and erases of all: $(more $a)"; set -- $(more $a)
+rm -f /tmp/busy; wait
+gate busy_every_round "[ $n = $i ] && [ $(both) = 11 ]"; gate busy_was_busy "[ ${2:-0} -ge 100 ]"; gate busy_jffs_is_whole "[ \"\$(sha256sum < /mnt/keep)\" = '$h' ]"
+umount /mnt; gate busy_slots_unchanged "sums | cmp -s - /tmp/sums0"; off
+ours; mount -t ubifs ubi0:jffs2 /mnt; gate busy_next_start "[ $(both) = 11 ] && [ \"\$(sha256sum < /mnt/keep)\" = '$h' ]"; umount /mnt; off
+stock; gate busy_next_start_stock "[ $(both) = 11 ]"; off
+gate lock_checker_still_runs "grep -q 'debug_locks: *1' /proc/lockdep_stats"	# it stops at its first complaint
 
 dmesg | grep -E 'BUG:|WARNING:|Oops|assert failed' | head -n 5 | sed 's/^/RH: LOG /'
 gate kernel_log_clean "! dmesg | grep -qE 'BUG:|WARNING:|Oops|assert failed'"	# with capitals: UBI's own "warning:" about a torn page is wanted here
