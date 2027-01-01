@@ -21,11 +21,11 @@ run() {	# run DIR PART
 }
 tree() { mkdir -p "$T/$1"; cp -R "$here/../src" "$T/$1/src"; }
 k=0
-mutant() {	# mutant gen|service|steer NAME SED-EXPRESSION
-	case $1 in gen) f=sbin/gt-be98-wifi-gen ;; service) f=init.d/gt-be98-wifi ;; steer) f=sbin/gt-be98-wifi-steer ;; esac
+mutant() {	# mutant gen|service|steer|steer-gen NAME SED-EXPRESSION
+	case $1 in gen) f=sbin/gt-be98-wifi-gen ;; service) f=init.d/gt-be98-wifi ;; steer) f=sbin/gt-be98-wifi-steer ;; steer-gen) f=sbin/gt-be98-wifi-gen ;; esac
 	k=$((k + 1)); tree $k; echo "$1: $2" > "$T/$k/name"
 	sed "$3" "$here/../src/$f" > "$T/$k/src/$f"
-	if cmp -s "$here/../src/$f" "$T/$k/src/$f"; then echo same > "$T/$k/rc"; else run $k "$1" & fi
+	if cmp -s "$here/../src/$f" "$T/$k/src/$f"; then echo same > "$T/$k/rc"; else run $k "${1%-gen}" & fi
 }
 for p in gen service steer; do tree given-$p; run given-$p $p & done
 mutant gen "a link of an MLD without its network's list" 's/ blof\[ci\] = mx;//'
@@ -67,6 +67,19 @@ mutant steer "blocked not known on a link" 's/deny-\$(ndev "\$1")"/deny-$1"/'
 mutant steer "the start clears blocked clients" 's/^			blocked "\$ifn" "\$mac" && continue/			:/'
 mutant steer "a release unblocks" 's/^	blocked "\$ifn" "\$mac" || rc=/	rc=/'
 mutant steer "a blocked client is held" 's/^			blocked "\$y" "\$mac" && continue.*/			:/'
+mutant steer-gen "kick without steering" 's/if (kick\[i\] \&\& !steer\[i\]) {/if (0) {/; s/if (steer\[i\] \&\& kick\[i\]) print/if (kick[i]) print/'
+mutant steer "kick: without the key" 's/^	grep -qx "kick \$1" "\$PLAN".*/	:/'
+mutant steer "kick: again and again" 's/^	\[ "\$t" -ge "\$until" \] || return 1/	:/'
+mutant steer "kick: whoever can be asked" 's/|| \[ "\${si%% \*}" != 1 \]; } \&\& kick/|| :; } \&\& kick/'
+mutant steer "kick: not after two refusals" 's/{ \[ "\$refs" -ge "\$REFUSE_MAX" \] || \[ "\${si%% \*}" != 1 \]; } \&\& kick/[ "${si%% *}" != 1 ] \&\& kick/'
+mutant steer "kick: a strong one too" 's/if \[ "\$kind" = assist \] \&\& {/if {/'
+mutant steer "kick: a blocked one" 's/^	blocked "\$ifn" "\$mac" \&\& return 1/	:/'
+mutant steer "kick: the release unblocks" 's/^		blocked "\$y" "\$mac" || \[ -f/		[ -f/'
+mutant steer "kick: never released" 's/^	kick_release "\$t"$/	:/'
+mutant steer "kick: released at once" 's/^KICK_HOLD=10/KICK_HOLD=0/'
+mutant steer "kick: stays when the daemon stops" 's/^	kick_release all$/	:/'
+mutant steer "kick: a killed one's kick stays on 5 GHz" 's/^		case \$ifn in mld\*_link\*) continue ;; esac	# never one.*/		[ "$band" = 2g ] || continue/'
+mutant steer "kick: on a multi-link device" 's/^	case \$ifn in mld\*_link\*) return 1 ;; esac/	:/'
 mutant steer "move: the first entry, not the live one" 's/^		\[ "\$from" = - \] || \[ "\$why" -lt "\$c" \] || continue/		[ "$from" = - ] || continue/'
 mutant steer "move: an entry that is not authorized counts like one that is" 's/(a ? 0 : 100000000)/0/'
 mutant steer "move: to a link of its own MLD" 's/^	\[ "\$(ndev "\$c")" = "\$(ndev "\$from")" \] && .*/	:/'

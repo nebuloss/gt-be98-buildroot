@@ -887,6 +887,29 @@ check "freqlist: no channel shares a block with 120-128 (20/40/80)" "" "$(for w 
 done)"
 check "control: 5gh numeric channel, 5gl auto: no freqlist" "0|0" \
 	"$({ printf 'radio=5gh\nchannel=116\nwidth=80\nradio=5gl\nchannel=auto\n'; net 1 a sae password1 "5gl 5gh" 1; } > "$T/acsx"; rm -f "$T/slots"; gen "$T/acsx" -c; cat "$T"/o/hdr-* | grep -c '^freqlist=')|$(grep -c 'weather' "$T/err")"
+# ---- 10b3c2. what channel=auto may pick: acs_ch13= (2g), acs_dfs= (5gl, 5gh) ----
+ap() { { [ "$1" = - ] || printf 'country=%s\n' "$1"; printf "$2"; net 1 a sae password1 "2g 5gl 5gh" 1; } > "$T/ap"; rm -f "$T/slots"; gen "$T/ap" -c; r=$?; }
+fl() { for x in bcawl3 bcawl0 bcawl1; do v=$(sed -n 's/^freqlist=//p' "$T/o/hdr-$x"); printf '%s ' "${v:--}"; done; }
+ap US 'radio=2g\nchannel=auto\nradio=5gl\nchannel=auto\nwidth=80\nradio=5gh\nchannel=auto\nwidth=80\n'
+check "auto: 2.4 GHz without 12 and 13 (the default), 5 GHz as before" "0 2412-2462 - 5500-5560,5660-5720,5745-5885  0" "$r $(fl) $(grep -c acs_ "$T/err")"
+ap DE 'radio=2g\nchannel=auto\nacs_ch13=1\nradio=5gl\nchannel=auto\nacs_dfs=1\nwidth=160\n'
+check "acs_ch13=1: no list on 2.4 GHz; acs_dfs=1: 160 MHz stays" "0 - - -  0 1" "$r $(fl) $(grep -c acs_ "$T/err") $(grep -c '^vht_oper_chwidth=2$' "$T/o/hdr-bcawl0")"
+ap US 'radio=2g\nchannel=auto\nacs_dfs=0\nradio=5gl\nchannel=auto\nwidth=80\nacs_dfs=0\nradio=5gh\nchannel=auto\nwidth=80\nacs_dfs=0\nacs_ch13=0\n'
+check "acs_dfs=0 in the US: 36-48 and 149 up, no warning" "0 2412-2462 5180-5240 5745-5885  0" "$r $(fl) $(grep -c acs_ "$T/err")"
+conf_ok "acs_dfs=0"
+for c in DE JP; do
+	ap $c 'radio=5gh\nchannel=auto\nwidth=80\nacs_dfs=0\n'
+	check "acs_dfs=0 on 5gh in $c: every channel is a radar channel: ignored, said once" "0 - - 5500-5560,5660-5720,5745-5885  1" "$r $(fl) $(grep -c "radio 5gh: acs_dfs=0 ignored: every channel of this radio is a radar channel in country $c" "$T/err")"
+done
+ap US 'radio=5gh\nchannel=auto\nwidth=160\nacs_dfs=0\n'
+check "acs_dfs=0 on 5gh at 160 in the US: 80 MHz on 149 up" "0 - - 5745-5885  1" "$r $(fl) $(grep -c '^vht_oper_chwidth=1$' "$T/o/hdr-bcawl1")"
+ap DE 'radio=5gl\nchannel=auto\nwidth=160\nacs_dfs=0\n'
+check "acs_dfs=0 on 5gl at 160: 80 MHz on 36-48, said" "0 - 5180-5240 -  1 1 0" "$r $(fl) $(grep -c 'radio 5gl: acs_dfs=0 at 160 MHz' "$T/err") $(grep -c '^vht_oper_chwidth=1$' "$T/o/hdr-bcawl0") $(grep -c 'VHT160' "$T/o/hdr-bcawl0")"
+ap DE 'radio=2g\nchannel=13\nacs_ch13=0\nradio=5gl\nchannel=52\nwidth=80\nacs_dfs=0\n'
+check "a fixed channel: neither key does anything" "0 - - -  0 1 1" "$r $(fl) $(grep -c acs_ "$T/err") $(grep -c '^channel=13$' "$T/o/hdr-bcawl3") $(grep -c '^channel=52$' "$T/o/hdr-bcawl0")"
+ap DE 'radio=2g\nchannel=auto\nacs_ch13=2\n'; check "acs_ch13=2: refused" "1" "$r"
+ap DE 'radio=5gl\nchannel=auto\nacs_dfs=no\n'; check "acs_dfs=no: refused" "1" "$r"
+check "-F: feature acs_ch13, acs_dfs" "2" "$($SH "$G" -F | grep -cE '^feature (acs_ch13|acs_dfs) 1$')"
 # ---- 10b3d. 5gh chanlist in every country (owner 11-17): no block holding
 # the weather-radar channels 120-128 (600 s CAC), so a move after a radar never
 # lands on one. hostapd 2.12 dfs.c checks chanlist on a block's FIRST channel

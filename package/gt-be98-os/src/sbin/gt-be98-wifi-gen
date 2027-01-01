@@ -379,6 +379,20 @@
 #                                   comment line "#reacs=0" of the radio's
 #                                   hostapd config; no effect on a fixed
 #                                   channel
+#     acs_ch13=0|1                  2g with channel=auto: may the pick be 12
+#                                   or 13? Default 0, as ASUS: a device made
+#                                   for the US does not see a network there.
+#                                   freqlist=2412-2462; a fixed channel 12 or
+#                                   13 is not touched
+#     acs_dfs=0|1                   5gl/5gh with channel=auto: may the pick be
+#                                   a radar (DFS) channel? Default 1, as ASUS.
+#                                   0: no 60 s of silence after the pick and no
+#                                   move for a radar. 5gl: 36-48, at most 80
+#                                   MHz. 5gh: 149-165 where the country has
+#                                   them; elsewhere every channel of this radio
+#                                   is a radar channel: ignored with a warning.
+#                                   freqlist=, which the later moves (reacs)
+#                                   follow too. -F: feature acs_ch13, acs_dfs
 #     zwdfs=0|1                     5gl/5gh: zero-wait DFS, hostapd
 #                                   enable_background_radar=1 (the driver
 #                                   runs the CAC of a DFS channel= in the
@@ -898,6 +912,18 @@
 #                                   station tracking, read by the daemon)
 #                                   and the plan's kv line. Dropped with
 #                                   kv=1 while KV=0 (-F feature steer)
+#     opt_kick_weak=0|1             with steer=1, default 0: a weak, idle
+#                                   device that cannot be ASKED to move (no
+#                                   802.11v, or it refused twice) is
+#                                   disconnected, at most once an hour, and
+#                                   for some 10 s kept off the BSS it held on
+#                                   to, so that it looks for a better one
+#                                   (ASUS's roaming assistant). For a house
+#                                   with a second router, or a network on
+#                                   several bands. Plan line "kick <id>";
+#                                   gt-be98-wifi-steer 2. (h). Not for devices
+#                                   on a multi-link network's links.
+#                                   -F: feature kick_weak
 #     ocv=0|1                       WPA3 release 3 operating channel
 #                                   validation, default 0: ocv=1 in every
 #                                   BSS of the network with PMF (the OCI in
@@ -1408,6 +1434,7 @@
 #   txpower <band> <dev> <dBm>                 (a radio with txpower=N)
 #   kv <id> <steer 0|1>                        (kv=1 networks on >= 1 radio,
 #                                               KV=1 only: gt-be98-wifi-steer)
+#   kick <id>                                  (the kv networks with opt_kick_weak=1)
 #   rate <ifname> <down> <up>                  (a BSS of a network with rate_down/
 #                                               rate_up/rate_sta; kbit/s, 0 = none)
 #   ratesta <ifname> <mac> <down> <up>         (each rate_sta of that network, per BSS)
@@ -1576,6 +1603,8 @@ features() {
 	feature zwdfs 1
 	feature zwdfs_etsi_5gh 1
 	feature reacs 1
+	feature acs_ch13 1
+	feature acs_dfs 1
 	feature monitor 1
 	feature led 1
 	feature txpower 1
@@ -1624,6 +1653,7 @@ feature flow_queues 1
 	echo "feature proxy_arp 1"
 	echo "feature dtim_period 1"
 	echo "feature steer $KV"
+	echo "feature kick_weak $KV"
 	echo "feature ft $FT"
 	echo "feature ft_sae $FT"
 	echo "feature extra_password $(vsta_cap)"
@@ -2096,6 +2126,8 @@ function regcountry(b, c) {
 	return c >= 1 && c <= T6
 }
 # channel c of band b: allowed by the country and (-A) listed by the radio
+# a block of width w on 5gh that needs no radar check (149 up) and is allowed here? (acs_dfs=0)
+function nodfs5gh(w,    c) { for (c = 149; c <= 177; c += 4) if (regok("5gh", c) && regmiss("5gh", c, w) == "") return 1; return 0 }
 function regok(b, c) { return regcountry(b, c) && (!((b) in livebands) || ((b, c + 0) in livech)) }
 # why c is not allowed: the reason, naming who refuses it
 function regwhy(b, c) {
@@ -2343,7 +2375,7 @@ function newnet(v) {
 	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
-	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
+	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; kick[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
 	owett[ci] = 0; owetp[ci] = 0; npw[ci] = 0
@@ -2440,6 +2472,9 @@ cur == "r" {
 	else if (k == "channel" && isnum(v)) { rch[cr] = v + 0; delete racs[cr] }
 	# reacs=0: the pick at start stays (the later moves of gt-be98-rfscan off)
 	else if (k == "reacs" && (v == "0" || v == "1")) rreacs[cr] = v + 0
+	# what channel=auto may pick (header)
+	else if (k == "acs_ch13" && (v == "0" || v == "1")) racs13[cr] = v + 0
+	else if (k == "acs_dfs" && (v == "0" || v == "1")) racsdfs[cr] = v + 0
 	# channel=auto: ACS (hostapd channel=acs_survey); the last channel= wins
 	else if (k == "channel" && v == "auto") { racs[cr] = 1; delete rch[cr] }
 	else if (k == "width" && (v == "20" || v == "40" || v == "80" || v == "160" || v == "320")) rw[cr] = v + 0
@@ -2541,6 +2576,7 @@ cur == "n" {
 	# [multiap 12-08] Multi-AP onboarding: WPS hands a backhaul STA the backhaul= credentials (header onboard=)
 	else if (k == "onboard" && (v == "0" || v == "1")) onb[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
+	else if (k == "opt_kick_weak" && (v == "0" || v == "1")) kick[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
 	# [QOS] the QoS Map Set (hostapd qos_map_set); qmap[] holds the hostapd value
 	else if (k == "qos_map" && v == "off") delete qmap[ci]
@@ -2794,6 +2830,7 @@ END {
 		# shared_vlan): no refusal; the bridge is chosen below, once the
 		# skipped SSIDs are known
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
+		if (kick[i] && !steer[i]) { warn(tag ": opt_kick_weak=1 ignored: it needs steer=1"); kick[i] = 0 }
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		# 802.11r (header ft=): FT-PSK and FT-SAE. FT-SAE-EXT-KEY: the firmware has no such answer
 		# (16-byte KCK and KEK only); FT-EAP: never tried
@@ -3466,6 +3503,16 @@ END {
 		# only (dfs.c moves after a radar read chanlist, which leaves the
 		# same blocks out in every country: chl5gh). At 160 the only 5gh
 		# block (100-128) holds them: 80
+		# acs_dfs=0 (header): the channels without radar only
+		nodfs = (acs && (b == "5gl" || b == "5gh") && (b in racsdfs) && !racsdfs[b])
+		if (nodfs && b == "5gl" && w == 160) {
+			warn("radio 5gl: acs_dfs=0 at 160 MHz: the only 160 MHz block (36-64) holds radar channels: automatic selection runs at 80 MHz on 36-48")
+			w = 80
+		}
+		if (nodfs && b == "5gh" && !nodfs5gh(w == 160 ? 80 : w)) {
+			warn("radio 5gh: acs_dfs=0 ignored: every channel of this radio is a radar channel" (country != "" ? " in country " country : ""))
+			nodfs = 0
+		}
 		if (acs && b == "5gh" && w == 160) {
 			warn("radio 5gh: channel=auto at 160 MHz: the only 5gh 160 MHz block (100-128) holds the weather-radar channels 120-128 (a 600 s CAC): automatic selection runs at 80 MHz")
 			w = 80
@@ -3475,6 +3522,7 @@ END {
 		print "driver=nl80211" > hdr
 		if (b == "2g") {
 			print "hw_mode=g" > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr; print "ieee80211n=1" > hdr
+			if (acs && !racs13[b]) print "freqlist=2412-2462" > hdr
 			if (w == 40) print "ht_capab=[HT40" ht40(b, ch) "]" > hdr
 			# HE/EHT (header: ax=, be=); 20/40 MHz: no operation width lines
 			if (rax[b]) print "ieee80211ax=1" > hdr
@@ -3577,7 +3625,8 @@ END {
 			# country, owner 11-17), except the configured block (chl5gh)
 			print "chanlist=" (b == "5gl" ? "36-64" : chl5gh(w, ch, !acs)) > hdr
 			# ACS on 5gh: no block holding 120-128 (above), in MHz
-			if (acs && b == "5gh") print "freqlist=" (w == 20 ? "5500-5580" : "5500-5560") ",5660-5720,5745-5885" > hdr
+			if (nodfs) print "freqlist=" (b == "5gl" ? "5180-5240" : "5745-5885") > hdr
+			else if (acs && b == "5gh") print "freqlist=" (w == 20 ? "5500-5580" : "5500-5560") ",5660-5720,5745-5885" > hdr
 			# a numeric channel keeps its primary (owner 11-17): hostapd
 			# 2.12 hw_features.c check_40mhz_5g otherwise swaps primary and
 			# secondary after its pre-start scan when beacons are heard on
@@ -3974,7 +4023,7 @@ END {
 	# 802.11k/v networks: gt-be98-wifi-steer syncs their neighbor lists (and steers with steer=1)
 	# (one line per network, also for one that is on air only through its MLD; the daemon finds the links of
 	# the MLD through the "mld" line)
-	for (i = 1; i <= nnet; i++) if (((net[i] in onradio) || (net[i] in mlon)) && kv[i] && !mlk[i]) print "kv " net[i] " " steer[i] > plan
+	for (i = 1; i <= nnet; i++) if (((net[i] in onradio) || (net[i] in mlon)) && kv[i] && !mlk[i]) { print "kv " net[i] " " steer[i] > plan; if (steer[i] && kick[i]) print "kick " net[i] > plan }
 	# the station: its wpa_supplicant config (0600, umask) and plan line
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
@@ -4107,6 +4156,7 @@ while read -r t a b c d e f g h; do
 	led|txpower) echo "$t $a $b $c" >> "$OUT/plan" ;;
 	skipped) echo "$t $a" >> "$OUT/plan" ;;
 	kv)	echo "$t $a $b" >> "$OUT/plan" ;;
+	kick)	echo "$t $a" >> "$OUT/plan" ;;
 	rate)	echo "$t $a $b $c" >> "$OUT/plan" ;;
 	ratesta) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	park)	echo "$t $a $b $c $d" >> "$OUT/plan" ;;	# [wifisched] park <band> <dev> <ifname> <id>
