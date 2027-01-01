@@ -43,7 +43,9 @@ config BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL
 	  (package/gt-be98-open-wifi, both of its modules) with BCA_DOR=y:
 	  the network chip can then write the transmit rings of the Wi-Fi
 	  stations itself (fc_wlan=2, WIFI_ACCEL=full in
-	  /etc/conf.d/gt-be98-wifi-accel). Only the choice is built in: the
+	  /etc/conf.d/gt-be98-wifi-accel), and with RUNNER_DOR_RX=y and
+	  BCA_DOR_RX=y it also receives for the access points while it is
+	  "full". Only the choice is built in: the
 	  setting stays "standard". One option for the two drivers, because
 	  one without the other cannot do it.
 

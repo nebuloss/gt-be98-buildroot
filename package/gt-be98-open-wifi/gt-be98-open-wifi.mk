@@ -195,7 +195,7 @@ endif
 # the Wi-Fi half of "full" (fc_wlan=2 of the Runner driver), in the single-radio
 # build too: one option for both drivers, package/gt-be98-open-ethernet/Config.in
 ifeq ($(BR2_PACKAGE_GT_BE98_OPEN_ETHERNET_WLAN_FULL),y)
-GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS += BCA_DOR=y
+GT_BE98_OPEN_WIFI_MODULE_MAKE_OPTS += BCA_DOR=y BCA_DOR_RX=y
 endif
 # the MLO build (driver/Makefile `mlo`): one multi-radio wiphy, the MLO group on, the shipped parameter set
 # the single-radio build's options (no BCA_MLO_CFLAGS), taken before the MLO flag is added
