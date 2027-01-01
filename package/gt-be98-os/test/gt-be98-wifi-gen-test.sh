@@ -953,6 +953,26 @@ check "a fixed channel: neither key does anything" "0 - - -  0 1 1" "$r $(fl) $(
 ap DE 'radio=2g\nchannel=auto\nacs_ch13=2\n'; check "acs_ch13=2: refused" "1" "$r"
 ap DE 'radio=5gl\nchannel=auto\nacs_dfs=no\n'; check "acs_dfs=no: refused" "1" "$r"
 check "-F: feature acs_ch13, acs_dfs" "2" "$($SH "$G" -F | grep -cE '^feature (acs_ch13|acs_dfs) 1$')"
+# ---- 10b3c3. beacon_int= (every radio), legacy_b= (2g), opt_group_rekey= (a network) ----
+b8() { grep -c "^$2" "$T/o/hdr-$1"; }
+{ net 1 a sae password1 "2g 5gl" 1; net 2 b psk2 password2 2g 2; net 3 o open - 2g 3; } | grep -v '^passphrase=-$' > "$T/e0"; rm -f "$T/slots"; gen "$T/e0"
+check "row 8: without the keys: none of their lines" "0 0" "$? $(cat "$T"/o/hdr-* "$T"/o/sec-* | grep -c '^beacon_int\|^supported_rates\|^basic_rates\|^wpa_group_rekey')"
+{ printf 'radio=2g\nbeacon_int=200\nlegacy_b=0\nradio=5gl\nlegacy_b=1\n'; sed 's/^ssid=b$/&\nopt_group_rekey=3600/;s/^ssid=o$/&\nopt_group_rekey=3600/' "$T/e0"; } > "$T/e1"; rm -f "$T/slots"; gen "$T/e1"
+check "beacon_int=200: on its radio alone" "0 1 0" "$? $(b8 bcawl3 'beacon_int=200$') $(b8 bcawl0 beacon_int)"
+check "legacy_b=0: the rates from 6 Mbit/s up, 6, 12 and 24 basic; 5 GHz has no such line" "supported_rates=60 90 120 180 240 360 480 540|basic_rates=60 120 240| 0" \
+	"$(grep '^supported_rates\|^basic_rates' "$T/o/hdr-bcawl3" | tr '\n' '|') $(b8 bcawl0 supported_rates)"
+{ printf 'radio=2g\nlegacy_b=1\n'; net 1 a sae password1 2g 1; } > "$T/e4"; rm -f "$T/slots"; gen "$T/e4"; check "legacy_b=1: no such line (the default)" "0 0" "$? $(b8 bcawl3 supported_rates)"; rm -f "$T/slots"; gen "$T/e1"
+check "opt_group_rekey: on its network alone, nothing on an open one" "1 0 0" "$(grep -c '^wpa_group_rekey=3600$' "$T/o/sec-bcawl3-1") $(grep -c '^wpa_group_rekey' "$T/o/sec-bcawl3") $(grep -c '^wpa_group_rekey' "$T/o/sec-bcawl3-2")"
+conf_ok "row 8"
+{ printf 'country=DE\nradio=6g\nbeacon_int=200\nradio=2g\nbeacon_int=200\n'; net 1 a sae password1 "2g 5gh 6g" 1; printf 'mld_ap=1\nopt_group_rekey=0\n'; } > "$T/e2"; rm -f "$T/slots"; gen "$T/e2" -c -M 1
+check "multi-link network: beacon_int is ignored on the radio of a link, with a warning, not on 2.4 GHz; the key interval on both links" "0 0 1 1 2" \
+	"$? $(b8 bcawl2 beacon_int) $(b8 bcawl3 'beacon_int=200$') $(grep -c 'radio 6g: beacon_int=200 ignored' "$T/err") $(cat "$T"/o/sec-*-mld0 | grep -cx 'wpa_group_rekey=0')"
+check "row 8: features" 3 "$($SH "$G" -F | grep -c '^feature \(beacon_int\|legacy_b\|group_rekey\) 1$')"
+rm -f "$T/slots"; gen "$T/a0"
+for v in beacon_int=49 beacon_int=1001 beacon_int=x beacon_int= legacy_b=2 legacy_b=; do { printf 'radio=2g\n%s\n' "$v"; net 1 a sae password1 2g 1; } > "$T/r"; refuse "radio $v" "$T/r"; done
+for v in 59 604801 x; do { net 1 a sae password1 2g 1; echo "opt_group_rekey=$v"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"; printf '%s ' "$? $(cat "$T"/o/sec-* | grep -c '^wpa_group_rekey')"; done > "$T/e3"
+check "opt_group_rekey out of range: left out, the network runs" "0 0 0 0 0 0 " "$(cat "$T/e3")"
+rm -f "$T/slots"; gen "$T/a0"
 # ---- 10b3d. 5gh chanlist in every country (owner 11-17): no block holding
 # the weather-radar channels 120-128 (600 s CAC), so a move after a radar never
 # lands on one. hostapd 2.12 dfs.c checks chanlist on a block's FIRST channel
@@ -2112,6 +2132,29 @@ gen "$T/s3c" -T '3 12:00'
 check "schedule_default=off, time known, in window: on" "net 1 on|" "$(cat "$T/o/sched")|$(grep '^park ' "$T/o/plan")"
 { net 1 a sae password1 2g 1; printf 'schedule=daily@08:00-20:00\nschedule_default=maybe\n'; } > "$T/s3d"
 gen "$T/s3d"; check "schedule_default=maybe: refused" "yes" "$(grep -q 'schedule_default=maybe refused' "$T/err" && echo yes || echo no)"
+# until=: a network that ends by itself
+U=1767312000
+{ net 1 a sae password1 2g 1; net 2 guest sae password2 "2g 5gl" 2; echo until=$U; } > "$T/u1"
+us() { rm -f "$T/slots"; gen "$T/u1" -T '4 12:00 1'; gen "$T/u1" ${1:+-T "$1"}; echo "$? $(cat "$T/o/sched") $(awk '$1 == "bss" { print $3 }' "$T/o/plan" | tr '\n' ' ')"; }
+check "until: before its time the network runs, a second later it is over, for good" "0 net 2 on bcawl3 bcawl3-1 bcawl0 |0 net 2 off bcawl3 |0 net 2 off bcawl3 " \
+	"$(us "4 12:00 $((U - 1))")|$(us "4 12:00 $U")|$(us "5 12:00 $((U + 86400))")"
+check "until: no trusted time, or one without the seconds: off (it may be over)" "0 net 2 off bcawl3 |0 net 2 off bcawl3 " "$(us)|$(us '4 12:00')"
+echo schedule_default=on >> "$T/u1"; echo schedule=daily@08:00-20:00 >> "$T/u1"
+check "until with a schedule: both must let it run; without the time it is off whatever schedule_default says" "0 net 2 on bcawl3 bcawl3-1 bcawl0 |0 net 2 off bcawl3 |0 net 2 off bcawl3 |0 net 2 off bcawl3 " \
+	"$(us "4 12:00 $((U - 1))")|$(us "4 21:00 $((U - 1))")|$(us "4 12:00 $U")|$(us)"
+{ net 2 guest sae password2 2g 2; echo until=$U; net 1 a sae password1 2g 1; } > "$T/u1"
+check "until: the radio's first BSS: parked when it ends, the other one stays where it is" "0 net 2 off bcawl3 bcawl3-1 park 2g bcawl3 bcawl3 2" "$(us "4 12:00 $U")$(grep '^park ' "$T/o/plan")"
+{ net 1 a owe-transition - "2g 5gl" 1; echo until=$U; net 2 b sae password2 2g 2; } | grep -v '^passphrase=-$' > "$T/u1"
+ub() { us "4 12:00 $1" > /dev/null; echo "$(grep -c '^bss ' "$T/o/plan") $(grep -c '^park ' "$T/o/plan") $(cat "$T/o/sched")"; }
+check "until: owe-transition: both halves on both bands end together (the first BSS of 2.4 GHz parked), one line for it" "5 0 net 1 on|2 1 net 1 off" "$(ub $((U - 1)))|$(ub $U)"
+check "until: feature until 1" 1 "$($SH "$G" -F | grep -c '^feature until 1$')"
+{ net 1 a sae password1 2g 1; echo until=soon; net 2 b sae password2 2g 2; } > "$T/r"; rm -f "$T/slots"; gen "$T/r" -S -T "4 12:00 $((U - 1))"
+check "until: a value that cannot be read: the network is off with -S, the other runs" "0 1 1" "$? $(grep -c '^skipped 1$' "$T/o/plan") $(grep -c '^bss ' "$T/o/plan")"
+rm -f "$T/slots"; gen "$T/a0"
+for v in "" 0 soon 176731200 17673120000 -767312000 "$U x" 1767312000.5; do { net 1 a sae password1 2g 1; echo "until=$v"; } > "$T/r"; refuse "until=$v" "$T/r"; done
+{ net 1 a sae password1 "5gh 6g" 1; printf 'mld_ap=1\nuntil=%s\n' $U; } > "$T/r"; rm -f "$T/slots"; gen "$T/r" -M 1
+check "until on a multi-link network: refused, and why" "1 1" "$? $(grep -c 'mld_ap=1 refused with until=' "$T/err")"
+for v in '4 12:00 x' '4 12:00 ' '4 12:00 1 2' '4 12:00 0'; do gen "$T/u1" -T "$v"; printf '%s ' $?; done > "$T/u1.rc"; check "-T: a third field that is no number of seconds: refused" "1 1 1 1 " "$(cat "$T/u1.rc")"
 # the limit counts the networks that are off
 for i in 1 2 3 4 5; do net $i n$i sae password$i 2g $i; [ $i = 5 ] && printf 'schedule=mon@08:00-09:00\n'; done > "$T/r"
 gen "$T/r" -T '2 12:00'; check "5 networks on a 4-BSS radio, one scheduled off: still refused" "1 yes" "$? $(grep -q 'at most 4 per radio' "$T/err" && echo yes || echo no)"

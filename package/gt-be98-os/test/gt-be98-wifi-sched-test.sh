@@ -20,7 +20,7 @@ check() {
 export GT_BE98_CONFD="$T/confd" GT_BE98_RUN="$T/run" GT_BE98_WIFI_GEN="$G" FAKE="$T"
 mkdir -p "$T/confd" "$T/run/gt-be98-wifi/gen" "$T/bin"
 # date: prints $FAKE/date and records the TZ it ran with
-printf '#!/bin/sh\necho "${TZ-unset}" > "$FAKE/tz"\ncat "$FAKE/date"\n' > "$T/bin/date"
+printf '#!/bin/sh\necho "${TZ-unset}" > "$FAKE/tz"\nd=$(cat "$FAKE/date"); case $d in *:*" "*|garbage) echo "$d" ;; *) echo "$d 1767312000" ;; esac\n' > "$T/bin/date"
 printf '#!/bin/sh\necho reload >> "$FAKE/reloads"\n' > "$T/bin/reload"
 chmod +x "$T/bin/"*
 export GT_BE98_DATE="$T/bin/date" GT_BE98_RELOAD="$T/bin/reload"
@@ -28,12 +28,14 @@ export GT_BE98_DATE="$T/bin/date" GT_BE98_RELOAD="$T/bin/reload"
 now() { $SH "$S" now; }
 
 # ---- now ----
-echo '3 14:05' > "$T/date"
+echo '3 14:05 1767312000' > "$T/date"
 r=$(GT_BE98_CLOCK=synced now); check "now: prints D HH:MM" "3 14:05" "$r"
+r=$(GT_BE98_CLOCK=synced $SH "$S" now epoch); check "now epoch: the seconds behind it" "3 14:05 1767312000" "$r"
+r=$(GT_BE98_CLOCK=unsynced $SH "$S" now epoch); c=$?; check "now epoch: clock not synchronised -> nothing, exit 1" " 1" "$r $c"
 r=$(GT_BE98_CLOCK=unsynced now); c=$?; check "now: clock not synchronised -> nothing, exit 1" " 1" "$r $c"
 echo 'garbage' > "$T/date"
 r=$(GT_BE98_CLOCK=synced now); c=$?; check "now: an unreadable date -> exit 1" " 1" "$r $c"
-echo '3 14:05' > "$T/date"
+echo '3 14:05 1767312000' > "$T/date"
 printf 'WIFI_SCHED_TZ="CET-1CEST,M3.5.0,M10.5.0/3"\n' > "$T/confd/gt-be98-wifi"
 GT_BE98_CLOCK=synced now > /dev/null; check "now: TZ from conf.d" "CET-1CEST,M3.5.0,M10.5.0/3" "$(cat "$T/tz")"
 printf 'WIFI_SCHED_TZ=UTC0\n' > "$T/confd/gt-be98-wifi-ap"
@@ -74,6 +76,13 @@ echo '1 23:30' > "$T/date"
 check "check: a radio schedule off: one reload" "0 1" "$(tick)"
 check "check: the generator's state for it" "net 2 off
 radio 2g off" "$($SH "$G" -n "$L" -Q -T '1 23:30')"
+# ---- until=: a network that ends by itself, without any schedule= in the list ----
+{ sed '/^schedule=/d' "$L.keep"; echo until=1767312000; } > "$L"; echo 'net 2 on' > "$T/run/gt-be98-wifi/gen/sched"
+echo '4 23:59 1767311999' > "$T/date"; check "until: a second before the end: no reload" "0 0" "$(tick)"
+echo '5 00:00 1767312000' > "$T/date"; check "until: the end: one reload" "0 1" "$(tick)"
+echo 'net 2 off' > "$T/run/gt-be98-wifi/gen/sched"; check "until: over: none any more" "0 0" "$(tick)"
+: > "$T/run/gt-be98-wifi/gen/sched"; check "until: no schedule= in the list and none running: until= alone is looked at" "0 1" "$(tick)"; echo 'net 2 off' > "$T/run/gt-be98-wifi/gen/sched"
+echo '4 20:00 1767300000' > "$T/date"; check "until: off since the start, now the clock is known and it is not over: one reload" "0 1" "$(tick)"
 # ---- a client Wi-Fi bound to a network (station= vlan=): judged as the service judges it ----
 export GT_BE98_NETWORKS="$T/objs" GT_BE98_LOG="$T/log"
 printf 'network=10 vlan=10 mode=bridge\n' > "$GT_BE98_NETWORKS"

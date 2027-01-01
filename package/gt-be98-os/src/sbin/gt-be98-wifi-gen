@@ -14,7 +14,7 @@
 #   gt-be98-wifi-gen -n NETWORKS -o OUTDIR [-s SLOTS] [-m "2g=MAC 5gl=MAC ..."]
 #                    [-d "2g=bcawl3 5gl=bcawl0 5gh=bcawl1 6g=bcawl2"]
 #                    [-C MAX_BSS] [-x CTRL_DIR] [-c] [-R 0|1] [-K 0|1] [-N]
-#                    [-T "D HH:MM"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
+#                    [-T "D HH:MM [SECONDS]"] [-Q] [-U "2g=MHz ..."] [-X STA_CTRL_DIR] [-S]
 #                    [-B "BANDS"] [-L NETWORK_OBJECTS] [-M 0|1]
 #                    [-A "2g=CH,CH,... 5gl=... 5gh=... 6g=..."|-A -] [-Z "MAC ..."]
 #                    [-G 2|3]
@@ -82,7 +82,7 @@
 #       nothing is named opt_<name>. One this version does not know is left
 #       out with a warning, with or without -S, and the network runs. Every
 #       other unknown key keeps the network off, because it may be what
-#       limits who gets in or what they reach: security, block, allow, isolate,
+#       limits who gets in or what they reach: security, block, allow, until, isolate,
 #       vlan, more passwords, sae_pk, sae_h2e_only, ocv, transition_disable,
 #       beacon_prot, schedule, max_clients and their like are never opt_.
 #       List-wide errors still refuse the list: country=, a channel or width
@@ -92,7 +92,8 @@
 #   -T  the local time the schedules are evaluated at: D = ISO weekday
 #       (1 = Monday .. 7 = Sunday, `date +%u`), HH:MM. Without -T every
 #       schedule is checked but treated as on (the service passes -T only
-#       when the clock is synchronised: gt-be98-wifi-sched now)
+#       when the clock is synchronised: gt-be98-wifi-sched now). A third
+#       field, the seconds since 1970, is what until= is judged by
 #   -Q  query: check the list, print the schedule state (OUTDIR/sched
 #       format, below) on stdout and write nothing; -o is not needed
 #   -U  the frequency (MHz) each ASSOCIATED station is on, "band=MHz ...":
@@ -393,6 +394,19 @@
 #                                   is a radar channel: ignored with a warning.
 #                                   freqlist=, which the later moves (reacs)
 #                                   follow too. -F: feature acs_ch13, acs_dfs
+#     beacon_int=50..1000           the beacon interval in TU (1.024 ms),
+#                                   default 100; every network of the radio.
+#                                   Ignored with a warning on a radio with a
+#                                   link of a multi-link network.
+#                                   -F: feature beacon_int
+#     legacy_b=0|1                  2g: default 1; 0 = no 802.11b (1, 2, 5.5
+#                                   and 11 Mbit/s): beacons and broadcasts go
+#                                   at 6 Mbit/s and take less of the air, a
+#                                   device of before 2003 cannot join.
+#                                   supported_rates=, basic_rates=.
+#                                   -F: feature legacy_b
+#                                   (No key for the RTS threshold: hostapd
+#                                   sets it for all radios of a wiphy at once)
 #     zwdfs=0|1                     5gl/5gh: zero-wait DFS, hostapd
 #                                   enable_background_radar=1 (the driver
 #                                   runs the CAC of a DFS channel= in the
@@ -634,6 +648,19 @@
 #                                   not synchronised (no RTC: until NTP
 #                                   answers); default on. Ignored
 #                                   without a schedule=
+#     until=SECONDS                 a network that ends by itself (a guest
+#                                   network for some hours): it runs until
+#                                   this time (seconds since 1970, 10 digits),
+#                                   and is off from then on, like a network
+#                                   outside its schedule= (which may be given
+#                                   too: both must let it run). It never comes
+#                                   back by itself; the entry stays in the list.
+#                                   Without a synchronised clock it is OFF,
+#                                   whatever schedule_default= says: nobody
+#                                   knows whether it has ended. A value that
+#                                   cannot be read keeps the network off. Not
+#                                   on a multi-link network (refused, as
+#                                   schedule= is). -F: feature until
 #     airtime_weight=1..1000        hostapd airtime_bss_weight: radio
 #                                   airtime=1, the weight of its stations
 #                                   (mac80211 default 256); 2|3, the BSS's
@@ -915,6 +942,11 @@
 #                                   gt-be98-wifi-steer 2. (h). Not for devices
 #                                   on a multi-link network's links.
 #                                   -F: feature kick_weak
+#     opt_group_rekey=0|60..604800  seconds between two group keys (hostapd
+#                                   wpa_group_rekey); 0 = never; absent:
+#                                   hostapd's 86400. Each change wakes every
+#                                   device. Nothing on an open network.
+#                                   -F: feature group_rekey
 #     ocv=0|1                       WPA3 release 3 operating channel
 #                                   validation, default 0: ocv=1 in every
 #                                   BSS of the network with PMF (the OCI in
@@ -1565,6 +1597,7 @@ features() {
 	feature block 1
 	feature block_mlo 1
 	feature allow 1
+	feature until 1
 	feature client_move 1
 	feature enterprise 1
 	feature width320 1
@@ -1579,6 +1612,9 @@ features() {
 	feature reacs 1
 	feature acs_ch13 1
 	feature acs_dfs 1
+	feature beacon_int 1
+	feature legacy_b 1
+	feature group_rekey 1
 	feature monitor 1
 	feature led 1
 	feature txpower 1
@@ -1647,9 +1683,11 @@ done
 [ "$QUERY" = 1 ] && [ -z "$OUT" ] && OUT=/dev/null
 [ -n "$NETS" ] && [ -n "$OUT" ] || usage
 [ -f "$NETS" ] || { echo "gt-be98-wifi-gen: $NETS: no such file" >&2; exit 1; }
-case "$NOW" in
+t=$NOW
+case "$NOW" in ?\ ??:??\ [1-9]*) case "${NOW##* }" in *[!0-9]*) ;; *) t=${NOW% *} ;; esac ;; esac	# the seconds since 1970 behind it
+case "$t" in
 ''|[1-7]\ [01][0-9]:[0-5][0-9]|[1-7]\ 2[0-3]:[0-5][0-9]) ;;
-*) echo "gt-be98-wifi-gen: -T $NOW: \"D HH:MM\", D = 1 (Monday) .. 7" >&2; exit 1 ;;
+*) echo "gt-be98-wifi-gen: -T $NOW: \"D HH:MM [SECONDS]\", D = 1 (Monday) .. 7" >&2; exit 1 ;;
 esac
 case "$CAP" in [1-8]) ;; *) echo "gt-be98-wifi-gen: -C $CAP: 1..8" >&2; exit 1 ;; esac
 case "$HT40_2G" in 0|1) ;; *) echo "gt-be98-wifi-gen: HT40_2G=$HT40_2G: 0 or 1" >&2; exit 1 ;; esac
@@ -2185,6 +2223,7 @@ function mldcheck(i, tag,    b, li, n, nl, j, ch, w) {
 	if (rep[i] || rtd[i] != "") { nerrf(i, tag ": mld_ap=1 needs a vlan= network (not repeated or routed)"); return }
 	if (hid[i]) { nerrf(i, tag ": mld_ap=1 refused with hidden=1 (the links announce each other: a hidden MLD is not offered)"); return }
 	if (nsch[i] != "") { nerrf(i, tag ": mld_ap=1 refused with a schedule (each change of the multi-link device restarts every Wi-Fi radio)"); return }
+	if (i in unt) { nerrf(i, tag ": mld_ap=1 refused with until= (the end would restart every Wi-Fi radio)"); return }
 	# the members of the firmware MLO group = the link radios: 6g and 5gh
 	# (open-wifi MLO-TWO-MEMBERS: the 2.4 GHz radio is a plain radio, MLO-PROD2
 	# 23), and 2g with mld_2g=1 (MLO-3LINK-2G4: the third link, a member again)
@@ -2304,7 +2343,7 @@ BEGIN {
 		}
 		close(netobjf)
 	}
-	if (havenow) { split(now, t, " "); tdow = t[1] + 0; tmin = hm(t[2]) }
+	if (havenow) { split(now, t, " "); tdow = t[1] + 0; tmin = hm(t[2]); tsec = t[3] + 0 }
 }
 # ---- slot state: "<band> <slot> <net> <index>" ----
 FILENAME == slotsf {
@@ -2430,6 +2469,8 @@ cur == "r" {
 	# what channel=auto may pick (header)
 	else if (k == "acs_ch13" && (v == "0" || v == "1")) racs13[cr] = v + 0
 	else if (k == "acs_dfs" && (v == "0" || v == "1")) racsdfs[cr] = v + 0
+	else if (k == "beacon_int" && v ~ /^[1-9][0-9]+$/ && v + 0 >= 50 && v + 0 <= 1000) rbint[cr] = v + 0
+	else if (k == "legacy_b" && (v == "0" || v == "1")) rnob[cr] = (v == "0")
 	# channel=auto: ACS (hostapd channel=acs_survey); the last channel= wins
 	else if (k == "channel" && v == "auto") { racs[cr] = 1; delete rch[cr] }
 	else if (k == "width" && (v == "20" || v == "40" || v == "80" || v == "160" || v == "320")) rw[cr] = v + 0
@@ -2526,6 +2567,7 @@ cur == "n" {
 	else if (k == "onboard" && (v == "0" || v == "1")) onb[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
 	else if (k == "opt_kick_weak" && (v == "0" || v == "1")) kick[ci] = v + 0
+	else if (k == "opt_group_rekey" && (v == "0" || v ~ /^[1-9][0-9]+$/ && v + 0 >= 60 && v + 0 <= 604800)) gtkre[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
 	# [QOS] the QoS Map Set (hostapd qos_map_set); qmap[] holds the hostapd value
 	else if (k == "qos_map" && v == "off") delete qmap[ci]
@@ -2537,6 +2579,7 @@ cur == "n" {
 	else if (k == "scs" && (v == "0" || v == "1")) scs[ci] = v + 0
 	else if (k == "schedule" && (v == "" || schedok(v))) nsch[ci] = v
 	else if (k == "schedule_default" && (v == "on" || v == "off")) nsdef[ci] = v
+	else if (k == "until" && v ~ /^[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/) unt[ci] = v + 0
 	else if (k == "airtime_weight" && isnum(v) && v + 0 >= 1 && v + 0 <= 1000) aw[ci] = v + 0
 	else if (k == "airtime_limit" && (v == "0" || v == "1")) alim[ci] = v + 0
 	else if (k == "airtime_sta_weight" && airsta(v) && nasw[ci] < 64) {
@@ -2567,7 +2610,7 @@ cur == "n" {
 	# a custom address (checked in END): bssid= (one band) or bssid.<band>=
 	else if (k == "bssid" && parsemac(v, tmo)) cmac0[ci] = tolower(v)
 	else if (k ~ /^bssid\./ && validband(substr(k, 7)) && parsemac(v, tmo)) cmac[ci, substr(k, 7)] = tolower(v)
-	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
+	else if (k ~ /^(repeated|hidden|isolate|wds|mld_ap|mld_2g|mld_off|kv|wps|dpp|dpp_akm|onboard|ocv|sae_h2e_only|transition_disable|beacon_prot|multicast_to_unicast|proxy_arp|na_mcast_to_ucast|dtim_period|steer|max_clients|qos_map|mscs|scs|schedule|schedule_default|until|airtime_weight|airtime_limit|airtime_sta_weight|block|rate_down|rate_up|rate_sta|slot\.[0-9a-z]+|mac\.[0-9a-z]+|bssid|bssid\.[0-9a-z]+)$/) nerrf(ci, "network " net[ci] ": " k "=" v " refused")
 	# an extra of a later system that restricts nothing (header -S): the extra is lost, not the network
 	else if (k ~ /^opt_[a-z0-9_]+$/) warn("network " net[ci] ": " k " ignored: this system does not know it")
 	else nerrf(ci, "network " net[ci] ": unknown key " k)	# never echo a value that may be a secret
@@ -2844,7 +2887,7 @@ END {
 	# slot, no net/routed/repeated line; no schedule)
 	for (i = 1; i <= nnet; i++) if (i in bad) {
 		for (bi = 1; bi <= nbands; bi++) delete hasb[i, BANDS[bi]]
-		nsch[i] = ""
+		nsch[i] = ""; delete unt[i]
 	}
 	# the bridge of each SSID (header -L): a routed or repeated SSID its own
 	# brwifiID; a vlan= SSID the bridge of its network (the -L object of its VLAN), else
@@ -2953,6 +2996,7 @@ END {
 		for (bi = 1; bi <= nbands; bi++) if (BANDS[bi] != "6g" && ((i, BANDS[bi]) in hasb)) hasb[ci, BANDS[bi]] = 1
 		vlan[ci] = vlan[i]; rtd[ci] = rtd[i]; rep[ci] = rep[i]; nbr[ci] = nbr[i]; iso[ci] = iso[i]; maxc[ci] = maxc[i]
 		nsch[ci] = nsch[i]; if (i in nsdef) nsdef[ci] = nsdef[i]
+		if (i in unt) unt[ci] = unt[i]
 		wds[ci] = wds[i]; kv[ci] = kv[i]; steer[ci] = steer[i]; mcu[ci] = mcu[i]; parp[ci] = parp[i]; namc[ci] = namc[i]
 		dtim[ci] = dtim[i]; ocv[ci] = ocv[i]; tdis[ci] = tdis[i]; bprot[ci] = bprot[i]
 		if (i in qmap) qmap[ci] = qmap[i]
@@ -3182,12 +3226,14 @@ END {
 	# without a trusted time (no -T) a schedule takes its schedule_default
 	# (on unless set off): a children network may stay off until NTP answers
 	for (i = 1; i <= nnet; i++) noff[i] = (nsch[i] != "" && (havenow ? !schedon(nsch[i], tdow, tmin) : nsdef[i] == "off")) ? 1 : 0
+	# until=: over, or nobody knows (tsec 0: no trusted time)
+	for (i in unt) if (!tsec || tsec >= unt[i]) noff[i] = 1
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
 		roff[b] = (rsch[b] != "" && (havenow ? !schedon(rsch[b], tdow, tmin) : rsdef[b] == "off")) ? 1 : 0
 	}
 	sch = ""
-	for (i = 1; i <= nnet; i++) if (nsch[i] != "" && !owetp[i]) sch = sch "net " net[i] " " (noff[i] ? "off" : "on") "\n"
+	for (i = 1; i <= nnet; i++) if ((nsch[i] != "" || (i in unt)) && !owetp[i]) sch = sch "net " net[i] " " (noff[i] ? "off" : "on") "\n"
 	for (bi = 1; bi <= nbands; bi++) { b = BANDS[bi]; if (rsch[b] != "") sch = sch "radio " b " " (roff[b] ? "off" : "on") "\n" }
 	if (query) { printf "%s", sch; exit 0 }
 
@@ -3464,6 +3510,7 @@ END {
 		if (b == "2g") {
 			print "hw_mode=g" > hdr; print "channel=" (acs ? "acs_survey" : ch) > hdr; print "ieee80211n=1" > hdr
 			if (acs && !racs13[b]) print "freqlist=2412-2462" > hdr
+			if (rnob[b]) { print "supported_rates=60 90 120 180 240 360 480 540" > hdr; print "basic_rates=60 120 240" > hdr }
 			if (w == 40) print "ht_capab=[HT40" ht40(b, ch) "]" > hdr
 			# HE/EHT (header: ax=, be=); 20/40 MHz: no operation width lines
 			if (rax[b]) print "ieee80211ax=1" > hdr
@@ -3634,6 +3681,12 @@ END {
 			}
 			if (mw == "" && r > 1) print "mbssid=1" > hdr
 			else if (mw != "") warn("radio " b ": mbssid=1 ignored: " mw)
+		}
+		if (b in rbint) {	# not beside an MLD link: the links of a device share their timing
+			r = 0
+			for (k = 0; k < cap; k++) if ((i = used[b, k]) != "" && mlk[i]) r = 1
+			if (r) warn("radio " b ": beacon_int=" rbint[b] " ignored: a link of a multi-link network runs on the radio")
+			else print "beacon_int=" rbint[b] > hdr
 		}
 		if (ccok && country != "") {
 			print "country_code=" country > hdr; print "ieee80211d=1" > hdr
@@ -3817,6 +3870,7 @@ END {
 				# firmware renders the pairwise list from these (ap_algos_from_crypto: GCMP-256 then
 				# CCMP, the order hostapd writes); sae-ext-only: GCMP-256 alone (group cipher GCMP-256)
 				print "wpa=2" > f; print "rsn_pairwise=" (s == "sae-ext" ? "CCMP GCMP-256" : (s == "sae-ext-only" || s == "wpa3-eap-192") ? "GCMP-256" : "CCMP") > f
+				if (blof[i] in gtkre) print "wpa_group_rekey=" gtkre[blof[i]] > f	# a link, an OWE half: its network's
 				if (s == "owe") {
 					print "wpa_key_mgmt=OWE" > f; print "ieee80211w=2" > f
 					# no PMKSA caching on OWE: the firmware composes the association

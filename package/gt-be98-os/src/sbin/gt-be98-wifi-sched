@@ -7,7 +7,9 @@
 #   gt-be98-wifi-sched now     print the local time the schedules are read at,
 #                              "D HH:MM" (D = 1 Monday .. 7 Sunday), and exit
 #                              0, only when the clock is synchronised (chrony:
-#                              leap status Normal); exit 1 otherwise
+#                              leap status Normal); exit 1 otherwise. `now
+#                              epoch`: the seconds since 1970 behind it, for
+#                              the networks that end by themselves (until=)
 #   gt-be98-wifi-sched check   once: when the schedule state now differs from
 #                              the one gt-be98-wifi applied ($STATE/gen/sched),
 #                              `rc-service gt-be98-wifi reload` (which removes
@@ -20,7 +22,8 @@
 # radio takes its schedule_default (on unless set off: a kids' network may
 # stay off until the time is known), and gt-be98-wifi logs it. On is the
 # default because failing closed would leave a box without NTP without
-# Wi-Fi.
+# Wi-Fi. A network with until= (it ends by itself) is off until the clock is
+# known: it may be over.
 #
 # Settings (parsed, not sourced; /etc/conf.d/gt-be98-wifi-ap wins over
 # /etc/conf.d/gt-be98-wifi):
@@ -73,8 +76,9 @@ cmd_now() {
 	local d
 	settings
 	clock_synced || return 1
-	d=$(${GT_BE98_DATE:-date} +'%u %H:%M') || return 1
-	case "$d" in [1-7]\ [0-2][0-9]:[0-5][0-9]) echo "$d" ;; *) return 1 ;; esac
+	d=$(${GT_BE98_DATE:-date} +'%u %H:%M %s') || return 1	# one reading of the clock for both
+	case "$d" in [1-7]\ [0-2][0-9]:[0-5][0-9]\ [1-9]*[0-9]) ;; *) return 1 ;; esac
+	if [ "${1:-}" = epoch ]; then echo "$d"; else echo "${d% *}"; fi
 }
 
 cmd_check() {
@@ -84,11 +88,11 @@ cmd_check() {
 	# the service is not running this list
 	[ -f "$STATE/gen/plan" ] || return 0
 	cur=$(cat "$STATE/gen/sched" 2>/dev/null)
-	if ! grep -q '^[[:space:]]*schedule=[^[:space:]]' "$NETS"; then
+	if ! grep -q '^[[:space:]]*\(schedule\|until\)=[^[:space:]]' "$NETS"; then
 		# no schedule (any more): a reload only if one is still applied
 		[ -n "$cur" ] || return 0
 	fi
-	now=$(cmd_now) || return 0	# no trusted time: leave things as they run
+	now=$(cmd_now epoch) || return 0	# no trusted time: leave things as they run
 	# the list is read with the options the service read it with, else the
 	# generator may refuse here what runs there (a station= with vlan= needs
 	# -L: such a list froze every schedule). -S as the service: a skipped
@@ -106,7 +110,7 @@ cmd_check() {
 	fi
 	rm -f "$STATE/sched.refused" "$STATE/sched.err"
 	[ "$want" = "$cur" ] && return 0
-	log "$(echo "$now" | cut -c3-) schedule [$(echo $want)] (running: [$(echo $cur)]): reloading gt-be98-wifi"
+	log "$(echo "$now" | cut -c3-7) schedule [$(echo $want)] (running: [$(echo $cur)]): reloading gt-be98-wifi"
 	${GT_BE98_RELOAD:-rc-service gt-be98-wifi reload} > /dev/null 2>&1 ||
 		log "gt-be98-wifi reload failed: retried at the next minute"
 	return 0
@@ -127,7 +131,7 @@ cmd_run() {
 }
 
 case "${1:-}" in
-now) cmd_now ;;
+now) cmd_now "${2:-}" ;;
 check) cmd_check ;;
 run) cmd_run ;;
 *) sed -n '/^#   gt-be98-wifi-sched now/,/^#   *daemon gt-be98-wifi/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

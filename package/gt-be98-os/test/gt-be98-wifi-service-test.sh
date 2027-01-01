@@ -450,6 +450,11 @@ check "schedule, clock not synchronised: every network runs, warned" "0 - net 2 
 	"$rc -$cmds $(cat "$G/sched") $(grep -q 'schedules are not applied' "$T/out" && echo yes || echo no)"
 : > "$T/nets"; apply
 
+# a network that ends by itself (until=), no schedule= in the list: the seconds reach the generator
+{ net 1 always sae password1 2g 1; net 2 guest sae password2 2g 2; echo until=1767312000; } > "$T/nets"
+echo '4 12:00 1767311999' > "$T/now"; apply; check "until: before the end: both BSSes" "0 net 2 on bcawl3 bcawl3-1" "$rc $(cat "$G/sched") $(awk '$1 == "bss" { print $3 }' "$G/plan" | tr '\n' ' ' | sed 's/ $//')"
+echo '4 12:01 1767312000' > "$T/now"; apply; check "until: the end: its BSS removed alone" "0 REMOVE bcawl3-1 net 2 off" "$rc $cmds $(cat "$G/sched")"
+rm -f "$T/now"; : > "$T/out"; apply; check "until: clock not synchronised: off, and said" "0 - net 2 off yes" "$rc -$cmds $(cat "$G/sched") $(grep -q 'ends by itself (until=) is off' "$T/out" && echo yes || echo no)"
 # 15b. [wifisched] the radio's FIRST BSS scheduled off while another runs:
 # PARKED (its stations deauthenticated, STOP_AP), never removed (a REMOVE of
 # a first BSS is the whole radio); on again: UPDATE_BEACON + REKEY_GTK

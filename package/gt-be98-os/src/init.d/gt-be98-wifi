@@ -1599,9 +1599,9 @@ gen_networks() {
 	# the first run had not seen. gt-be98-wifi-sched catches up within a minute
 	if [ "${1:-}" != again ]; then
 		GEN_NOW=
-		if grep -q '^[[:space:]]*schedule=[^[:space:]]' "$n"; then
-			GEN_NOW=$("$WIFI_SCHED" now 2>/dev/null) ||
-				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off)"
+		if grep -q '^[[:space:]]*\(schedule\|until\)=[^[:space:]]' "$n"; then
+			GEN_NOW=$("$WIFI_SCHED" now epoch 2>/dev/null) ||
+				ewarn "clock not synchronised (NTP): the Wi-Fi schedules are not applied, each scheduled network and radio takes its schedule_default (on unless set off), a network that ends by itself (until=) is off"
 		fi
 	fi
 	now=${GEN_NOW:-}
