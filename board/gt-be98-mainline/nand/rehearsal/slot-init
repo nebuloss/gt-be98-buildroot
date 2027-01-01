@@ -98,8 +98,9 @@ gate stock_erased_the_old_ones "[ \$(grep -cE ' vol [12] lnum 0$' /tmp/map2) = 2
 part() { head -c $2 $1 > /tmp/part; head -c $((2048 - $2)) /dev/zero | tr '\000' '\377' >> /tmp/part; }
 F=$(sed -n 's/^PEB \([0-9]*\) free$/\1/p' /tmp/map0 | tail -n 1)	# a free block for the records further below
 again() {	# the blocks that matter as at the start: slot 2 committed, one block for each copy
+	local P g
 	echo 0 > $FW; echo "" > $UF
-	for P in $A1 $A2 $B1 $B2 $F; do
+	for P in $A1 $A2 $B1 $B2 $F $(gt-be98-nandtool pebmap $M | sed -n 's/^PEB \([0-9]*\) vol [12] lnum 0$/\1/p'); do	# and every block a commit wrote since
 		flash_erase -q $M $((P * EB)) 1 > /dev/null 2>&1
 		for g in 0 1 2; do
 			dd if=$D/flat.data of=/tmp/p bs=2048 skip=$((P * 64 + g)) count=1 2>/dev/null
@@ -134,15 +135,23 @@ for f in $D/bad_*.vid; do
 	ours; a=$(io); h=$(sha256sum < /dev/ubi0_1); gate "unknown_record_${n}_is_read" "cmp -s $D/bad_$n.raw /dev/ubi0_1"
 	gate "unknown_record_${n}_refused" "! echo '1 1' > $C"; gate "unknown_record_${n}_untouched" "[ '$(more $a)' = '0 0' ] && [ \"\$(sha256sum < /dev/ubi0_1)\" = '$h' ]"; off
 done
-# ---- an error in the middle (UBI's own emulation: the second block header / data write is not done): reported, old record in use
-again; ours; gate before_the_errors "[ $(both) = 22 ]"; off
-for k in 2 4; do
-	n=1; o=2; [ $k = 2 ] || { n=2; o=1; }	# first to slot 1, then back to slot 2
-	ours; echo $k > $DBG/ubi0/tst_emulate_power_cut; echo 1 > $DBG/ubi0/tst_emulate_power_cut_min; echo 1 > $DBG/ubi0/tst_emulate_power_cut_max
-	echo "1 $n" > $C; gate "cut_by_ubi_${k}_is_an_error" "! echo '2 $n' > $C"
-	gate "cut_by_ubi_${k}_old_in_use" "[ $(both) = $n$o ]"; off
-	ours; gate "cut_by_ubi_${k}_next_start" "[ $(both) = $n$o ]"; gate "cut_by_ubi_${k}_finished_later" "echo '2 $n' > $C && [ \$(rec 2) = $n ]"; off
-done
+# ---- an error in the middle: reported, the old record stays in use, and it can be finished later
+#  "cut": UBI's own emulated power cut at the block header. "data", "head": the program operation of the record's page or of the block header fails (fault injection; UBI's own
+#  emulation cannot cut at the data: its switch is two bits wide in 7.3 and the value for it is 4)
+FI=$(find $DBG -name emulate_write_failure | head -n 1)
+gate fault_injection_is_there "[ -d '$FI' ]"
+inject() { echo $1 > $FI/interval; echo 1 > $FI/times; echo 100 > $FI/probability; echo 0x100 > $DBG/ubi0/emulate_failures; }	# the $1th write from here on fails, once
+calm() { echo 0 > $FI/probability; echo 0 > $DBG/ubi0/emulate_failures; }
+again; ours; gate before_the_errors "[ $(both) = 22 ]"
+echo 2 > $DBG/ubi0/tst_emulate_power_cut; echo 1 > $DBG/ubi0/tst_emulate_power_cut_min; echo 1 > $DBG/ubi0/tst_emulate_power_cut_max
+echo "1 1" > $C; gate error_cut_is_reported "! echo '2 1' > $C"; gate error_cut_old_in_use "[ $(both) = 12 ]"; off
+ours; gate error_cut_next_start "[ $(both) = 12 ]"; gate error_cut_finished_later "echo '2 1' > $C && [ \$(rec 2) = 1 ]"; off
+for k in data head; do for c in 1 2; do
+	again; ours; [ $c = 1 ] || echo "1 1" > $C; o=$(both); n=1; [ $k = head ] || n=2
+	inject $n; gate "error_${k}_${c}_is_reported" "! echo '$c 1' > $C"; gate "error_${k}_${c}_was_injected" "[ \$(cat $FI/times) = 0 ]"; calm
+	gate "error_${k}_${c}_old_in_use" "[ $(both) = $o ]"; gate "error_${k}_${c}_tool_finishes" "gt-be98-commit-slot && [ \$(rec 1)\$(rec 2) = 11 ]"; off
+	ours; gate "error_${k}_${c}_next_start" "[ $(both) = 11 ]"; off
+done; done
 
 dmesg | grep -E 'BUG:|WARNING:|Oops|assert failed' | head -n 5 | sed 's/^/RH: LOG /'
 gate kernel_log_clean "! dmesg | grep -qE 'BUG:|WARNING:|Oops|assert failed'"	# with capitals: UBI's own "warning:" about a torn page is wanted here

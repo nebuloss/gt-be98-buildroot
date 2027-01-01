@@ -41,7 +41,7 @@ def lay(c, v, d, flip=None):	# the block of copy c with the first v bytes of its
     open(f, 'wb').write(b.ljust(131072, b'\xff')); return '%d:0:%s' % (peb, f)
 def ask(name, want, *over):
     global bad, n
-    o = subprocess.run([W + '/loader/loader-read', W + '/flash/image.data', *over], capture_output=True, text=True).stdout.strip(); n += 1
+    o = subprocess.run([W + '/loader/loader-read', W + '/flash/image.data', *over], capture_output=True, text=True).stdout.strip().split('\n')[-1]; n += 1	# before it: what the loader's code prints itself
     if o != want: bad += 1; print('LOADER FAIL %s: %s, expected %s' % (name, o, want))
 ask('before', 'slot 2 copy 1')
 done = lay(1, 2048, 2048); steps = list(range(0, 70)) + [128, 512, 2048]; data = list(range(0, 64)) + [100, 263, 264, 512, 1000, 1279]

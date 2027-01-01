@@ -58,10 +58,10 @@ cp "$LINUX_DIR/.config" "$O/.config"
 "$K/scripts/config" --file "$O/.config" \
 	--set-str INITRAMFS_SOURCE "" \
 	--set-str CMDLINE "console=ttyAMA0 rdinit=/init panic=-1 loglevel=6 nandsim.id_bytes=0xc2,0xda,0x90,0x95 nandsim.parts=16,2024 nandsim.bch=8 RH_LOOPS=${RH_LOOPS:-300}" \
-	-e MTD_NAND_NANDSIM -e MTD_NAND_ECC_SW_BCH -e DEBUG_FS \
+	-e MTD_NAND_NANDSIM -e MTD_NAND_ECC_SW_BCH -e DEBUG_FS -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS -e MTD_UBI_FAULT_INJECTION \
 	--set-val MTD_UBI_WL_THRESHOLD 128
 make -s -C "$K" O="$O" ARCH=arm64 CROSS_COMPILE="$CROSS" olddefconfig
-for c in MTD_NAND_NANDSIM=y MTD_NAND_ECC_SW_BCH=y MTD_UBI_WL_THRESHOLD=128 MTD_UBI=y UBIFS_FS=y; do
+for c in MTD_NAND_NANDSIM=y MTD_NAND_ECC_SW_BCH=y MTD_UBI_WL_THRESHOLD=128 MTD_UBI=y MTD_UBI_FAULT_INJECTION=y UBIFS_FS=y; do
 	grep -qx "CONFIG_$c" "$O/.config" || { echo "kernel config: CONFIG_$c missing"; exit 1; }
 done
 grep -q '^# CONFIG_MTD_UBI_FASTMAP is not set' "$O/.config"
