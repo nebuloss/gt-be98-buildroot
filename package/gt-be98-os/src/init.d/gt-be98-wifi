@@ -2270,6 +2270,32 @@ mld_stale() {
 	( ap_override; WIFI_NETWORKS=$(wifi_networks_path); gen_networks ) > /dev/null 2>&1
 	[ -z "$(mld_want)" ]
 }
+# Acceleration "full" (gt-be98-wifi-accel): the network chip also receives for the
+# access points. The driver settles that for each radio when the module is loaded, and
+# such a radio cannot be a client. So a list with a client (station=) is loaded while
+# the chip driver says "standard" ($RUNNER_WLAN 1), and "full" comes back after the
+# load: the processor then receives on every radio (a client may change its band), and
+# the chip still sends. Textual, as mlo_members_want: this runs before the load
+RUNNER_WLAN=${RUNNER_WLAN:-/sys/module/bcm4916_runner/parameters/fc_wlan}
+RUNNER_FLOWS=${RUNNER_FLOWS:-/sys/kernel/debug/bcm4916-runner/flows}
+client_wanted() {
+	local n; n=$(wifi_networks_path)
+	[ -n "$n" ] && grep -Eq '^[[:space:]]*station[[:space:]]*=' "$n" 2>/dev/null
+}
+full_hold() {
+	FULL_HELD=
+	client_wanted && [ "$(cat "$RUNNER_WLAN" 2>/dev/null)" = 2 ] || return 0
+	echo 1 > "$RUNNER_WLAN" && FULL_HELD=1
+}
+full_back() {
+	[ -n "${FULL_HELD:-}" ] || return 0
+	FULL_HELD=
+	echo 2 > "$RUNNER_WLAN" || ewarn "Wi-Fi acceleration: full did not come back after the load of the Wi-Fi driver"
+}
+# 0 = the chip receives on a radio of this load and the list now has a client
+chip_rx_stale() {
+	wifi_loaded && client_wanted && grep -Eq '^wlan_up:.* (chip|cpu)( |$)' "$RUNNER_FLOWS" 2>/dev/null
+}
 # after hostapd is gone: the MLD control sockets and interfaces of every
 # recorded MLD
 mld_down() {
@@ -3135,6 +3161,10 @@ start() {
 		ewarn "the loaded Wi-Fi module runs another MLO member set than the network list asks for (mld_2g): reloading it (MLO-3LINK-2G4)"
 		slog "start: reloading the Wi-Fi module: another MLO member set (mld_2g, MLO-3LINK-2G4)"
 		stale=1
+	elif chip_rx_stale; then
+		ewarn "the network list has a client, and the network chip receives for the radios: reloading the Wi-Fi module"
+		slog "start: reloading the Wi-Fi module: a client, and the network chip receives for the radios"
+		stale=1
 	fi
 	if [ -n "$stale" ]; then
 		ebegin "Unloading bca_pcie_ipc"
@@ -3150,9 +3180,12 @@ start() {
 		ebegin "Loading bca_pcie_ipc ${WIFI_ARGS}"
 		# shellcheck disable=SC2086 # WIFI_ARGS: module parameters
 		k=$(ko_for_list)
+		full_hold
 		if [ -n "$k" ]; then insmod "$k" $WIFI_ARGS
 		else modprobe bca_pcie_ipc $WIFI_ARGS; fi
-		eend $? || { svc_unlock; return 1; }
+		k=$?
+		full_back
+		eend $k || { svc_unlock; return 1; }
 		# [MLO-REBIND-FUTILE] the driver's dead-member messages so far (gt-be98-wifi-reprobe)
 		mkdir -p "$RUNDIR/gt-be98-wifi-mlo" && dmesg 2>/dev/null | grep -c 'MLO-REBIND-FUTILE' > "$RUNDIR/gt-be98-wifi-mlo/futile.base"
 	fi
@@ -3237,6 +3270,10 @@ reload() {
 	elif mlo_members_stale; then
 		ewarn "the MLO group's members change (mld_2g): reloading the Wi-Fi module (the firmware fixes them per load: MLO-3LINK-2G4)"
 		slog "reload: the MLO group's members change (mld_2g): reloading the Wi-Fi module (MLO-3LINK-2G4)"
+		stale=1
+	elif chip_rx_stale; then
+		ewarn "the network list has a client now, and the network chip receives for the radios: reloading the Wi-Fi module"
+		slog "reload: a client, and the network chip receives for the radios: reloading the Wi-Fi module"
 		stale=1
 	fi
 	if [ -n "$stale" ]; then

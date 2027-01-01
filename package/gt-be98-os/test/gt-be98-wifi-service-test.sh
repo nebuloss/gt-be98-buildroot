@@ -1607,6 +1607,27 @@ rc stop; rm -f "$T/run/gt-be98-wifi/mlo.members"; touch "$T/loaded"; : > "$T/mod
 check "3LINK: start on a module loaded without a record (2 members), mld_2g=1: unloaded and loaded with the file" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc|3" \
 	"$(tr '\n' '|' < "$T/modlog")$(cat "$T/run/gt-be98-wifi/mlo.members" 2>/dev/null)"
 rc stop; rm -f "$MLO_MEMBERS_FILE" "$T/run/gt-be98-wifi/mlo.members"; hap_down_all
+# acceleration "full": the chip receives for the access points, never on a load with a client (station=).
+# The fake driver notes what fc_wlan said at its load
+RUNNER_WLAN="$T/fc_wlan"; RUNNER_FLOWS="$T/flows"
+modprobe() { echo "modprobe $1 fc_wlan=$(cat "$RUNNER_WLAN")" >> "$T/modlog"; touch "$T/loaded"; }
+client_list() { mlo_nets 37 0; printf 'station=5gl\nssid=up\nsecurity=psk2\npassphrase=password9\n'; }
+rm -f "$T/loaded"; : > "$T/modlog"; echo 2 > "$T/fc_wlan"; echo 'wlan_up: radio0 host' > "$T/flows"
+mlo_nets > "$T/nets"; rc start
+check "FULL-RX: no client: the driver is loaded at full" "modprobe bca_pcie_ipc fc_wlan=2|2" "$(tr '\n' '|' < "$T/modlog")$(cat "$T/fc_wlan")"
+echo 'wlan_up: radio0 chip radio1 cpu radio3 host' > "$T/flows"; : > "$T/modlog"; rc reload
+check "FULL-RX: no client, the chip receives: a reload leaves the module" "" "$(cat "$T/modlog")"
+rc stop; rm -f "$T/loaded"; client_list > "$T/nets"; : > "$T/modlog"; rc start
+check "FULL-RX: a client: loaded at standard, full is back after it" "modprobe bca_pcie_ipc fc_wlan=1|2" "$(tr '\n' '|' < "$T/modlog")$(cat "$T/fc_wlan")"
+echo 'wlan_up: radio0 host radio1 host' > "$T/flows"; : > "$T/modlog"; rc reload
+check "FULL-RX: a client, the processor receives: no module reload" "" "$(cat "$T/modlog")"
+echo 'wlan_up: radio0 cpu radio1 host' > "$T/flows"; : > "$T/modlog"; : > "$T/out"; rc reload
+check "FULL-RX: a client came while the chip receives: the module reloaded at standard, said, full back" "rmmod bca_pcie_ipc|modprobe bca_pcie_ipc fc_wlan=1|2|yes" \
+	"$(tr '\n' '|' < "$T/modlog")$(cat "$T/fc_wlan")|$(grep -q 'has a client now' "$T/out" && echo yes || echo no)"
+rc stop; rm -f "$T/loaded"; echo 1 > "$T/fc_wlan"; : > "$T/modlog"; rc start
+check "FULL-RX: standard and a client: nothing is switched" "modprobe bca_pcie_ipc fc_wlan=1|1" "$(tr '\n' '|' < "$T/modlog")$(cat "$T/fc_wlan")"
+rc stop; rm -f "$T/loaded" "$T/fc_wlan" "$T/flows"; hap_down_all
+modprobe() { echo "modprobe $1" >> "$T/modlog"; touch "$T/loaded"; }
 # [STA-MLO-MEMBER] an MLO image carries the single-radio build too: it is loaded for a list without an AP
 # MLD (a station on 5gh/6g finds networks there), the MLO build for a list with one; a list that moves across
 # that line reloads the module. Fakes: srcversion SINGLE (KO_SINGLE) / MLO (modprobe)

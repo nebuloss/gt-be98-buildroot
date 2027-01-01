@@ -3,8 +3,13 @@
 # gt-be98-drivers applies it after each load of the Runner driver.
 #   off       the processor carries it all
 #   standard  the driver as RUNNER_ARGS loads it (the default)
-#   full      the chip also feeds the Wi-Fi stations' rings itself; a driver
-#             that does not know it stays at standard. On trial for 10 minutes
+#   full      the chip also feeds the Wi-Fi stations' rings itself, and
+#             receives for the access points: that half from the next load of
+#             the Wi-Fi driver on (restart gt-be98-wifi), and not while a
+#             radio is a client (station=) or stations of two networks are on
+#             one radio. wlan_up in debugfs bcm4916-runner/flows says who
+#             receives. A driver that does not know full stays at standard.
+#             On trial for 10 minutes
 #             after each start: a crash or a power cut in them, and the router
 #             runs standard until full is chosen again (gt-be98-wifi-accel)
 # While running: the web UI, or fc_wlan (0, 1, 2) and fc_wlan_up (0, 1, 1) in
