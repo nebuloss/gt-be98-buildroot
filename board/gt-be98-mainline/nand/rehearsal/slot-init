@@ -26,6 +26,7 @@ sums() { for v in 3 5; do sha256sum /dev/ubi0_$v; done; head -c 30000000 /dev/ub
 load() { echo 0 > $FW; echo "" > $UF; flash_erase -q $M 0 0; nandwrite -q $M $D/$1.data; }	# image: erase counters as after years of use; flat: all alike, so that stock moves nothing on its own
 
 say "kernel $(uname -r)"
+mkdir -p /etc; echo "BOOT_ROOT_SOURCE=ubi:rootfs1" > /etc/gt-be98-boot-info	# what the boot of an image from slot 1 leaves, read by gt-be98-commit-slot
 load image
 gt-be98-nandtool pebmap $M > /tmp/map0
 ours
