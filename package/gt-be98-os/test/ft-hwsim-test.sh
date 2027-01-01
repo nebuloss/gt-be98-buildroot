@@ -7,9 +7,11 @@
 #   sudo sh test/ft-hwsim-test.sh HOSTAPD_SRC WPAS_SRC WORKDIR
 # HOSTAPD_SRC / WPAS_SRC: the OS's hostapd-2.12 (board patches in) and wpa_supplicant-2.12 trees, copied to WORKDIR
 # (scratch, removed first; an absolute path whose last component contains "hwsim") and built host-native.
-# Run it ALONE: on a busy host hostapd answers an FT Authentication after more than 100 ms, the client sends it again,
-# hostapd makes a new key for the second one while the client uses the first answer: status 55 and a full login. That is
-# hostapd's own behaviour (2.12 and master), not of the lines tested here; WORKDIR/move-<n>.* shows two "authentication OK (FT)".
+# ON A BUSY HOST hostapd answers an FT Authentication late (it removes the client's old entry first, and the virtual
+# radio's driver waits up to 150 ms for that), the client sends it again after 200 ms, hostapd makes a new key for the
+# second one while the client uses the first answer: status 55 and a full login. That is hostapd's own behaviour (2.12
+# and master), not of the lines tested here. A move with both signs, two "authentication OK (FT)" and the status 55, is
+# LATE: it is made again, twice at most, and said; late three times is red. Any other full login is red at once.
 # Cells, about a minute after the builds:
 #   S  security=sae: joins with FT-SAE, moves 2.4 -> 5 -> 2.4 GHz -> 5 by FT (no SAE, no 4-way handshake on the way),
 #      ping and broadcast after each move; then its FT Authentication is repeated while it is connected (CVE-2026-156772,
@@ -96,7 +98,18 @@ sv() { W status 2>/dev/null | sed -n "s/^$1=//p"; }
 st() { [ "$(sv "$1")" = "$2" ]; }
 at() { [ "$(sv bssid)" = "$1" ] && [ "$(sv wpa_state)" = COMPLETED ]; }
 seen() { W scan_results | grep -q "^$1"; }
-move() {	# move BSSID: how it logged in, connected, ping, broadcast
+move() {	# move BSSID: how it logged in, connected, ping, broadcast; a late answer (head of this file): once more
+	for mv_t in 1 2 3; do
+		mv_r=$(move_once "$1")
+		case "$mv_r" in LATE*) ;; *) break ;; esac
+		echo "late $1 try $mv_t: $mv_r" | tee -a "$w/late" >&2
+		[ $mv_t = 3 ] && break
+		mv_o=$B2; [ "$1" = "$B2" ] && mv_o=$B5
+		at "$mv_o" || { W scan freq=2437,5180 > /dev/null; until_ 5 seen "$mv_o"; W roam "$mv_o" > /dev/null; until_ 8 at "$mv_o"; }
+	done
+	echo "$mv_r"
+}
+move_once() {
 	lh=$(wc -l < "$w/hapd.log") lw=$(wc -l < "$w/wpas.log")
 	W scan freq=2437,5180 > /dev/null; until_ 5 seen "$1"
 	W roam "$1" > /dev/null; r=no; until_ 8 at "$1" && r=yes
@@ -108,6 +121,7 @@ move() {	# move BSSID: how it logged in, connected, ping, broadcast
 	grep -aq 'authentication OK (FT)' "$w/h.new" && how=FT
 	grep -aq 'SAE: State .* -> Accepted' "$w/h.new" && how=$how+SAE
 	grep -aq 'pairwise key handshake completed' "$w/h.new" && how=$how+4WAY
+	[ "$(grep -ac 'authentication OK (FT)' "$w/h.new")" -ge 2 ] && grep -aq 'CTRL-EVENT-ASSOC-REJECT .*status_code=55' "$w/move-$mv_n.wpas" && how="LATE $how"
 	p=$(C ping -q -c 3 -i 0.2 -W 1 10.77.0.1 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p')
 	# a broadcast frame from the bridge has to reach the client (the group key of the new band)
 	b=$(A ping -b -c 3 -i 0.2 -W 1 10.77.0.255 2>/dev/null | grep -c 'bytes from 10.77.0.2:')
@@ -144,5 +158,5 @@ if ap sae; then
 	check "K control, the other band is another key holder: no FT there (status 53), the client is connected in the end" "0 yes COMPLETED" \
 		"$(grep -ac 'PMK-R0 taken from another BSS' "$w/h.new") $(grep -aq 'AUTH-REJECT .*auth_type=2 .*status_code=53' "$w/wpas.log" && echo yes) $(sv wpa_state)"
 else check "K set up" up "not up"; fi
-if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo FAILED; fi
+if [ $fail = 0 ]; then echo "ALL OK ($n checks$([ ! -s "$w/late" ] || echo ", $(wc -l < "$w/late") late answer(s), made again"))"; else echo FAILED; fi
 exit $fail
