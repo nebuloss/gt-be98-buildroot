@@ -64,11 +64,15 @@
 #    move is being prepared; PUNCT_TU on a piece of our own channel for the
 #    puncturing (it has to hear a beacon there).
 #  - A RADIO WITH TRAFFIC STAYS: no step while our own frames (sent and received)
-#    fill OURS_PCT of the air, at most BG_MAX_SKIP ticks in a row. Airtime, not
-#    bytes: a far client at a low rate fills the air with few of them, it is in
-#    the survey that is read anyway, and it is what acsd2 goes by (tx_score).
-#  - COST: a shell start, an awk start, an iw start are 5 to 10 million cycles
-#    each on this CPU. So: no process for a value (the record of a band is read
+#    fill OURS_PCT of the air (one exception: a congested channel, RE-ACS below).
+#    Airtime, not bytes: a far client at a low rate fills the air with few of
+#    them, it is in the survey that is read anyway, and it is what acsd2 goes by
+#    (tx_score). A SHORT STAY ALONE IS NOT ENOUGH: 300 Mbit/s of UDP over an
+#    80 MHz link lost 8 to 823 frames for one stay of 20 ms, 270 to 942 for 40 ms,
+#    1190 to 1339 for the old step of 110 ms (imgint24i, 2027-01-01, qnf20).
+#  - COST: a process is 6 to 9 million cycles on this CPU (the same run): a round
+#    was 4.0 to 4.8 thousand million, it is 79 million when no radio needs it and
+#    312 million with an automatic channel on all four. So: no process for a value (the record of a band is read
 #    and written by the shell itself), one awk for one job, the page's JSON only
 #    when the page asks for it.
 #
@@ -183,7 +187,6 @@ TICK=30
 STEP_TU=20
 PUNCT_TU=40
 OURS_PCT=15
-BG_MAX_SKIP=10
 NBR_TTL=3600
 MARGIN_PCT=20
 SCAN_TIMEOUT=90
@@ -1054,13 +1057,10 @@ puncture() {	# <band> <dev> <hostapd config> <first BSS>, after this tick's surv
 	fi
 }
 # the puncturing has to see the other pieces of our channel: one a tick, when the channel can have a
-# hole at all, no change is under way and re-ACS did not step in this tick
+# hole at all, no change is under way, re-ACS did not step in this tick and the radio has no traffic
 punct_step() {	# <band> <dev>
-	local sk=${M_bg_skips:-0}
 	[ $STEPPED = 0 ] && [ -z "$Q_why${M_punct_want:-}${M_reacs_want:-}" ] || return 0
-	if traffic && [ "$sk" -lt "$BG_MAX_SKIP" ]; then meta_set bg_skips $((sk + 1)); return 0; fi
-	meta_set bg_skips 0
-	step_next "$1" "$2" own "$PUNCT_TU"
+	traffic || step_next "$1" "$2" own "$PUNCT_TU"
 }
 
 # ---- the daemon ----
