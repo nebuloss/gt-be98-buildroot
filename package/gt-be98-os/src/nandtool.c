@@ -217,19 +217,22 @@ static int flipzero(const char *in, const char *out, unsigned ws, unsigned oob,
 {
 	FILE *i = fopen(in, "rb"), *o = fopen(out, "wb");
 	unsigned char *b = malloc(ws + oob);
-	unsigned pos, bit, done = 0;
+	unsigned start, pos, bit, done = 0;
 
 	if (!i || !o || fread(b, 1, ws + oob, i) != ws + oob) {
 		fprintf(stderr, "flipzero: bad input\n");
 		return 1;
 	}
-	/* one bit per byte, spread over the sector (every 32 bytes) */
-	for (pos = 0; pos < 512 && done < n; pos += 32) {
-		for (bit = 0; bit < 8; bit++) {
-			if (b[pos] & (1u << bit)) {
-				b[pos] &= ~(1u << bit);
-				done++;
-				break;
+	/* one bit per byte, spread over the sector (every 32 bytes), then the
+	 * bytes in between: a page with many zero bytes has few bits to clear */
+	for (start = 0; start < 32 && done < n; start++) {
+		for (pos = start; pos < 512 && done < n; pos += 32) {
+			for (bit = 0; bit < 8; bit++) {
+				if (b[pos] & (1u << bit)) {
+					b[pos] &= ~(1u << bit);
+					done++;
+					break;
+				}
 			}
 		}
 	}

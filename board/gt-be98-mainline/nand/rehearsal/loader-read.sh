@@ -92,6 +92,9 @@ static uint32_t crc32(uint32_t c, const void *p, size_t n) { return ~crc32_le(~c
 #define printf(...) fprintf(stderr, __VA_ARGS__)
 C
   sed -n '/^int parse_env_nums(/,/^}/p' bca_common.c
+  # the loader passes no place for the suffixes and the function writes there all the same: address 0 is memory on the router, here it is a crash
+  echo 'static char nowhere[8]; static inline int parse_env_nums_sfx(const char *s, int n, unsigned long *a, char *x) { return parse_env_nums(s, n, a, x ? x : nowhere); }'
+  echo '#define parse_env_nums parse_env_nums_sfx'
   sed -n '/^char \*find_spl_env_val(/,/^}/p; /^int get_spl_env_val(/,/^}/p; /^int validate_metadata(/,/^}/p' spl_env.c
   # of several: the one that reads the record (the others are for boards with a secure monitor or other flash)
   awk '/^int get_fit_load_vol_id\(bcaspl_part_info \*info, int try_another\)$/ { k = 1 } k { print } k && /^}/ { exit }' board_tpl.c

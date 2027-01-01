@@ -103,7 +103,7 @@ again() {	# the blocks that matter as at the start: slot 2 committed, one block 
 		flash_erase -q $M $((P * EB)) 1 > /dev/null 2>&1
 		for g in 0 1 2; do
 			dd if=$D/flat.data of=/tmp/p bs=2048 skip=$((P * 64 + g)) count=1 2>/dev/null
-			tr -d '\377' < /tmp/p | head -c 1 | grep -q . && nandwrite -q -s $((P * EB + g * 2048)) $M /tmp/p; done; done; }
+			[ "$(tr -d '\377' < /tmp/p | wc -c)" -eq 0 ] || nandwrite -q -s $((P * EB + g * 2048)) $M /tmp/p; done; done; }
 state() {	# copy name vid-bytes data-bytes expected [x: page with too many flips, 1 or 2]
 	again
 	[ $1 = 1 ] || { flash_erase -q $M $((B1 * EB)) 1 > /dev/null 2>&1; for g in 0 1 2; do nandwrite -q -s $((B1 * EB + g * 2048)) $M /tmp/b1.$g; done; }
@@ -113,7 +113,7 @@ state() {	# copy name vid-bytes data-bytes expected [x: page with too many flips
 	[ $4 = 0 ] || { part /tmp/b$1.2 $4; nandwrite -q -s $((P * EB + 4096)) $M /tmp/part; }
 	if [ -n "${6:-}" ]; then
 		nanddump -q -n --oob -s $((P * EB + $6 * 2048)) -l 2048 -f /tmp/raw $M
-		gt-be98-nandtool flipzero /tmp/raw /tmp/rawx 2048 $(cat /sys/class/mtd/mtd1/oobsize) 200; nandwrite -q -n -o -s $((P * EB + $6 * 2048)) $M /tmp/rawx
+		gt-be98-nandtool flipzero /tmp/raw /tmp/rawx 2048 $(cat /sys/class/mtd/mtd1/oobsize) 40; nandwrite -q -n -o -s $((P * EB + $6 * 2048)) $M /tmp/rawx
 		gate "state_$2_is_uncorrectable" "nanddump -s $((P * EB + $6 * 2048)) -l 2048 -f /dev/null $M 2>&1 | grep -qi 'uncorrect'"
 	fi
 	ours; o=$(both); k=$(cat /sys/class/ubi/ubi0_$1/corrupted); off
@@ -144,6 +144,6 @@ for k in 2 4; do
 	ours; gate "cut_by_ubi_${k}_next_start" "[ $(both) = $n$o ]"; gate "cut_by_ubi_${k}_finished_later" "echo '2 $n' > $C && [ \$(rec 2) = $n ]"; off
 done
 
-dmesg | grep -iE 'BUG|WARN|Oops|assert' | head -n 5 | sed 's/^/RH: LOG /'
-gate kernel_log_clean "! dmesg | grep -iqE 'BUG:|WARNING:|Oops|assert failed'"
+dmesg | grep -E 'BUG:|WARNING:|Oops|assert failed' | head -n 5 | sed 's/^/RH: LOG /'
+gate kernel_log_clean "! dmesg | grep -qE 'BUG:|WARNING:|Oops|assert failed'"	# with capitals: UBI's own "warning:" about a torn page is wanted here
 echo "RH-SUMMARY pass $pass fail $fail"; echo "RH-DONE"; sync; poweroff -f; sleep 30
