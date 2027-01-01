@@ -883,6 +883,18 @@
 #                                   station tracking, read by the daemon)
 #                                   and the plan's kv line. Dropped with
 #                                   kv=1 while KV=0 (-F feature steer)
+#     opt_kick_weak=0|1             with steer=1, default 0: a weak, idle
+#                                   device that cannot be ASKED to move (no
+#                                   802.11v, or it refused twice) is
+#                                   disconnected, at most once an hour, and
+#                                   for some 10 s kept off the BSS it held on
+#                                   to, so that it looks for a better one
+#                                   (ASUS's roaming assistant). For a house
+#                                   with a second router, or a network on
+#                                   several bands. Plan line "kick <id>";
+#                                   gt-be98-wifi-steer 2. (h). Not for devices
+#                                   on a multi-link network's links.
+#                                   -F: feature kick_weak
 #     ocv=0|1                       WPA3 release 3 operating channel
 #                                   validation, default 0: ocv=1 in every
 #                                   BSS of the network with PMF (the OCI in
@@ -1389,6 +1401,7 @@
 #   txpower <band> <dev> <dBm>                 (a radio with txpower=N)
 #   kv <id> <steer 0|1>                        (kv=1 networks on >= 1 radio,
 #                                               KV=1 only: gt-be98-wifi-steer)
+#   kick <id>                                  (the kv networks with opt_kick_weak=1)
 #   rate <ifname> <down> <up>                  (a BSS of a network with rate_down/
 #                                               rate_up/rate_sta; kbit/s, 0 = none)
 #   ratesta <ifname> <mac> <down> <up>         (each rate_sta of that network, per BSS)
@@ -1593,6 +1606,7 @@ feature flow_queues 1
 	echo "feature proxy_arp 1"
 	echo "feature dtim_period 1"
 	echo "feature steer $KV"
+	echo "feature kick_weak $KV"
 	echo "feature ft $FT"
 	echo "feature ft_sae $FT"
 	echo "feature ft_mlo $((FT && FTMLO))"
@@ -2296,7 +2310,7 @@ function newnet(v) {
 	aw[ci] = ""; alim[ci] = 0; nasw[ci] = 0; nblk[ci] = 0
 	nb[ci] = 0; nra[ci] = 0
 	rs[ci] = ""; rp[ci] = ""; rk[ci] = ""; as[ci] = ""; ap[ci] = ""; ak[ci] = ""
-	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; bh[ci] = 0; ft[ci] = 0
+	rtd[ci] = ""; rep[ci] = 0; kv[ci] = 0; wps[ci] = 0; onb[ci] = 0; steer[ci] = 0; kick[ci] = 0; bh[ci] = 0; ft[ci] = 0
 	mcu[ci] = 0; parp[ci] = 0; namc[ci] = 0; dtim[ci] = ""
 	ocv[ci] = 0; sepk[ci] = ""; h2e[ci] = 0; tdis[ci] = 0; bprot[ci] = 0
 	owett[ci] = 0; owetp[ci] = 0; blof[ci] = ci	# blof: the network whose block= list holds on this one's BSSes
@@ -2490,6 +2504,7 @@ cur == "n" {
 	# [multiap 12-08] Multi-AP onboarding: WPS hands a backhaul STA the backhaul= credentials (header onboard=)
 	else if (k == "onboard" && (v == "0" || v == "1")) onb[ci] = v + 0
 	else if (k == "steer" && (v == "0" || v == "1")) steer[ci] = v + 0
+	else if (k == "opt_kick_weak" && (v == "0" || v == "1")) kick[ci] = v + 0
 	else if (k == "max_clients" && isnum(v) && v + 0 >= 1 && v + 0 <= 2007) maxc[ci] = v + 0
 	# [QOS] the QoS Map Set (hostapd qos_map_set); qmap[] holds the hostapd value
 	else if (k == "qos_map" && v == "off") delete qmap[ci]
@@ -2742,6 +2757,7 @@ END {
 		# shared_vlan): no refusal; the bridge is chosen below, once the
 		# skipped SSIDs are known
 		# steering asks clients to move by 802.11v BSS transition requests: kv=1
+		if (kick[i] && !steer[i]) { warn(tag ": opt_kick_weak=1 ignored: it needs steer=1"); kick[i] = 0 }
 		if (steer[i] && !kv[i]) nerrf(i, tag ": steer=1 needs kv=1 (client steering uses the 802.11v BSS transition of kv=1)")
 		# 802.11r (header ft=): FT-PSK and FT-SAE. FT-SAE-EXT-KEY: the firmware has no such answer
 		# (16-byte KCK and KEK only); FT-EAP: never tried
@@ -3894,7 +3910,7 @@ END {
 	# 802.11k/v networks: gt-be98-wifi-steer syncs their neighbor lists (and steers with steer=1)
 	# (one line per network, also for one that is on air only through its MLD; the daemon finds the links of
 	# the MLD through the "mld" line)
-	for (i = 1; i <= nnet; i++) if (((net[i] in onradio) || (net[i] in mlon)) && kv[i] && !mlk[i]) print "kv " net[i] " " steer[i] > plan
+	for (i = 1; i <= nnet; i++) if (((net[i] in onradio) || (net[i] in mlon)) && kv[i] && !mlk[i]) { print "kv " net[i] " " steer[i] > plan; if (steer[i] && kick[i]) print "kick " net[i] > plan }
 	# the station: its wpa_supplicant config (0600, umask) and plan line
 	for (bi = 1; bi <= nbands; bi++) {
 		b = BANDS[bi]
@@ -4024,6 +4040,7 @@ while read -r t a b c d e f g h; do
 	led|txpower) echo "$t $a $b $c" >> "$OUT/plan" ;;
 	skipped) echo "$t $a" >> "$OUT/plan" ;;
 	kv)	echo "$t $a $b" >> "$OUT/plan" ;;
+	kick)	echo "$t $a" >> "$OUT/plan" ;;
 	rate)	echo "$t $a $b $c" >> "$OUT/plan" ;;
 	ratesta) echo "$t $a $b $c $d" >> "$OUT/plan" ;;
 	park)	echo "$t $a $b $c $d" >> "$OUT/plan" ;;	# [wifisched] park <band> <dev> <ifname> <id>

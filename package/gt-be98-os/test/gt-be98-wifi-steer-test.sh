@@ -486,5 +486,51 @@ echo 1 > "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"
 timeout 10 $SH "$S" run; r=$?
 check "run: a pid file naming another pid: exits 0 at once, said" "0 1" "$r $(grep -c 'pid file names 1: exiting' "$T/log")"
 
+# ---- 2h. kick: a weak idle station that cannot be asked, or refused twice (opt_kick_weak=1) ----
+fresh() { rm -rf "$T/run/gt-be98-wifi-steer" "$T"/iw/* "$T"/hap/*.deny "$T"/hap/*.db "$T"/hap/*.track "$T/run/gt-be98-wifi-steer.pid"; : > "$T/log"; : > "$T/cmds.a"; }
+kplan() {	# kplan LINES: network 1 with these lines, network 2 steered too, without the key
+	{ SEC=psk2sae net 1 one password1 "2g 5gl 6g" 1; printf "$1"; net 2 two password2 "2g 5gl" 2; printf 'kv=1\nsteer=1\n'; } > "$T/nets"
+	GT_BE98_KV=1 $SH "$G" -n "$T/nets" -o "$T/run/gt-be98-wifi/gen" -s "$T/slots" -m "$M" 2> "$T/generr"; }
+go() { for i in $(seq 1 "$1"); do tick; cat "$T/cmds" >> "$T/cmds.a"; done; }	# samples of what $T/iw holds
+acl() { grep -c " DENY_ACL $1_MAC ${2:-}" "$T/cmds.a"; }
+on() { cat "$T/hap/$1.deny" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+later() { echo "$(( $(cut -d. -f1 "$T/uptime") + $1 )).00 1.00" > "$T/uptime"; }
+SP=00:00:5e:00:53:6a SQ=00:00:5e:00:53:6b SR=00:00:5e:00:53:6c; echo 000000 > "$T/hap/sta.$SP"; echo 000000 > "$T/hap/sta.$SQ"; echo 000008 > "$T/hap/sta.$SR"
+fresh; kplan 'kv=1\nsteer=1\n'; check "kick: off by default: no plan line" "0 0" "$? $(grep -c '^kick ' "$P")"
+sta $SP -75 1000 1000 > "$T/iw/$A5"; go 6; check "kick off: a weak station without BSS Transition is left alone, said once" "0 1" "$(acl ADD) $(grep -c "^STEER-SKIP reason=no-btm kind=assist if=$A5 sta=$SP" "$T/log")"
+kplan 'kv=1\nopt_kick_weak=1\n'; check "kick without steer=1: ignored with a warning, the network stays" "0 1 0 1" \
+	"$? $(grep -c 'network 1: opt_kick_weak=1 ignored: it needs steer=1' "$T/generr") $(grep -c '^kick ' "$P") $(grep -c '^kv 1 0$' "$P")"
+fresh; kplan 'kv=1\nsteer=1\nopt_kick_weak=1\n'; check "kick: the plan line, for its network alone" "0 kick 1" "$? $(grep '^kick ' "$P")"
+{ sta $SP -75 1000 1000; sta $SQ -60 1000 1000; } > "$T/iw/$A5"; sta $SQ -75 1000 1000 > "$T/iw/$B5"	# Q: strong on network 1, weak on network 2 (no kick there)
+go 3; k3=$(acl ADD); go 1
+check "kick: P, weak and idle, no BSS Transition: at the 4th sample, once; Q never" "0 1 1 $SP -" "$k3 $(acl ADD) $(acl ADD $SP) $(on $A5) $(on $B5 | grep . || echo -)"
+check "kick: said" "STEER kind=kick if=$A5 sta=$SP rssi=-75 n=3 why=no-btm rc=OK" "$(grep '^STEER .*kind=kick' "$T/log")"
+sta $SQ -60 1000 1000 > "$T/iw/$A5"; go 1; check "kick: still off its BSS after 5 s" "$SP" "$(on $A5)"
+sta $SP -60 1000 1000 > "$T/iw/$A2"; go 1
+check "kick: back on the list of the living after 10 s, and where it is now" " STEER-KICK release if=$A5 sta=$SP held=10 now=$A2 rc=OK" "$(on $A5) $(grep '^STEER-KICK' "$T/log")"
+rm -f "$T/iw/$A2"; sta $SP -75 1000 1000 > "$T/iw/$A5"; later 400; go 8; later 400; go 8
+check "kick: it came back to the same place: left alone for an hour" "1" "$(acl ADD $SP)"
+later 3600; go 6; check "kick: after the hour once more" "2" "$(acl ADD $SP)"
+# weak but busy; one that answers requests; one that refused twice
+fresh; r=1000; for i in 1 2 3 4 5 6; do r=$((r + 100000)); { sta $SQ -75 $r 1000; sta $SR -75 1000 1000; } > "$T/iw/$A5"; go 1; done
+check "kick: a weak busy station and one that can be asked: none; the latter is asked" "0 1" "$(acl ADD) $(grep -c " BSS_TM_REQ $SR" "$T/cmds.a")"
+later 400; go 6; later 400; go 4
+check "kick: it refused twice: now it is disconnected, why=refused" "1 1" "$(acl ADD $SR) $(grep -c "^STEER kind=kick if=$A5 sta=$SR .*why=refused rc=OK" "$T/log")"
+# an upgrade (strong on 2.4 GHz) never kicks
+fresh; sta $SP -50 1000 1000 > "$T/iw/$A2"; go 6; check "kick: a strong station on 2.4 GHz without BSS Transition: never" "0" "$(acl ADD)"
+# the entry goes only when it is ours
+fresh; sta $SP -75 1000 1000 > "$T/iw/$A2"; go 4; echo $SP > "$T/run/gt-be98-wifi/gen/deny-$A2"; rm -f "$T/iw/$A2"; go 3
+check "kick: blocked by its owner meanwhile: stays denied" "$SP 1" "$(on $A2) $(grep -c "^STEER-KICK release .*sta=$SP .*rc=kept" "$T/log")"
+fresh; sta $SP -75 1000 1000 > "$T/iw/$A2"; go 6; check "kick: a blocked station is not kicked" "0" "$(acl ADD)"; : > "$T/run/gt-be98-wifi/gen/deny-$A2"
+# the daemon stops in the middle; it was killed in the middle
+fresh; sta $SP -75 1000 1000 > "$T/iw/$A5"; go 4; echo 1 > "$T/run/gt-be98-wifi-steer.pid"; x=$(on $A5); rm -f "$T"/run/gt-be98-wifi-steer/k.*; timeout 10 $SH "$S" run
+check "kick: a kick left by an instance that was killed is cleared at start, on 5 GHz too" "$SP 1 -" "$x $(grep -c "^STEER-HOLD clear if=$A5 sta=$SP rc=OK" "$T/log") $(on $A5 | grep . || echo -)"
+fresh; go 4 > /dev/null; sta $SP -75 1000 1000 > "$T/iw/$A5"; go 4; x=$(on $A5); sh -c "$(sed '/^case "\${1:-}" in/,$d' "$S"); settings; hold_release_all"
+check "kick: released when the daemon stops" "$SP -" "$x $(on $A5 | grep . || echo -)"
+fresh; sta $SP -75 1000 1000 > "$T/iw/$A5"; mkdir -p "$T/run/gt-be98-wifi-steer"; echo leaf > "$T/run/gt-be98-wifi-steer/x.$SP"; go 6; check "kick: never a backhaul station" "0" "$(acl ADD)"
+# a station of an MLD
+fresh; cp "$P" "$T/P.k"; mkmlo "2g 5gl 5gh 6g"; echo 'kick 1' >> "$P"; for x in "$L0 $(lb bcawl2) 83250e" "$L1 $(lb bcawl1) 807409"; do set -- $x; echo "$2 ssid=$(ssidhex one) nr=$(hx "$2")8f000000$3" > "$T/hap/$1.own"; done
+sta $SP -75 1000 1000 > "$T/iw/mld0"; go 6; check "kick: never on a multi-link device" "0 1" "$(acl ADD) $(grep -c "STEER-SKIP reason=no-btm kind=assist if=mld0_link.* sta=$SP" "$T/log")"
+
 if [ $fail = 0 ]; then echo "ALL OK ($n checks)"; else echo "FAILED"; fi
 exit $fail

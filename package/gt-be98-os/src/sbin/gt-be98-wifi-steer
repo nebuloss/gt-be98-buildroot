@@ -113,6 +113,14 @@
 #        a channel at least LOAD_HYST points less busy, least busy first
 #          BSS_TM_REQ <mac> pref=1 abridged=1 valid_int=255 neighbor=...
 #        with the rules (c)..(e); no such sibling: skipped (no-target)
+#    (h) kick (networks with opt_kick_weak=1, the plan's "kick <id>" line; stock's
+#        roamast): a station that is due for assist (b) but cannot be asked (no
+#        BSS Transition) or refused REFUSE_MAX requests is put on its BSS's deny
+#        list for KICK_HOLD s (hostapd disconnects it, the firmware answers
+#        nothing there) and so looks elsewhere; then the entry goes. At most
+#        once in KICK_OFF s for a station, whatever it does then: one that
+#        comes back has nothing better. Never on an MLD, never a blocked or a
+#        backhaul station
 #    (g) the links of an MLD are candidates for the stations of the network's
 #        plain BSSes like any other BSS. A station ON the MLD (with one link or
 #        several; the station dump of mld<k> has them all) is sampled once per
@@ -143,6 +151,8 @@
 #    One syslog line per decision (logger -t gt-be98-steer), greppable:
 #      STEER kind=upgrade|assist if=<if> sta=<mac> rssi=<dBm> n=<samples> target=<bssid|-> excl=<bssid>:<band|akm|6g-wpa3>[,...]|- rc=<hostapd reply>
 #      STEER kind=load if=<if> sta=<mac> rssi=<dBm> n=<samples> util=<%> air=<%> target=<bssid> excl=... rc=<reply>
+#      STEER kind=kick if=<if> sta=<mac> rssi=<dBm> n=<samples> why=no-btm|refused rc=<reply>
+#      STEER-KICK release if=<if> sta=<mac> held=<s> now=<if|-> rc=<reply>
 #      STEER-SKIP reason=no-btm|cooldown|no-target|single-band|akm|refused kind=upgrade|assist|load if=<if> sta=<mac> rssi=<dBm> n=<samples>[ excl=...]
 #      STEER-RESULT result=moved|refused|gone kind=<kind> if=<if> sta=<mac> to=<if|-> refusals=<n>
 #      STEER-HOLD hold if=<if> sta=<mac> rssi=<dBm|-> on=<5/6 GHz if> rc=<reply>
@@ -217,6 +227,9 @@ COOLDOWN=300
 # station's steering (owner: never steer a client that refused BTM twice)
 VERIFY=10
 REFUSE_MAX=2
+# kick (2. (h)): off its BSS for KICK_HOLD s, and not again within KICK_OFF s
+KICK_HOLD=10
+KICK_OFF=3600
 
 # (GT_BE98_* / STEER_*: the offline test harness only)
 CONFD=${GT_BE98_CONFD:-/etc/conf.d}
@@ -516,7 +529,9 @@ steer_req() {
 	[ -f "$SD/h.$mac" ] && read -r hu hq < "$SD/h.$mac"
 	[ -f "$SD/r.$mac" ] && read -r refs < "$SD/r.$mac"
 	si=$(sta_info "$ifn" "$mac")
-	if [ "$refs" -ge "$REFUSE_MAX" ]; then
+	if [ "$kind" = assist ] && { [ "$refs" -ge "$REFUSE_MAX" ] || [ "${si%% *}" != 1 ]; } && kick "$net" "$ifn" "$t" "$mac" "$sig" "$n" "$refs"; then
+		hu=$((t + COOLDOWN)) hq=$((t + COOLDOWN))
+	elif [ "$refs" -ge "$REFUSE_MAX" ]; then
 		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=refused kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$((t + COOLDOWN)); fi
 	elif [ "$t" -lt "$hu" ]; then
 		if [ "$t" -ge "$hq" ]; then log "STEER-SKIP reason=cooldown kind=$kind if=$ifn sta=$mac rssi=$sig n=$n"; hq=$hu; fi
@@ -795,9 +810,44 @@ band_hold() {
 	rm -f "$SD/heard" "$SD/deny"
 }
 
+# 2. (h): station $4 off BSS $2 (network $1) at time $3; signal $5, samples $6, refusals $7. 1: not done.
+# $SD/k.<if>.<mac> = "<start>" while it is denied, $SD/ko.<mac> = "<not again before>"
+kick() {
+	local ifn=$2 t=$3 mac=$4 until=0 why=no-btm rc
+	case $ifn in mld*_link*) return 1 ;; esac
+	grep -qx "kick $1" "$PLAN" 2>/dev/null || return 1
+	[ -f "$SD/ko.$mac" ] && read -r until < "$SD/ko.$mac"
+	[ "$t" -ge "$until" ] || return 1
+	blocked "$ifn" "$mac" && return 1
+	[ "$7" -ge "$REFUSE_MAX" ] && why=refused
+	echo "$t" > "$SD/k.$ifn.$mac"	# before the command: a stop in between still releases it
+	rc=$(hap "$ifn" DENY_ACL ADD_MAC "$mac" | head -n1)
+	log "STEER kind=kick if=$ifn sta=$mac rssi=$5 n=$6 why=$why rc=${rc:-none}"
+	[ "$rc" = OK ] || { rm -f "$SD/k.$ifn.$mac"; return 1; }
+	echo $((t + KICK_OFF)) > "$SD/ko.$mac"
+}
+
+# the kicks that are over at time $1 (all = every one, the daemon stops)
+kick_release() {
+	local f m y mac st r on rc
+	for f in "$SD"/k.*; do
+		[ -f "$f" ] || continue
+		m=${f##*/k.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
+		st=0; read -r st < "$f"
+		[ "$1" = all ] || [ "$1" -ge $((st + KICK_HOLD)) ] || continue
+		on=-
+		for r in "$SD"/seen.*."$mac"; do [ -f "$r" ] && { r=${r##*/seen.}; on=${r%."$mac"}; }; done
+		rc=kept	# denied for another reason: a blocked client, a 2.4 GHz hold (3.)
+		blocked "$y" "$mac" || [ -f "$SD/a.$y.$mac" ] || rc=$(hap "$y" DENY_ACL DEL_MAC "$mac" | head -n1)
+		rm -f "$f"
+		log "STEER-KICK release if=$y sta=$mac held=$(($(now) - st)) now=$on rc=${rc:-none}"
+	done
+}
+
 # every hold this daemon made, released (the daemon stops)
 hold_release_all() {
 	local f m y mac
+	kick_release all
 	for f in "$SD"/a.*; do
 		[ -f "$f" ] || continue
 		m=${f##*/a.}; y=${m%.*:*:*:*:*:*}; mac=${m#"$y".}
@@ -846,6 +896,7 @@ cmd_once() {
 		[ "$st" = 1 ] && steer_bss "$net" "$ifn" "$band" "$t"
 	done < "$SD/bsses"
 	steer_results "$t"
+	kick_release "$t"
 	band_hold "$t"
 	# a BSS gone from the steer BSSes: its channel and load samples go
 	for f in "$SD"/cu.* "$SD"/l.*; do
@@ -855,6 +906,10 @@ cmd_once() {
 	done
 	# a dwell, once over; a bounce window, once past
 	for f in "$SD"/d.*; do
+		[ -f "$f" ] || continue
+		read -r hu < "$f"; [ "$t" -ge "$hu" ] && rm -f "$f"
+	done
+	for f in "$SD"/ko.*; do
 		[ -f "$f" ] || continue
 		read -r hu < "$f"; [ "$t" -ge "$hu" ] && rm -f "$f"
 	done
@@ -884,19 +939,20 @@ cmd_run() {
 	# runs in the background so that the trap runs at once)
 	trap 'settings; hold_release_all; exit 0' TERM INT
 	# a previous instance killed before it released its holds: the deny
-	# lists of the steer networks' 2.4 GHz BSSes hold this daemon's holds
-	# and the network's blocked clients (deny_mac_file, block= of the
+	# lists of the steer networks' BSSes hold this daemon's holds (2.4 GHz)
+	# and kicks (every band) and the network's blocked clients (deny_mac_file, block= of the
 	# list): every entry but a blocked client goes
 	settings; mkdir -p "$SD"; kv_bsses > "$SD/bsses"
 	while read -r net st band ifn bssid; do
-		[ "$st" = 1 ] && [ "$band" = 2g ] || continue
+		[ "$st" = 1 ] || continue
+		case $ifn in mld*_link*) continue ;; esac	# never one of ours there
 		for mac in $(hap "$ifn" DENY_ACL SHOW | awk '{ print tolower($1) }'); do
 			blocked "$ifn" "$mac" && continue
 			rc=$(hap "$ifn" DENY_ACL DEL_MAC "$mac" | head -n1)
 			log "STEER-HOLD clear if=$ifn sta=$mac rc=${rc:-none}"
 		done
 	done < "$SD/bsses"
-	rm -f "$SD"/a.*
+	rm -f "$SD"/a.* "$SD"/k.*
 	while :; do
 		p=$(cat "$MY_PID" 2>/dev/null)
 		[ "$p" = $$ ] || { log "pid file ${p:+names }${p:-gone}: exiting (pid $$)"; hold_release_all; return 0; }
