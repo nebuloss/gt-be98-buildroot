@@ -3864,7 +3864,7 @@ END {
 			# (below); at 160 MHz only 36-64 (100-128 holds 120-128)
 			if (acs && wide5(b) && !nodfs) print "freqlist=5180-5320" (w == 160 ? "" : w == 20 ? ",5500-5580,5660-5720,5745-5885" : ",5500-5560,5660-5720,5745-5885") > hdr
 			# ACS on 5gh: no block holding 120-128 (above), in MHz
-			if (nodfs) print "freqlist=" (b == "5gl" ? "5180-5240" (wide5(b) ? ",5745-5885" : "") : "5745-5885") > hdr
+			if (nodfs) print "freqlist=" (b == "5gl" ? "5180-5240" : "5745-5885") (wide5(b) ? ",5745-5885" : "") > hdr
 			else if (acs && b == "5gh") print "freqlist=" (w == 20 ? "5500-5580" : "5500-5560") ",5660-5720,5745-5885" > hdr
 			# a numeric channel keeps its primary (owner 11-17): hostapd
 			# 2.12 hw_features.c check_40mhz_5g otherwise swaps primary and

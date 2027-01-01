@@ -6,6 +6,8 @@
 # all at once, some seconds.   sh test/gt-be98-wifi-gen-acs-mutants.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+# [MAC-ALLOC] the generator (or a copy of it) finds its allocator here
+export GT_BE98_MACALLOC="$here/../src/sbin/gt-be98-macalloc"
 T=$(mktemp -d) || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 mkdir -p "$T/part"
