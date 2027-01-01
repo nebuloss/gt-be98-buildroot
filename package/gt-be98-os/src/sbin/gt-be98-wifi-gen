@@ -428,6 +428,12 @@
 #                                   Ignored with a warning on a radio with a
 #                                   link of a multi-link network.
 #                                   -F: feature beacon_int
+#     discovery=0|1                 6g: a frame every 20 TU between the
+#                                   beacons that names the network, so that a
+#                                   client finds it at its first look. Default
+#                                   1. 0: beacons only; a client that looks at
+#                                   this channel alone misses about one look
+#                                   in three. -F: feature discovery
 #     legacy_b=0|1                  2g: default 1; 0 = no 802.11b (1, 2, 5.5
 #                                   and 11 Mbit/s): beacons and broadcasts go
 #                                   at 6 Mbit/s and take less of the air, a
@@ -1715,6 +1721,7 @@ features() {
 	feature acs_ch13 1
 	feature acs_dfs 1
 	feature beacon_int 1
+	feature discovery 1
 	feature legacy_b 1
 	feature group_rekey 1
 	feature pmf 1
@@ -2600,6 +2607,7 @@ cur == "r" {
 	else if (k == "acs_ch13" && (v == "0" || v == "1")) racs13[cr] = v + 0
 	else if (k == "acs_dfs" && (v == "0" || v == "1")) racsdfs[cr] = v + 0
 	else if (k == "beacon_int" && v ~ /^[1-9][0-9]+$/ && v + 0 >= 50 && v + 0 <= 1000) rbint[cr] = v + 0
+	else if (k == "discovery" && (v == "0" || v == "1")) rnodisc[cr] = (v == "0")
 	else if (k == "legacy_b" && (v == "0" || v == "1")) rnob[cr] = (v == "0")
 	# channel=auto: ACS (hostapd channel=acs_survey); the last channel= wins
 	else if (k == "channel" && v == "auto") { racs[cr] = 1; delete rch[cr] }
@@ -4030,7 +4038,7 @@ END {
 			# radio too: the driver has the firmware's timer send them there
 			# (open-wifi MLO-MAP-UPR-TIMER); the microcode, which sends them
 			# without one, died of them (bench r49c/r49d A3 4/4)
-			if (b == "6g" && !bh[i]) {
+			if (b == "6g" && !bh[i] && !rnodisc[b]) {
 				if (ch % 16 == 5) print "unsol_bcast_probe_resp_interval=20" > f
 				else print "fils_discovery_max_interval=20" > f
 			}

@@ -988,7 +988,7 @@ check "multi-link network: beacon_int is ignored on the radio of a link, with a 
 	"$? $(b8 bcawl2 beacon_int) $(b8 bcawl3 'beacon_int=200$') $(grep -c 'radio 6g: beacon_int=200 ignored' "$T/err") $(cat "$T"/o/sec-*-mld0 | grep -cx 'wpa_group_rekey=0')"
 check "row 8: features" 3 "$($SH "$G" -F | grep -c '^feature \(beacon_int\|legacy_b\|group_rekey\) 1$')"
 rm -f "$T/slots"; gen "$T/a0"
-for v in beacon_int=49 beacon_int=1001 beacon_int=x beacon_int= legacy_b=2 legacy_b=; do { printf 'radio=2g\n%s\n' "$v"; net 1 a sae password1 2g 1; } > "$T/r"; refuse "radio $v" "$T/r"; done
+for v in beacon_int=49 beacon_int=1001 beacon_int=x beacon_int= legacy_b=2 legacy_b= discovery=2 discovery=; do { printf 'radio=2g\n%s\n' "$v"; net 1 a sae password1 2g 1; } > "$T/r"; refuse "radio $v" "$T/r"; done
 for v in 59 604801 x; do { net 1 a sae password1 2g 1; echo "opt_group_rekey=$v"; } > "$T/r"; rm -f "$T/slots"; gen "$T/r"; printf '%s ' "$? $(cat "$T"/o/sec-* | grep -c '^wpa_group_rekey')"; done > "$T/e3"
 check "opt_group_rekey out of range: left out, the network runs" "0 0 0 0 0 0 " "$(cat "$T/e3")"
 rm -f "$T/slots"; gen "$T/a0"
@@ -2776,6 +2776,12 @@ check "MLO settings: one kv line in the plan, the network's own" "kv 7 1" "$(gre
 sed 's/^mld_ap=1$/mld_ap=0/' "$T/m1" > "$T/m1n"; rm -f "$T/slots"; gen "$T/m1n" -c -M 1
 check "MLO build, NO MLO network, 6g 37: accepted, unsol_bcast_probe_resp_interval=20 on 6 GHz" "0 yes" "$? $(has bcawl2 unsol_bcast_probe_resp_interval=20)"
 check "MLO build, NO MLO network, 6g 37: rnr=1 on the 2.4/5 GHz BSSes (bcawl0, bcawl1, bcawl3)" "yes yes yes" "$(has bcawl0 rnr=1) $(has bcawl1 rnr=1) $(has bcawl3 rnr=1)"
+# discovery=0 (radio=6g): beacons only, with a multi-link network and without one; =1 is the default; no other radio has it
+for d in 0 1; do for x in m1 m1n; do
+	sed "s/^radio=\\(6g\\|5gh\\)\$/&\\ndiscovery=$d/" "$T/$x" > "$T/m1d"; rm -f "$T/slots"; gen "$T/m1d" -c -M 1
+	check "discovery=$d, $x: 6 GHz BSSes that ask, other radios that ask" "0 $([ $d = 0 ] && echo 0 || n6) 0 2" "$? $(disc6) $(cat "$T"/o/sec-bcawl[013]* | grep -c '^unsol_bcast\|^fils_disc') $(grep -c "^discovery=$d" "$T/m1d")"
+done; done
+check "discovery: feature" 1 "$($SH "$G" -F | grep -c '^feature discovery 1$')"
 rm -f "$T/slots"; gen "$T/m1n" -c -M 0
 check "single-radio build (-M 0), 6g 37: unsol_bcast_probe_resp_interval=20 on 6 GHz (no regression)" "0 yes" "$? $(has bcawl2 unsol_bcast_probe_resp_interval=20)"
 { printf 'country=FR\nradio=6g\nchannel=1\nwidth=20\nradio=5gh\nchannel=100\nwidth=80\n'; mlo_net 1 Home sae "2g 5gl 5gh 6g"; } > "$T/m1f"; rm -f "$T/slots"; gen "$T/m1f" -c -M 1
